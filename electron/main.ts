@@ -39,6 +39,7 @@ import {
 } from './captureVolume';
 import {
   getWindowPresence,
+  noteRendererInput,
   onWindowPresenceChange,
   stopWindowPresenceWatch,
   trackWindowPresence,
@@ -895,6 +896,15 @@ ipcMain.handle('capture-volume:watch', (_event, deviceLabel: unknown) => {
  */
 ipcMain.on('window:presence-get', (event) => {
   event.returnValue = getWindowPresence();
+});
+
+/**
+ * The page received a pointer or key event, which a window nobody can see
+ * cannot. Lets presence correct itself between the events it is otherwise
+ * derived from — see noteRendererInput in electron/windowPresence.ts.
+ */
+ipcMain.on('window:presence-input', () => {
+  noteRendererInput();
 });
 
 /**

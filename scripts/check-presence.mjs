@@ -136,6 +136,37 @@ app.whenReady().then(async () => {
     powerMonitor.emit('unlock-screen');
     ok('unlocking puts it back', now() === '{"kind":"focused"}', now());
 
+    // Input proves someone is there: a window that is covered, minimised,
+    // hidden, on another Space or locked away receives none. Without this,
+    // every verdict stands until the next window event, and away stops
+    // every animation in the app.
+    win.set({ focused: false }, 'blur');
+    await waitFor(() => now() === '{"kind":"background"}', 2000);
+    verdict(false, 'covered');
+    ok('covered again is away', await waitFor(() => now() === '{"kind":"away","reason":"covered"}', 2000), now());
+    wp.noteRendererInput();
+    ok('input while away drops a verdict the input contradicts', now() === '{"kind":"background"}', now());
+    verdict(false, 'not-on-screen');
+    ok('and the window server can still put it back',
+       await waitFor(() => now() === '{"kind":"away","reason":"not-on-screen"}', 2000), now());
+
+    verdict(true, null);
+    await waitFor(() => now() === '{"kind":"background"}', 2000);
+    const beforeInput = JSON.stringify(current);
+    wp.noteRendererInput();
+    await sleep(100);
+    ok('input while not away announces nothing',
+       JSON.stringify(current) === beforeInput && now() === '{"kind":"background"}',
+       now() + ' last announced ' + JSON.stringify(current));
+
+    // The failure this exists for: a lock whose unlock never arrives would
+    // otherwise hold the visuals frozen for the rest of the session.
+    powerMonitor.emit('lock-screen');
+    ok('a lock is away, locked', now() === '{"kind":"away","reason":"locked"}', now());
+    wp.noteRendererInput();
+    ok('input unsticks a lock whose end never arrived', now() === '{"kind":"background"}', now());
+    win.set({ focused: true }, 'focus');
+
     // A window with no usable number: nothing to ask, so background, no helper.
     const starts = () => log().filter((l) => l.startsWith('start')).length;
     const before = starts();

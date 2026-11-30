@@ -19,8 +19,10 @@
  * depends on what other apps are doing.
  */
 
-import { powerMonitor, type BrowserWindow } from 'electron';
+import { app, powerMonitor, type BrowserWindow } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { helperPath } from './deviceVolume';
 
 export type AwayReason = 'hidden' | 'minimized' | 'covered' | 'not-on-screen' | 'locked';
@@ -77,7 +79,61 @@ function update(): void {
             : { kind: 'background' };
   if (samePresence(next, presence)) return;
   presence = next;
+  logTransition(next, win);
   listener?.(next);
+}
+
+/**
+ * The renderer received a pointer or key event.
+ *
+ * A window that is covered, minimised, hidden, on another Space or behind a
+ * lock screen receives none of those, so one arriving is proof that an `away`
+ * verdict is stale. That proof is the only self-heal this module has:
+ * `update()` runs on the window's own events, powerMonitor and the helper's
+ * output, and nothing re-asks in between — so a verdict that goes wrong stays
+ * wrong, and the visuals stay frozen in front of someone clicking on them.
+ * Reported by src/hooks/useWindowPresence.ts, which sends it only while
+ * presence reads away.
+ *
+ * Drops the two things that cannot still be true and re-derives the rest. It
+ * cannot pin presence open: a window that really is covered gets told so
+ * again by the helper's next verdict.
+ */
+export function noteRendererInput(): void {
+  if (presence.kind !== 'away') return;
+  occluded = null;
+  screenLocked = false;
+  update();
+}
+
+/* ── Transition log ──────────────────────────────────────────────────────── */
+
+/** Every input presence reads is an event that arrives once, and the symptom
+ *  of reading one wrong — animation stopping app-wide — names none of them.
+ *  One line per transition with everything `update()` saw, so the next report
+ *  of frozen visuals is answered from the file rather than guessed at. */
+const LOG_MAX_BYTES = 64 * 1024;
+
+function logTransition(next: WindowPresence, win: BrowserWindow): void {
+  try {
+    const file = path.join(app.getPath('userData'), 'presence.log');
+    const state = next.kind === 'away' ? `away:${next.reason}` : next.kind;
+    const line =
+      `${new Date().toISOString()} ${state}` +
+      ` visible=${win.isVisible()} minimized=${win.isMinimized()} focused=${win.isFocused()}` +
+      ` locked=${screenLocked} occluded=${occluded ?? 'none'}` +
+      ` watcher=${watcher ? 'on' : watcherBroken ? 'broken' : 'off'}\n`;
+    let size = 0;
+    try {
+      size = fs.statSync(file).size;
+    } catch {
+      size = 0;
+    }
+    if (size > LOG_MAX_BYTES) fs.writeFileSync(file, line, 'utf8');
+    else fs.appendFileSync(file, line, 'utf8');
+  } catch {
+    // A diagnostic must never be the reason presence stops working.
+  }
 }
 
 /** Starts following this window. Safe to call again for a recreated window. */

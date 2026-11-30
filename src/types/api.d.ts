@@ -53,6 +53,7 @@ export interface ElectronApi {
   windowPresence: {
     getInitialState(): WindowPresence;
     onState(handler: (state: WindowPresence) => void): () => void;
+    noteInput(): void;
   };
   shell: {
     openExternal(url: string): Promise<void>;

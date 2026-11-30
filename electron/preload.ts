@@ -81,6 +81,12 @@ const api = {
       ipcRenderer.on('window:presence', wrapped);
       return () => ipcRenderer.off('window:presence', wrapped);
     },
+    /** Proof that someone is looking: a window that is covered, minimised,
+     *  hidden, on another Space or behind a lock screen receives no input.
+     *  Only worth sending while presence reads away. */
+    noteInput(): void {
+      ipcRenderer.send('window:presence-input');
+    },
   },
 
   captureVolume: {
