@@ -1562,6 +1562,21 @@
   color: var(--accent);
 }
 
+/* The badge is a child of a line that ellipsises, so the truncation ate the
+   badge instead of the name: "copy 2 of 3" shipped as "cop...". Only a row
+   that carries one becomes a flex pair; every other .sp-track-name in the app
+   stays the plain truncating line it was. */
+.sp-track-name.has-copy {
+  display: flex;
+  align-items: baseline;
+}
+
+.sp-track-name.has-copy .sp-track-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sp-track-artists {
   font-size: 11.5px;
   color: rgba(255, 255, 255, 0.45);
@@ -1583,8 +1598,8 @@
   font-size: 9.5px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
-  vertical-align: 1px;
   white-space: nowrap;
+  flex: none;
 }
 
 .sp-track-explicit {

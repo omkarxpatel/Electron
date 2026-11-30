@@ -909,8 +909,8 @@ function TrackRowImpl({
             <div className="sp-track-thumb sp-track-thumb-fallback" />
           )}
           <div className="sp-track-text">
-            <div className="sp-track-name">
-              {track.name}
+            <div className={`sp-track-name${copy ? ' has-copy' : ''}`}>
+              {copy ? <span className="sp-track-title">{track.name}</span> : track.name}
               {/* Spotify lets a playlist hold the same song twice and shows
                   you nothing, so two identical rows read as a rendering
                   fault. Saying which copy this is also makes the per-copy
