@@ -8,6 +8,13 @@ concrete — a few lines, no internals. `scripts/release-notes.mjs` extracts
 them; the release workflow fails early if the version being tagged has no
 section here.
 
+## 1.5.0 (prompt)
+
+- Auto DJ. Switch it on in the DJ view and the DJ picks and queues every next song by itself, from the playlist you're playing or one you choose. About 20 seconds into each song it shows what it will play next and why; half a minute before the end it hands that song to Spotify. Until then you can swap the pick or choose another. Once a song is queued it can't be taken back, because Spotify gives no way to remove from the queue, so the only undo is skipping it when it plays. It never repeats a song in the same session.
+- The DJ now mixes from one song into the next instead of cutting. Turn crossfade off in Spotify first, since the DJ does its own. It picks the transition to suit the pair: an echo of the last bar, timed to the beat, carrying on under the next song; a filter sweep that drains the bass out first when the keys would clash; or a fade. You can choose one yourself, or a straight cut.
+- The DJ's voice now speaks at the changeover, over the end of the song that's finishing, and names the next song: "Next, Fade by Alex Lustig: same key, seven BPM down." It no longer talks over the middle of a song.
+- The DJ view is redesigned: what's playing and what's next side by side, a score for how well they fit, the reasons broken into key, tempo and energy, and the other contenders beside them. It fills the panel and takes its colours from what's playing, like the rest of the app. With Auto DJ on, the panel stays open when you move the mouse away; the close button and Esc still close it.
+
 ## 1.4.39 (prompt)
 
 - Every animation in the app could stop while you were using it. Coming back to the window and clicking somewhere would leave the visualizer, the meters and the rest frozen, with the music still playing, until you switched to another window and back. To save power the app works out whether anything is covering its window, and that answer could go stale and then stay stale, because nothing asked again. Clicking or typing in the window now settles it on the spot: neither reaches a window nobody can see.
