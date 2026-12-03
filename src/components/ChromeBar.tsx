@@ -25,6 +25,9 @@ interface Props {
   outputDeviceId: string | null;
   onSelectOutput: (id: string | null) => void;
   sinkVolume: SinkVolumeState;
+  // Raw bypass (the wordmark)
+  rawBypass: boolean;
+  onToggleRawBypass: () => void;
   // Settings drawer
   panelOpen: boolean;
   onTogglePanel: () => void;
@@ -45,6 +48,8 @@ function ChromeBarImpl({
   outputDeviceId,
   onSelectOutput,
   sinkVolume,
+  rawBypass,
+  onToggleRawBypass,
   panelOpen,
   onTogglePanel,
   onEnterImmersive,
@@ -53,7 +58,28 @@ function ChromeBarImpl({
     <header className="topbar">
       <div className="brand">
         <ReloadLogo />
-        <div className="title">Electron</div>
+        {/* The wordmark takes the whole chain out of circuit.
+            Answering "what does this actually sound like?" by hand meant
+            three controls in three places -- Live in the EQ header, the
+            enhancer's ON, and the effects A/B behind its popover -- so it
+            was never the one keypress it should be. This drives the same
+            A/B switch the Effects panel does, and turns Live on when it is
+            off, because with the Mac's output pointed at BlackHole an app
+            that is not playing is not "unprocessed", it is silent. */}
+        <button
+          type="button"
+          className="title brand-bypass"
+          onClick={onToggleRawBypass}
+          aria-pressed={rawBypass}
+          title={
+            rawBypass
+              ? 'Hearing the input untouched. Click to put the EQ, enhancer and effects back in circuit.'
+              : 'Play the input untouched -- EQ, enhancer and effects out of circuit'
+          }
+        >
+          Electron
+          {rawBypass && <span className="brand-raw">RAW</span>}
+        </button>
       </div>
       <div className="topbar-right">
         <AudioSourceSelector

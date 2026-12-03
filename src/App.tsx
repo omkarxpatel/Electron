@@ -443,6 +443,31 @@ function AppContent() {
     setPlaythrough((v) => !v);
   }, []);
 
+  /* The wordmark's one-click bypass.
+   *
+   * Only meaningful if something is coming out: the Mac's output is pointed
+   * at BlackHole so we can capture it, so an app that is not playing is not
+   * "unprocessed", it is silent. Engaging therefore turns Live on when it is
+   * off, and leaving puts it back -- but only if we are the ones who turned
+   * it on and it is still on. Toggling Live by hand while bypassed is the
+   * newer decision and wins, the same way a moved volume slider drops a
+   * stale pin. */
+  const liveForcedRef = useRef(false);
+  useEffect(() => {
+    if (!playthrough) liveForcedRef.current = false;
+  }, [playthrough]);
+
+  const handleToggleRawBypass = useCallback((): void => {
+    if (effects.state.abBypass) {
+      if (liveForcedRef.current) setPlaythrough(false);
+      liveForcedRef.current = false;
+    } else if (!playthrough) {
+      liveForcedRef.current = true;
+      setPlaythrough(true);
+    }
+    effects.toggleAbBypass();
+  }, [effects, playthrough]);
+
   // Collapse the right column so the visualizer + EQ get the whole width.
   // Lives on `.app` rather than `.workspace` because HoverOverlayPanel is
   // fixed-positioned and has to stop short of the right column — it reads
@@ -494,6 +519,8 @@ function AppContent() {
         outputDeviceId={audioOutput.outputDeviceId}
         onSelectOutput={audioOutput.setOutputDevice}
         sinkVolume={sinkVolume}
+        rawBypass={effects.state.abBypass}
+        onToggleRawBypass={handleToggleRawBypass}
         panelOpen={panelOpen}
         onTogglePanel={handleTogglePanel}
         onEnterImmersive={handleEnterImmersive}

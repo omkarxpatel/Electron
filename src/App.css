@@ -392,6 +392,55 @@
   color: rgba(255, 255, 255, 0.5);
 }
 
+/* The wordmark is a control. Like the logo beside it, it sits in the
+   draggable title bar and has to opt out, or the click moves the window
+   instead of pressing anything. */
+.brand-bypass {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.brand-bypass:hover,
+.brand-bypass:focus-visible {
+  background: var(--accent-soft-bg);
+  color: rgba(255, 255, 255, 0.8);
+  outline: none;
+}
+
+/* Amber, the colour the Effects panel already uses for this exact state --
+   not an error, but not how the app normally sounds either. */
+.brand-bypass[aria-pressed='true'] {
+  border-color: rgba(255, 176, 32, 0.5);
+  background: rgba(255, 176, 32, 0.14);
+  color: #ffb020;
+}
+
+/* "RAW", not a mute glyph: the audio is still playing. A speaker with a
+   slash through it would claim silence, and the first report back would be
+   that the button broke the sound. */
+.brand-raw {
+  padding: 1px 5px;
+  border: 1px solid rgba(255, 176, 32, 0.55);
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ffb020;
+}
+
 .stage {
   flex: 1;
   display: flex;
