@@ -10,6 +10,7 @@ import { createLoudnessTap, type LoudnessTap } from './loudnessTap';
 import { createOnsetTap, type OnsetTap } from './onsetTap';
 import { buildBandCoefs, logSpacedFrequencies, responseCurveDb } from './biquadResponse';
 import { useDeviceReturn } from './useDeviceReturn';
+import { createTransitionStage, type TransitionNodes, type TransitionStage } from '../dj/seam';
 
 interface AudioEngineState {
   analyser: AnalyserNode | null;
@@ -47,6 +48,9 @@ interface AudioEngineState {
    *  callback, not from a render. */
   duckGainRef: { current: GainNode | null };
   voiceGainRef: { current: GainNode | null };
+  /** The Auto DJ transition stage — see src/dj/seam.ts. A ref for the same
+   *  reason as the duck: driven from a timer, never from a render. */
+  transitionRef: { current: TransitionNodes | null };
   /** Mutes the app's own output for a learning run, after every measurement
    *  tap. Never touches masterGain, the user's volume. */
   setLearnMuted: (muted: boolean) => void;
@@ -165,6 +169,9 @@ export function useAudioEngine(
   const duckGainRef = useRef<GainNode | null>(null);
   /** Where the rendered commentary is played into the graph. */
   const voiceGainRef = useRef<GainNode | null>(null);
+  /** Auto DJ's fade / filter / echo, between the A/B switch and the limiter. */
+  const transitionRef = useRef<TransitionNodes | null>(null);
+  const transitionStageRef = useRef<TransitionStage | null>(null);
   /** Peak catcher sitting BEFORE masterGain (see the wiring comment below).
    *  Scope is stage-overflow only: preamp + EQ + enhancer can stack +30 dB
    *  cumulative, and this keeps that from hard-clipping. It deliberately does
@@ -435,10 +442,10 @@ export function useAudioEngine(
 
         // Wire the chain:
         //   source → inputGain → preamp → eq filters → bass → mid → treble
-        //         → panner → limiter ─┬─→ duckGain ─┐
-        //            DJ commentary → voiceGain ─────┴→ masterGain → destination
-        //                             ├─→ splitter → analyserL/R (output meter)
-        //                             └─→ visualTap → analyser, visual L/R
+        //         → panner → transition (Auto DJ) → limiter ─┬─→ duckGain ──┐
+        //                                                    ├─→ splitter → analyserL/R (output meter)
+        //                                                    └─→ visualTap → analyser, visual L/R
+        //                          DJ commentary → voiceGain ──────────────┴→ masterGain → destination
         //
         // The limiter sits BEFORE masterGain so it only protects against
         // stage-overflow (preamp + EQ + enhancer can stack +30+ dB cumulative)
@@ -565,9 +572,22 @@ export function useAudioEngine(
         abProcessed.gain.value = bypassing ? 0 : 1;
         abRaw.gain.value = bypassing ? 1 : 0;
         panner.connect(abProcessed);
-        abProcessed.connect(limiter);
         inputGain.connect(abRaw);
-        abRaw.connect(limiter);
+
+        /* Auto DJ's transition stage. Transparent at rest — dry at unity, a
+         * 5 Hz high-pass, the echo send closed — and driven only while Auto DJ
+         * hands one song to the next. See src/dj/seam.ts for the automation.
+         *
+         * Downstream of measureTap and the worklets, so a fade or an echo tail
+         * is never folded into what the app learns about a song. Upstream of
+         * the limiter, so an echo stacking on the last bar cannot go past full
+         * scale, and of the meters and visuals, so they show what you hear.
+         * Both A/B taps sum into its input, so the switch still lands before
+         * the limiter as it always did. */
+        const transition = createTransitionStage(ctx);
+        abProcessed.connect(transition.input);
+        abRaw.connect(transition.input);
+        transition.output.connect(limiter);
 
         limiter.connect(duckGain);
         limiter.connect(splitter);
@@ -607,6 +627,8 @@ export function useAudioEngine(
         silentSinkRef.current = silentSink;
         duckGainRef.current = duckGain;
         voiceGainRef.current = voiceGain;
+        transitionStageRef.current = transition;
+        transitionRef.current = transition.nodes;
         limiterRef.current = limiter;
         setLimiter(limiter);
         analyserRef.current = analyserNode;
@@ -675,6 +697,7 @@ export function useAudioEngine(
       silentSinkRef.current?.disconnect();
       duckGainRef.current?.disconnect();
       voiceGainRef.current?.disconnect();
+      transitionStageRef.current?.disconnect();
       pannerRef.current?.disconnect();
       trebleShelfRef.current?.disconnect();
       midPeakRef.current?.disconnect();
@@ -707,6 +730,8 @@ export function useAudioEngine(
       silentSinkRef.current = null;
       duckGainRef.current = null;
       voiceGainRef.current = null;
+      transitionStageRef.current = null;
+      transitionRef.current = null;
       analyserRef.current = null;
       analyserLRef.current = null;
       analyserRRef.current = null;
@@ -1087,6 +1112,7 @@ export function useAudioEngine(
     onsetTapRef,
     duckGainRef,
     voiceGainRef,
+    transitionRef,
     setLearnMuted,
     error,
     status,

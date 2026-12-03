@@ -57,7 +57,9 @@ writeFileSync(
   join(work, 'entry.ts'),
   `export { createLoudnessTap } from ${JSON.stringify(join(repoRoot, 'src/audio/loudnessTap'))};\n` +
     `export { createOnsetTap } from ${JSON.stringify(join(repoRoot, 'src/audio/onsetTap'))};\n` +
-    `export { measureIntegratedLufs } from ${JSON.stringify(join(repoRoot, 'src/audio/loudness'))};\n`,
+    `export { measureIntegratedLufs } from ${JSON.stringify(join(repoRoot, 'src/audio/loudness'))};\n` +
+    `export { createTransitionStage, scheduleSeam } from ${JSON.stringify(join(repoRoot, 'src/dj/seam'))};\n` +
+    `export { planSeam } from ${JSON.stringify(join(repoRoot, 'src/dj/transitions'))};\n`,
   'utf-8',
 );
 
@@ -98,7 +100,7 @@ writeFileSync(
  */
 writeFileSync(
   join(work, 'probe.js'),
-  `import { createLoudnessTap, createOnsetTap, measureIntegratedLufs } from './tap.js';
+  `import { createLoudnessTap, createOnsetTap, measureIntegratedLufs, createTransitionStage, scheduleSeam, planSeam } from './tap.js';
 
 /** EBU Tech 3341 states its tones by peak amplitude, not RMS — same helper
  *  as check-enhancer, so the two checks are describing the same signal. */
@@ -171,6 +173,7 @@ async function measureThroughWorklet(seconds, dbfs, rate, connectOutput, playthr
  * but it builds a two-node graph that always reaches the destination. The
  * app's graph is longer and its destination connection is conditional:
  *
+ *     preamp → transition (at rest, the app's own createTransitionStage) → limiter
  *     limiter ─┬─→ duckGain → masterGain ─→ learnMuteGain ─→ destination  (Live only)
  *              │                       └─→ silentSink (gain 0) → destination
  *              ├─→ splitter ─→ analyserL / analyserR  (leaves; output meter)
@@ -233,9 +236,15 @@ async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb 
   measureTap.gain.value = Math.pow(10, compensationDb / 20);
   visualTap.gain.value = Math.pow(10, compensationDb / 20);
 
+  // The app's own Auto DJ transition stage, built by the same function, at
+  // rest. It sits in the sound path all the time, so the destination cases
+  // below are what prove it inaudible.
+  const transition = createTransitionStage(ctx);
+
   src.connect(inputGain);
   inputGain.connect(preamp);
-  preamp.connect(limiter);
+  preamp.connect(transition.input);
+  transition.output.connect(limiter);
   inputGain.connect(measureTap);
   if (tap) {
     measureTap.connect(tap.node);
@@ -517,6 +526,44 @@ window.__run = async () => {
       learnOffDb < -120,
       learnOffDb.toFixed(1) + ' dBFS at the destination (unmuted peak ' + learnOn.outputPeak.toFixed(4) + ')',
     );
+
+    // Auto DJ's echo out is timed to the outgoing song's beat. Chromium adds
+    // a render quantum to every pass round a feedback loop, which seam.ts
+    // compensates for; a click through the real stage and the real schedule
+    // shows whether every repeat still lands on a whole beat.
+    {
+      const echoRate = 48000;
+      const ctx = new OfflineAudioContext({ numberOfChannels: 1, length: 5 * echoRate, sampleRate: echoRate });
+      const stage = createTransitionStage(ctx);
+      stage.output.connect(ctx.destination);
+      // 120 BPM: a beat is 24000 frames. Scheduled so the send is fully open
+      // by the click at 1.25 s and still open through it.
+      const plan = planSeam('echo', 120);
+      scheduleSeam(stage.nodes, plan, 2.0);
+      const click = ctx.createBuffer(1, 1, echoRate);
+      click.getChannelData(0)[0] = 1;
+      const src = ctx.createBufferSource();
+      src.buffer = click;
+      src.connect(stage.input);
+      const at = Math.round(1.25 * echoRate);
+      src.start(at / echoRate);
+      const out = (await ctx.startRendering()).getChannelData(0);
+      const beat = echoRate / 2;
+      const offsets = [];
+      for (let n = 1; n <= 4; n++) {
+        // Strongest sample within 2 ms of where repeat n should be.
+        let best = -1, bestV = 0;
+        for (let i = at + n * beat - 96; i <= at + n * beat + 96; i++) {
+          if (Math.abs(out[i]) > bestV) { bestV = Math.abs(out[i]); best = i; }
+        }
+        offsets.push(best < 0 || bestV < 1e-4 ? null : best - (at + n * beat));
+      }
+      check(
+        'echo out: every repeat lands on the outgoing beat',
+        offsets.every((o) => o !== null && Math.abs(o) <= 1),
+        'frames off the beat, repeats 1-4: ' + offsets.join(', '),
+      );
+    }
   } catch (e) {
     check('probe ran without throwing', false, String((e && e.stack) || e));
   }

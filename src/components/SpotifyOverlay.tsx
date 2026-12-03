@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useRenderCount } from '../perf';
 import {
   getAlbum,
@@ -12,7 +12,8 @@ import {
 import { SpotifyLibrary } from './SpotifyLibrary';
 import { SpotifyQueue } from './SpotifyQueue';
 import { SpotifyStats } from './SpotifyStats';
-import { DjPanel, type LiveMeasurement } from './DjPanel';
+import { DjPanel } from './DjPanel';
+import type { DjSession } from '../dj/useDjSession';
 import type {
   SpotifyAlbum,
   SpotifyArtist,
@@ -21,7 +22,6 @@ import type {
 } from '../spotify/types';
 import { useTrackMenu } from '../spotify/useTrackMenu';
 import { formatDuration } from '../shared/format';
-import type { TrackProfile } from '../audio/trackProfile';
 import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { pickMediumImage, smallestImage } from '../shared/image';
 
@@ -57,18 +57,12 @@ interface Props {
    *  request for the same target count as a new one. */
   albumRequest: { albumId: string; nonce: number } | null;
   artistRequest: { artistId: string; nonce: number } | null;
-  /** Everything the DJ view needs. Threaded from App rather than read from a
-   *  hook here because only one `useTrackMemory` may exist — a second would
-   *  hold its own copy of the store and the two would diverge. */
-  dj: {
-    currentTrack: SpotifyTrack | null;
-    live: LiveMeasurement | null;
-    recall: (trackId: string | null) => TrackProfile | null;
-    audible: boolean;
-    duckGainRef: { current: GainNode | null };
-    voiceGainRef: { current: GainNode | null };
-    learner: OvernightLearner;
-  };
+  /** The DJ, owned by SpotifySection so it outlives this overlay's views. */
+  djSession: DjSession;
+  learner: OvernightLearner;
+  /** Told whenever the DJ view starts or stops showing, so the panel can stay
+   *  open while Auto DJ is on. */
+  onDjShowing: (showing: boolean) => void;
 }
 
 export const SpotifyOverlay = memo(SpotifyOverlayImpl);
@@ -91,7 +85,9 @@ function SpotifyOverlayImpl({
   onClose,
   albumRequest,
   artistRequest,
-  dj,
+  djSession,
+  learner,
+  onDjShowing,
   onRefresh,
 }: Props) {
   useRenderCount('SpotifyOverlay');
@@ -105,15 +101,23 @@ function SpotifyOverlayImpl({
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
   // Bump refreshKey on every open; reset to library view too so the user
-  // doesn't reopen straight into a stale drill-in.
+  // doesn't reopen straight into a stale drill-in. With Auto DJ on, the DJ
+  // is what you came back to watch, so it opens there instead.
+  // Read through a ref: as a dependency, switching Auto DJ off from the DJ
+  // view would throw you back to the library.
+  const autoDjOnRef = useRef(djSession.auto.on);
+  autoDjOnRef.current = djSession.auto.on;
   useEffect(() => {
     if (open) {
       setRefreshKey((k) => k + 1);
-      setView('library');
+      setView(autoDjOnRef.current ? 'dj' : 'library');
       setSelectedAlbum(null);
       setSelectedArtist(null);
     }
   }, [open]);
+  useEffect(() => {
+    onDjShowing(view === 'dj');
+  }, [view, onDjShowing]);
 
   /**
    * Drill into an album asked for from outside the panel.
@@ -317,16 +321,9 @@ function SpotifyOverlayImpl({
       {view === 'dj' && (
         <DjPanel
           onBack={backToLibrary}
-          playlists={playlists}
-          currentlyPlayingId={currentlyPlayingId}
-          currentTrack={dj.currentTrack}
-          live={dj.live}
-          recall={dj.recall}
+          session={djSession}
           onPlay={(t) => playTrack(t)}
-          audible={dj.audible}
-          duckGainRef={dj.duckGainRef}
-          voiceGainRef={dj.voiceGainRef}
-          learner={dj.learner}
+          learner={learner}
         />
       )}
       {view === 'queue' && (

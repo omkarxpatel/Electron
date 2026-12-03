@@ -155,6 +155,32 @@ export function describeTransition(score: MixScore, subject: TransitionSubject):
 }
 
 /**
+ * A title as it would be said aloud: what comes before a " - " or a bracket.
+ * "Need To Feel Loved - Adam K & Soha Vocal Mix" is "Need To Feel Loved";
+ * reading the mix credit out turns one line into two.
+ */
+export function spokenTitle(title: string): string {
+  const cut = title.split(/\s+[-\u2013\u2014]\s+|\s*[([]/)[0].trim();
+  return cut || title.trim();
+}
+
+/**
+ * The line Auto DJ says at a changeover: the song by name, then the key and
+ * tempo facts that decided it. Shorter than `describeTransition`, which is
+ * written to be read; this one has to finish before the song it is said
+ * over runs out.
+ */
+export function announce(score: MixScore, subject: TransitionSubject, title: string, artist: string | null): string {
+  const facts: string[] = [];
+  const harmonic = harmonicClause(score, subject);
+  if (harmonic) facts.push(harmonic);
+  const tempo = tempoClause(score);
+  if (tempo) facts.push(tempo);
+  const lead = `Next, ${spokenTitle(title)}${artist ? ` by ${artist}` : ''}`;
+  return facts.length ? `${lead}: ${facts.join(', ')}.` : `${lead}.`;
+}
+
+/**
  * A short reason for a list row, where a full sentence would not fit.
  *
  * Not the sentence truncated: the row needs the two facts that decide the

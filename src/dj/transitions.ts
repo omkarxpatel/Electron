@@ -1,0 +1,158 @@
+/**
+ * How Auto DJ hands one song to the next, worked out as numbers.
+ *
+ * Spotify plays one song at a time and the app cannot reach the next one
+ * early, so two songs can never play side by side — the copy protection that
+ * rules out beatmatching rules that out too. What the app does hold is the
+ * song that is ending, as it plays. Every transition here is built from
+ * that: the outgoing song is faded, filtered or echoed in the seconds before
+ * Spotify moves on, and the echo's tail carries on under the start of the
+ * next one, which is the only way the two ever overlap.
+ *
+ * The audio itself is scheduled in `seam.ts`. This file only decides which
+ * transition and when, so `check:enhancer` can compile it standalone and run
+ * it under plain node: keep it import-free (`import type` is fine).
+ */
+
+export type TransitionStyle = 'fade' | 'filter' | 'echo';
+export type TransitionChoice = 'auto' | TransitionStyle | 'off';
+
+// ── Timing ───────────────────────────────────────────────────────────────
+
+/** How long before `progress_ms` reaches the song's length Spotify actually
+ *  moves on. Measured at 2.0 to 2.2 s on the desktop client; the learner
+ *  allows a wider 3 s because it only needs a bound, where this needs the
+ *  moment itself. */
+export const SPOTIFY_EARLY_MS = 2_100;
+
+/** Scheduled this far ahead of the outro starting, so a tick that lands late
+ *  still has the whole outro in front of it. */
+export const SCHEDULE_AHEAD_MS = 1_500;
+
+/** Silence between the last word and the switch, so the sentence finishes on
+ *  the outgoing song rather than running into the next one. Talking over
+ *  the next song's opening is what made the old voice feel in the way. */
+export const VOICE_GAP_MS = 400;
+
+/** How far the outgoing song drops under the voice at the changeover, in dB.
+ *  Deeper than the -11 dB the voice uses mid-song, because here the song is
+ *  on its way out anyway and the sentence is the point. */
+export const SEAM_DUCK_DB = -16;
+
+/** The filter's resting and fully swept cutoffs, in Hz. Resting is a
+ *  high-pass well below anything audible, so the stage is transparent when
+ *  no transition is running: 2nd-order Butterworth at 5 Hz is -0.02 dB at
+ *  20 Hz. Swept, it has taken the bass and most of the body away. */
+export const FILTER_REST_HZ = 5;
+export const FILTER_SWEPT_HZ = 1_200;
+
+/** Echo feedback. Each repeat is about 7 dB down on the one before, so the
+ *  tail is gone in roughly six beats: long enough to be heard under the
+ *  next song, short enough not to smear its first bar. */
+export const ECHO_FEEDBACK = 0.45;
+
+/** How long the predicted switch is from here. Negative once it has passed. */
+export function switchInMs(progressMs: number, durationMs: number): number {
+  return durationMs - SPOTIFY_EARLY_MS - progressMs;
+}
+
+// ── Choosing ─────────────────────────────────────────────────────────────
+
+/** What the choice needs to know about the pair, from `MixScore`. */
+export interface PairFacts {
+  /** Tempo of the outgoing song, BPM, or null if never measured. */
+  bpm: number | null;
+  /** Signed tempo difference in percent, or null. */
+  tempoPercent: number | null;
+  /** How the keys relate, as `mixCompatibility` names it. */
+  relation: 'same' | 'relative' | 'neighbour' | 'near' | 'clash' | 'unknown';
+}
+
+/** Close enough in tempo for an echo on the outgoing beat to sit under the
+ *  incoming one. Past this the repeats audibly drift against the new song. */
+export const ECHO_MAX_TEMPO_PERCENT = 6;
+
+/**
+ * The transition for a pair.
+ *
+ * Auto picks by what would go wrong. Keys that fight, or a key never heard,
+ * get the filter sweep: it strips the bass and body out of the outgoing song
+ * before the next one starts, so a clash is never heard against it. A close
+ * tempo gets the echo, timed to the outgoing beat. Anything else fades.
+ *
+ * An echo asked for by name without a tempo falls back to a fade: the
+ * repeats are timed to the beat, and with no beat they would land anywhere.
+ */
+export function chooseStyle(choice: TransitionChoice, pair: PairFacts): TransitionStyle | null {
+  if (choice === 'off') return null;
+  const hasBeat = pair.bpm !== null && pair.bpm > 0;
+  if (choice !== 'auto') return choice === 'echo' && !hasBeat ? 'fade' : choice;
+  if (pair.relation === 'clash' || pair.relation === 'unknown') return 'filter';
+  if (hasBeat && pair.tempoPercent !== null && Math.abs(pair.tempoPercent) <= ECHO_MAX_TEMPO_PERCENT) return 'echo';
+  return 'fade';
+}
+
+// ── Planning ─────────────────────────────────────────────────────────────
+
+export interface SeamPlan {
+  style: TransitionStyle;
+  /** How long before the switch the outgoing song starts to change, ms. */
+  outroMs: number;
+  /** How long the incoming song takes to come fully in, ms. */
+  introMs: number;
+  /** Echo only: the repeat time, one beat of the outgoing song, seconds. */
+  echoDelayS: number | null;
+}
+
+/** Most and least the echo outro may run, ms. One bar of the outgoing song,
+ *  held inside these so a mismeasured tempo cannot produce a 10 s bar. */
+const ECHO_OUTRO_MIN_MS = 1_500;
+const ECHO_OUTRO_MAX_MS = 3_500;
+
+/** Longest repeat the delay line is built for, seconds. A beat at 40 BPM. */
+export const ECHO_DELAY_MAX_S = 1.5;
+
+export function planSeam(style: TransitionStyle, bpm: number | null): SeamPlan {
+  switch (style) {
+    case 'fade':
+      return { style, outroMs: 7_000, introMs: 2_500, echoDelayS: null };
+    case 'filter':
+      return { style, outroMs: 9_000, introMs: 3_000, echoDelayS: null };
+    case 'echo': {
+      const beatS = bpm && bpm > 0 ? 60 / bpm : 0.5;
+      const bar = Math.round(beatS * 4 * 1000);
+      return {
+        style,
+        outroMs: Math.min(ECHO_OUTRO_MAX_MS, Math.max(ECHO_OUTRO_MIN_MS, bar)),
+        introMs: 1_500,
+        echoDelayS: Math.min(ECHO_DELAY_MAX_S, beatS),
+      };
+    }
+  }
+}
+
+/**
+ * How long before the switch the changeover has to start: the outro, or the
+ * sentence plus its gap if that is longer. A sentence longer than the outro
+ * starts over the end of the song, ducked, rather than spilling into the
+ * next one.
+ */
+export function leadMs(plan: SeamPlan | null, speechMs: number | null): number {
+  const outro = plan?.outroMs ?? 0;
+  const voice = speechMs !== null ? speechMs + VOICE_GAP_MS : 0;
+  return Math.max(outro, voice);
+}
+
+/** How a transition is named on screen. */
+export function styleLabel(style: TransitionStyle | null): string {
+  switch (style) {
+    case 'fade':
+      return 'Fade';
+    case 'filter':
+      return 'Filter sweep';
+    case 'echo':
+      return 'Echo out';
+    default:
+      return 'Straight cut';
+  }
+}

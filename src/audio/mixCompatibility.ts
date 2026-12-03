@@ -98,9 +98,9 @@ export interface MixScore {
  * mismatch. Energy is a tiebreak: it decides between two tracks that both
  * work, rather than deciding whether one works.
  */
-const WEIGHT_HARMONIC = 0.4;
-const WEIGHT_TEMPO = 0.4;
-const WEIGHT_ENERGY = 0.2;
+export const WEIGHT_HARMONIC = 0.4;
+export const WEIGHT_TEMPO = 0.4;
+export const WEIGHT_ENERGY = 0.2;
 
 /**
  * Confidence at which a measurement is trusted completely. Below it, the

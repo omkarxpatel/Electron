@@ -1,51 +1,36 @@
-import { useCallback, useMemo, useState } from 'react';
-import { addToQueue } from '../spotify/api';
-import type { SpotifyPlaylist, SpotifyTrack } from '../spotify/types';
-import { usePlaylistFolders } from '../state/playlistFolders';
-import type { TrackProfile } from '../audio/trackProfile';
-import type { HarmonicRelation, MixCandidate } from '../audio/mixCompatibility';
+import { useEffect, useState } from 'react';
+import type { SpotifyTrack } from '../spotify/types';
+import { usePlayback } from '../spotify/SpotifyProvider';
+import { WEIGHT_ENERGY, WEIGHT_HARMONIC, WEIGHT_TEMPO, type HarmonicRelation, type MixScore } from '../audio/mixCompatibility';
 import { camelotFor, keyLabel } from '../audio/musicalKey';
-import { describeTransition } from '../dj/commentary';
 import { describeIntent } from '../dj/intent';
-import { useDjSuggestions, hitScanCap, type DjSource } from '../dj/useDjSuggestions';
-import { useDjVoice } from '../dj/useDjVoice';
-import { smallestImage } from '../shared/image';
+import { hitScanCap, type DjPick } from '../dj/useDjSuggestions';
+import { pickSentence, type AutoStatus, type DjSession } from '../dj/useDjSession';
+import { msUntilQueue, PICK_AFTER_MS } from '../dj/autoDj';
+import { planSeam, styleLabel, switchInMs, type TransitionChoice, type TransitionStyle } from '../dj/transitions';
+import { pickMediumImage, smallestImage } from '../shared/image';
+import { formatDuration } from '../shared/format';
 import { useTrackMenu } from '../spotify/useTrackMenu';
 import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { LearnSheet } from './LearnSheet';
 import { LearnStatus } from './LearnStatus';
 
-/** How many suggestions are worth looking at. Past a handful this stops being
- *  a recommendation and starts being the playlist again, in a new order. */
-const SHOWN = 6;
+export type { LiveMeasurement } from '../dj/useDjSession';
 
-/** Live key and tempo of the playing track, measured right now by the
- *  enhancer. Better than the stored profile for the track we are mixing OUT
- *  of, because it is this play rather than an average of previous ones — and
- *  it exists on the very first play, which the stored profile does not. */
-export interface LiveMeasurement {
-  key: number | null;
-  keyConfidence: number;
-  bpm: number | null;
-  bpmConfidence: number;
-}
+/** How many runners-up are worth looking at beside the pick. Past a handful
+ *  this stops being a recommendation and starts being the playlist again, in
+ *  a new order. */
+const RUNNERS_UP = 5;
+
+/** What each term counts for, read from the scorer itself so the screen
+ *  cannot drift from the maths it is explaining. */
+const pctOf = (w: number) => `${Math.round(w * 100)}%`;
+const WEIGHT_LABELS = { key: pctOf(WEIGHT_HARMONIC), tempo: pctOf(WEIGHT_TEMPO), energy: pctOf(WEIGHT_ENERGY) } as const;
 
 interface Props {
   onBack: () => void;
-  playlists: SpotifyPlaylist[];
-  currentlyPlayingId: string | null;
-  currentTrack: SpotifyTrack | null;
-  /** Null when AI Enhance is off, in which case only the stored profile is
-   *  available for the playing track. */
-  live: LiveMeasurement | null;
-  recall: (trackId: string | null) => TrackProfile | null;
+  session: DjSession;
   onPlay: (track: SpotifyTrack) => void;
-  /** Whether the app is the thing making the sound. Commentary degrades to
-   *  text when the user is listening to Spotify directly — there is nothing
-   *  to duck and nowhere to put the voice. */
-  audible: boolean;
-  duckGainRef: { current: GainNode | null };
-  voiceGainRef: { current: GainNode | null };
   learner: OvernightLearner;
 }
 
@@ -88,7 +73,18 @@ function tempoPhrase(deltaBpm: number | null): string {
   if (deltaBpm === null) return 'tempo not measured';
   const d = Math.round(deltaBpm);
   if (d === 0) return 'same tempo';
-  return `${d > 0 ? '+' : '\u2212'}${Math.abs(d)} BPM`;
+  return `${d > 0 ? '+' : '−'}${Math.abs(d)} BPM`;
+}
+
+function energyPhrase(energy: MixScore['energy']): string {
+  if (energy.deltaLufs !== null) {
+    const d = Math.round(energy.deltaLufs * 10) / 10;
+    if (Math.abs(d) < 1) return 'about as loud';
+    return `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(1)} LU ${d > 0 ? 'louder' : 'softer'}`;
+  }
+  const b = energy.deltaBrightnessDb;
+  if (Math.abs(b) < 2) return 'similar tone';
+  return b > 0 ? 'brighter' : 'warmer';
 }
 
 /**
@@ -115,283 +111,365 @@ function describeKey(key: number | null): { camelot: string; label: string } | n
   return { camelot: camelotFor(tonic, mode), label: keyLabel(tonic, mode) };
 }
 
-export function DjPanel({
-  onBack,
-  playlists,
-  currentlyPlayingId,
-  currentTrack,
-  live,
-  recall,
-  onPlay,
-  audible,
-  duckGainRef,
-  voiceGainRef,
-  learner,
-}: Props) {
+const artistsOf = (t: SpotifyTrack) => t.artists.map((a) => a.name).join(', ');
+
+/**
+ * Where the playing song is, ticking between polls. The poll is 1.5 s, so a
+ * progress bar driven by it alone moves in visible jumps.
+ */
+function useProgress(): { ms: number; durationMs: number } {
+  const { playback } = usePlayback();
+  const [now, setNow] = useState(() => performance.now());
+  const [anchor, setAnchor] = useState({ ms: 0, at: performance.now() });
+  const playing = playback?.is_playing === true;
+  useEffect(() => {
+    setAnchor({ ms: playback?.progress_ms ?? 0, at: performance.now() });
+  }, [playback?.progress_ms, playback?.item?.id]);
+  useEffect(() => {
+    if (!playing) return;
+    const id = window.setInterval(() => setNow(performance.now()), 500);
+    return () => window.clearInterval(id);
+  }, [playing]);
+  const durationMs = playback?.item?.duration_ms ?? 0;
+  const ms = Math.min(durationMs || Infinity, anchor.ms + (playing ? Math.max(0, now - anchor.at) : 0));
+  return { ms, durationMs };
+}
+
+/** What the Up next deck says under the track: where Auto DJ is with it. */
+function autoStatusLine(
+  status: AutoStatus,
+  progressMs: number,
+  durationMs: number,
+  style: TransitionStyle | null,
+  outroMs: number,
+): string {
+  switch (status.kind) {
+    case 'listening': {
+      const left = PICK_AFTER_MS - progressMs;
+      return left > 1000 ? `Listening · picks in ${formatDuration(left)}` : 'Listening';
+    }
+    case 'picked': {
+      const left = msUntilQueue(progressMs, durationMs);
+      return left !== null ? `Picked · queues in ${formatDuration(left)}` : 'Picked · queuing now';
+    }
+    case 'queueing':
+      return 'Queuing…';
+    case 'queued': {
+      if (status.ahead > 0) {
+        return `Queued · plays after the ${status.ahead === 1 ? 'song' : `${status.ahead} songs`} already in your queue`;
+      }
+      const switchIn = switchInMs(progressMs, durationMs);
+      if (style && switchIn <= outroMs && switchIn > -2000) return `Mixing · ${styleLabel(style)}`;
+      return `Queued · plays next · ${styleLabel(style)}`;
+    }
+    case 'blocked':
+      return status.reason;
+    case 'error':
+      return status.message;
+    case 'off':
+      return 'Best fit right now';
+  }
+}
+
+export function DjPanel({ onBack, session, onPlay, learner }: Props) {
   // Suggestions are computed, not a list you can edit — no source to remove
-  // from. The row keeps its own Queue button; the menu adds the rest.
+  // from. The row keeps its own button; the menu adds the rest.
   const trackMenu = useTrackMenu();
-  const folders = usePlaylistFolders();
-  const [sourceId, setSourceId] = useState<string>('');
-  const [request, setRequest] = useState<string>('');
-  const [speakEnabled, setSpeakEnabled] = useState<boolean>(true);
-  const [queued, setQueued] = useState<Record<string, 'pending' | 'done' | string>>({});
-  const [spoken, setSpoken] = useState<string | null>(null);
   const [learnOpen, setLearnOpen] = useState(false);
+  const progress = useProgress();
   const learnBusy =
     learner.state.kind === 'running' || learner.state.kind === 'paused' || learner.state.kind === 'ending';
 
-  const voice = useDjVoice({ enabled: speakEnabled, audible, duckGainRef, voiceGainRef });
-
-  /** Every folder, with the playlists that sit anywhere inside it. Folders
-   *  nest, so a folder's set is its own playlists plus its descendants' —
-   *  expanded iteratively rather than recursively, because a hand-edited
-   *  store could describe a cycle. */
-  const folderSources = useMemo(() => {
-    const out: Array<{ id: string; label: string; playlists: SpotifyPlaylist[] }> = [];
-    for (const folder of folders.folders) {
-      const ids = new Set<string>([folder.id]);
-      for (;;) {
-        const before = ids.size;
-        for (const f of folders.folders) {
-          if (f.parentId && ids.has(f.parentId)) ids.add(f.id);
-        }
-        if (ids.size === before) break;
-      }
-      const inside = playlists.filter((p) => ids.has(folders.assignments[p.id] ?? ''));
-      if (inside.length) out.push({ id: folder.id, label: folder.name, playlists: inside });
-    }
-    return out;
-  }, [folders.folders, folders.assignments, playlists]);
-
-  const source = useMemo<DjSource | null>(() => {
-    if (!sourceId) return null;
-    if (sourceId.startsWith('folder:')) {
-      const id = sourceId.slice('folder:'.length);
-      const found = folderSources.find((f) => f.id === id);
-      const folder = folders.folders.find((f) => f.id === id);
-      return found && folder ? { kind: 'folder', folder, playlists: found.playlists } : null;
-    }
-    const playlist = playlists.find((p) => p.id === sourceId.slice('playlist:'.length));
-    return playlist ? { kind: 'playlist', playlist } : null;
-  }, [sourceId, folderSources, folders.folders, playlists]);
-
-  /** What we are mixing out of. Live measurement wins where it exists; the
-   *  stored profile supplies the tonal shape either way, since the enhancer
-   *  does not publish one. */
-  const from = useMemo<MixCandidate | null>(() => {
-    const stored = recall(currentlyPlayingId);
-    const key = live?.key ?? stored?.key ?? null;
-    const bpm = live?.bpm ?? stored?.bpm ?? null;
-    if (!stored && key === null && bpm === null) return null;
-    return {
-      key,
-      keyConfidence: live?.key != null ? live.keyConfidence : (stored?.keyConfidence ?? 0),
-      bpm,
-      bpmConfidence: live?.bpm != null ? live.bpmConfidence : (stored?.bpmConfidence ?? 0),
-      lufs: stored?.lufs ?? null,
-      shape10: stored?.shape10 ?? new Array(10).fill(0),
-    };
-  }, [recall, currentlyPlayingId, live]);
-
-  const state = useDjSuggestions({
-    enabled: true,
-    source,
-    from,
-    currentTrackId: currentlyPlayingId,
-    recall,
-    request,
-  });
-
-  const handleQueue = useCallback(
-    async (track: SpotifyTrack, sentence: string) => {
-      setQueued((q) => ({ ...q, [track.id]: 'pending' }));
-      try {
-        await addToQueue(track.uri);
-        setQueued((q) => ({ ...q, [track.id]: 'done' }));
-        setSpoken(sentence);
-        if (speakEnabled) void voice.say(sentence);
-      } catch (err) {
-        console.error('addToQueue failed:', err);
-        setQueued((q) => ({
-          ...q,
-          // The overwhelmingly likely cause is that Spotify has no active
-          // device, which reads as a 404 and is worth naming rather than
-          // reporting as a generic failure.
-          [track.id]: String(err).includes('404')
-            ? 'No active Spotify device — start playback first'
-            : 'Could not queue',
-        }));
-      }
-    },
-    [speakEnabled, voice],
-  );
-
+  const { state, from, currentTrack, auto } = session;
   const nowKey = describeKey(from?.key ?? null);
+  const picks = state.kind === 'ready' ? state.picks : [];
+
+  // The Up next deck. With Auto DJ on it is the DJ's own pick; off, it is the
+  // best fit right now, with a button to queue it — the same screen either
+  // way, so turning Auto DJ on changes who presses the button and nothing
+  // else.
+  const next: DjPick | null = auto.on ? auto.pick : (picks[0] ?? null);
+  const nextKey = describeKey(next?.profile.key ?? null);
+  const sentence = next ? pickSentence(next) : null;
+  const runnersUp = picks.filter((p) => p.track.id !== next?.track.id).slice(0, RUNNERS_UP);
+  const manualStatus = next ? session.queued[next.track.id] : undefined;
+  const canSwap = auto.on && auto.status.kind === 'picked';
+  const committed = auto.status.kind === 'queued' || auto.status.kind === 'queueing';
+
+  const outroMs = auto.style ? planSeam(auto.style, from?.bpm ?? null).outroMs : 0;
+  const statusText = (s: AutoStatus) => autoStatusLine(s, progress.ms, progress.durationMs, auto.style, outroMs);
+  const nowArt = pickMediumImage(currentTrack?.album?.images);
+  const nextArt = pickMediumImage(next?.track.album?.images);
+  const pct = progress.durationMs > 0 ? Math.min(100, (progress.ms / progress.durationMs) * 100) : 0;
 
   return (
-    <div className="dj-wrap">
+    <div className="dj-wrap" data-auto={auto.on ? 'true' : 'false'}>
       {trackMenu.node}
-      <div className="sp-overlay-back-row">
+      <div className="dj-topbar">
         <button type="button" className="sp-overlay-back" onClick={onBack}>
           ← Library
         </button>
-      </div>
-
-      <header className="dj-deck">
-        <KeyChip camelot={nowKey?.camelot ?? null} size="deck" />
-        <div className="dj-deck-track">
-          <span className="dj-deck-name">
-            {currentTrack ? currentTrack.name : 'Nothing playing'}
-          </span>
-          <span className="dj-deck-artist">
-            {currentTrack ? currentTrack.artists.map((a) => a.name).join(', ') : 'Start a track to mix out of'}
-          </span>
-        </div>
-        <div className="dj-deck-readout">
-          <span className="dj-deck-bpm">
-            {from?.bpm != null ? Math.round(from.bpm) : '—'}
-            <span className="dj-deck-unit">BPM</span>
-          </span>
-          <span className="dj-deck-key">{nowKey ? nowKey.label : 'key not measured'}</span>
-        </div>
-      </header>
-
-      <div className="dj-controls">
-        <select
-          className="dj-source"
-          value={sourceId}
-          onChange={(e) => setSourceId(e.target.value)}
-          aria-label="Where to pick from"
-        >
-          <option value="">Pick a playlist or folder…</option>
-          {folderSources.length > 0 && (
-            <optgroup label="Folders">
-              {folderSources.map((f) => (
-                <option key={f.id} value={`folder:${f.id}`}>
-                  {f.label} ({f.playlists.length} playlists)
-                </option>
-              ))}
-            </optgroup>
-          )}
-          <optgroup label="Playlists">
-            {playlists.map((p) => (
-              <option key={p.id} value={`playlist:${p.id}`}>
-                {p.name}
-              </option>
-            ))}
-          </optgroup>
-        </select>
-        <input
-          type="text"
-          className="dj-request-input"
-          value={request}
-          placeholder="something chill · pick up the energy · keep it in this key"
-          onChange={(e) => setRequest(e.target.value)}
-          aria-label="What are you after"
-        />
         <button
           type="button"
-          className="dj-speak"
-          onClick={() => setSpeakEnabled((v) => !v)}
-          aria-pressed={speakEnabled}
-          title={speakEnabled ? 'Reads each pick aloud' : 'Picks are shown, not spoken'}
+          className="dj-auto"
+          aria-pressed={auto.on}
+          onClick={() => auto.setOn(!auto.on)}
+          title={
+            auto.on
+              ? 'Auto DJ picks and queues every next song. Click to take over.'
+              : 'Let the DJ pick and queue every next song by itself'
+          }
         >
-          <IconSpeak muted={!speakEnabled} />
-          Speak it
-        </button>
-        <button
-          type="button"
-          className="dj-speak"
-          onClick={() => setLearnOpen(true)}
-          disabled={learnBusy}
-          title="Silently play slices of the songs in playlists you tick, so the DJ learns them"
-        >
-          Learn playlists
+          <span className="dj-auto-dot" aria-hidden />
+          Auto DJ
+          <span className="dj-auto-state">{auto.on ? 'On' : 'Off'}</span>
         </button>
       </div>
 
-      <LearnStatus learner={learner} />
-      {learnOpen && <LearnSheet learner={learner} playlists={playlists} onClose={() => setLearnOpen(false)} />}
-
-      {request.trim() !== '' && state.kind === 'ready' && (
-        <div className="dj-intent" data-understood={state.intent.empty ? 'false' : 'true'}>
-          {state.intent.empty
-            ? "Didn't catch that — try faster, slower, chill, more energy, brighter, or keep it in this key."
-            : describeIntent(state.intent)}
-        </div>
-      )}
-
-      {state.kind === 'idle' && (
-        <div className="sp-empty-state">
-          <div className="sp-empty-sub">
-            {state.reason === 'no-source'
-              ? 'Choose a playlist or a folder to pick from.'
-              : state.reason === 'nothing-playing'
-                ? 'Start something playing and I can suggest what follows it.'
-                : "I haven't heard this track yet. Give it a play and it'll be in the database."}
-          </div>
-        </div>
-      )}
-      {state.kind === 'scanning' && (
-        <div className="sp-empty-state">
-          <div className="sp-empty-sub">Reading the playlist… {state.found || ''}</div>
-        </div>
-      )}
-      {state.kind === 'error' && (
-        <div className="sp-empty-state">
-          <div className="sp-empty-sub">Couldn't read that source: {state.message}</div>
-        </div>
-      )}
-
-      {state.kind === 'ready' && (
-        <>
-          <div className="dj-coverage">
-            {/* Said plainly and always. Only tracks the app has heard can be
-                ranked, so a thin pool is the honest explanation for a thin
-                suggestion — and the fix is to go and play some of it. */}
-            <div
-              className="dj-coverage-bar"
-              style={{
-                ['--heard' as string]: `${
-                  state.coverage.total > 0
-                    ? Math.round((state.coverage.heard / state.coverage.total) * 100)
-                    : 0
-                }%`,
-              }}
-              aria-hidden
-            />
-            <span className="dj-coverage-text">
-              Heard <strong>{state.coverage.heard}</strong> of {state.coverage.total}
-              {state.coverage.heard > 0 && (
-                <> · {state.coverage.measured} with both key and tempo</>
-              )}
-              {hitScanCap(state.coverage) && <> · stopped at the first {state.coverage.total}</>}
-            </span>
-          </div>
-
-          {state.picks.length === 0 ? (
-            <div className="sp-empty-state">
-              <div className="sp-empty-sub">
-                Nothing here has been heard yet. Play a few of these tracks and they'll start
-                showing up.
-              </div>
+      <section className="dj-stage" aria-label="Now playing and up next">
+        <div className="dj-deck2" data-role="now">
+          <span className="dj-deck2-label">Now playing</span>
+          <div className="dj-deck2-body">
+            {nowArt ? <img className="dj-deck2-art" src={nowArt} alt="" draggable={false} /> : <div className="dj-deck2-art dj-art-empty" />}
+            <div className="dj-deck2-text">
+              <span className="dj-deck2-name">{currentTrack ? currentTrack.name : 'Nothing playing'}</span>
+              <span className="dj-deck2-artist">{currentTrack ? artistsOf(currentTrack) : 'Start a song in Spotify'}</span>
+              <span className="dj-deck2-facts">
+                <KeyChip camelot={nowKey?.camelot ?? null} size="row" />
+                <span>{from?.bpm != null ? `${Math.round(from.bpm)} BPM` : 'tempo —'}</span>
+                <span className="dj-dot" aria-hidden>·</span>
+                <span>{nowKey ? nowKey.label : 'key not measured'}</span>
+              </span>
             </div>
-          ) : (
+          </div>
+          <div className="dj-progress" aria-hidden>
+            <span className="dj-progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+          <span className="dj-progress-time">
+            {formatDuration(progress.ms)} / {formatDuration(progress.durationMs)}
+          </span>
+        </div>
+
+        <div className="dj-handover" aria-hidden>
+          <span className="dj-handover-score">{next ? Math.round(next.result.score * 100) : '—'}</span>
+          <span className="dj-handover-label">fit</span>
+          <svg className="dj-handover-arrow" viewBox="0 0 48 12" width="48" height="12">
+            <path d="M0 6h44M38 1l6 5-6 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </div>
+
+        <div className="dj-deck2" data-role="next" data-status={auto.status.kind}>
+          <span className="dj-deck2-label">{auto.on ? 'Up next' : 'Best next'}</span>
+          <div className="dj-deck2-body">
+            {nextArt ? <img className="dj-deck2-art" src={nextArt} alt="" draggable={false} /> : <div className="dj-deck2-art dj-art-empty" />}
+            <div className="dj-deck2-text">
+              <span className="dj-deck2-name">{next ? next.track.name : auto.on ? 'Choosing…' : 'No pick yet'}</span>
+              <span className="dj-deck2-artist">{next ? artistsOf(next.track) : ' '}</span>
+              <span className="dj-deck2-facts">
+                <KeyChip camelot={nextKey?.camelot ?? null} size="row" />
+                <span>{next?.profile.bpm != null ? `${Math.round(next.profile.bpm)} BPM` : 'tempo —'}</span>
+                <span className="dj-dot" aria-hidden>·</span>
+                <span>{nextKey ? nextKey.label : 'key not measured'}</span>
+              </span>
+            </div>
+          </div>
+          <div className="dj-next-status">
+            <span className="dj-next-status-text">
+              {auto.on
+                ? statusText(auto.status)
+                : typeof manualStatus === 'string' && manualStatus !== 'pending' && manualStatus !== 'done'
+                  ? manualStatus
+                  : statusText({ kind: 'off' })}
+            </span>
+            {auto.on ? (
+              <button type="button" className="dj-queue-btn" onClick={auto.swap} disabled={!canSwap} title="Drop this pick for the next best">
+                Swap
+              </button>
+            ) : (
+              next &&
+              sentence && (
+                <button
+                  type="button"
+                  className="dj-queue-btn"
+                  onClick={() => void session.queueNow(next.track, sentence)}
+                  disabled={manualStatus === 'pending' || manualStatus === 'done'}
+                >
+                  {manualStatus === 'done' ? 'Queued' : manualStatus === 'pending' ? '…' : 'Queue'}
+                </button>
+              )
+            )}
+          </div>
+        </div>
+      </section>
+
+      <div className="dj-body">
+        <div className="dj-main">
+          <section className="dj-why" aria-label="Why this one">
+            <h3 className="dj-why-title">Why this one</h3>
+            <p className="dj-why-sentence">
+              {sentence ?? (state.kind === 'ready' ? 'Nothing here has been heard yet. Learn playlists fills this in.' : 'Waiting for something to compare against.')}
+            </p>
+            {next && (
+              <div className="dj-meters">
+                <Meter
+                  label="Key"
+                  weight={WEIGHT_LABELS.key}
+                  value={next.result.known.harmonic ? next.result.harmonic.score : null}
+                  text={relationPhrase(next.result.known.harmonic ? next.result.harmonic.relation : 'unknown', next.result.harmonic.steps)}
+                />
+                <Meter
+                  label="Tempo"
+                  weight={WEIGHT_LABELS.tempo}
+                  value={next.result.known.tempo ? next.result.tempo.score : null}
+                  text={tempoPhrase(next.result.tempo.deltaBpm)}
+                />
+                <Meter
+                  label="Energy"
+                  weight={WEIGHT_LABELS.energy}
+                  value={next.result.known.energy ? next.result.energy.score : null}
+                  text={energyPhrase(next.result.energy)}
+                />
+              </div>
+            )}
+            {next && auto.on && (
+              <p className="dj-why-handover">
+                <span className="dj-why-handover-label">Hands over with</span>
+                <span className="dj-why-handover-style">{styleLabel(auto.style)}</span>
+                <span className="dj-why-handover-note">{handoverNote(auto.style, from?.bpm ?? null)}</span>
+              </p>
+            )}
+          </section>
+
+          {session.spoken && (
+            <div className="dj-said">
+              {/* Shown as well as spoken, always. If the voice could not play —
+                  the user is listening to Spotify directly, or `say` failed —
+                  this is the whole of the commentary rather than a caption. */}
+              <span className="dj-said-label">The DJ said</span>
+              <p className="dj-said-text">{session.spoken}</p>
+              {session.voiceState.kind === 'unavailable' && (
+                <p className="dj-said-note">{session.voiceState.reason}.</p>
+              )}
+            </div>
+          )}
+
+          <div className="dj-controls">
+            <select
+              className="dj-source"
+              value={session.sourceValue}
+              onChange={(e) => session.setSourceId(e.target.value)}
+              aria-label="Where to pick from"
+            >
+              <option value="">Pick a playlist or folder…</option>
+              {session.folderSources.length > 0 && (
+                <optgroup label="Folders">
+                  {session.folderSources.map((f) => (
+                    <option key={f.id} value={`folder:${f.id}`}>
+                      {f.label} ({f.playlists.length} playlists)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Playlists">
+                {session.playlists.map((p) => (
+                  <option key={p.id} value={`playlist:${p.id}`}>
+                    {p.name}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <input
+              type="text"
+              className="dj-request-input"
+              value={session.request}
+              placeholder="something chill · pick up the energy · keep it in this key"
+              onChange={(e) => session.setRequest(e.target.value)}
+              aria-label="What are you after"
+            />
+            <select
+              className="dj-source dj-transition"
+              value={session.transition}
+              onChange={(e) => session.setTransition(e.target.value as TransitionChoice)}
+              aria-label="How Auto DJ hands one song to the next"
+              title="How Auto DJ hands one song to the next. Turn crossfade off in Spotify: the DJ does its own."
+            >
+              <option value="auto">Auto transition</option>
+              <option value="fade">Fade</option>
+              <option value="filter">Filter sweep</option>
+              <option value="echo">Echo out</option>
+              <option value="off">Straight cut</option>
+            </select>
+            <button
+              type="button"
+              className="dj-speak"
+              onClick={() => session.setSpeakEnabled(!session.speakEnabled)}
+              aria-pressed={session.speakEnabled}
+              title={session.speakEnabled ? 'Reads each pick aloud' : 'Picks are shown, not spoken'}
+            >
+              <IconSpeak muted={!session.speakEnabled} />
+              Speak it
+            </button>
+            <button
+              type="button"
+              className="dj-speak"
+              onClick={() => setLearnOpen(true)}
+              disabled={learnBusy}
+              title="Silently play slices of the songs in playlists you tick, so the DJ learns them"
+            >
+              Learn playlists
+            </button>
+          </div>
+
+          <LearnStatus learner={learner} />
+          {learnOpen && <LearnSheet learner={learner} playlists={session.playlists} onClose={() => setLearnOpen(false)} />}
+
+          {session.request.trim() !== '' && state.kind === 'ready' && (
+            <div className="dj-intent" data-understood={state.intent.empty ? 'false' : 'true'}>
+              {state.intent.empty
+                ? "Didn't catch that — try faster, slower, chill, more energy, brighter, or keep it in this key."
+                : describeIntent(state.intent)}
+            </div>
+          )}
+        </div>
+
+        <aside className="dj-side" aria-label="Also in the running">
+          <header className="dj-side-head">
+            <h3 className="dj-why-title">Also in the running</h3>
+            {state.kind === 'ready' && (
+              <span className="dj-coverage-text">
+                {/* Said plainly and always. Only tracks the app has heard can
+                    be ranked, so a thin pool is the honest explanation for a
+                    thin suggestion. */}
+                Heard <strong>{state.coverage.heard}</strong> of {state.coverage.total}
+                {state.coverage.heard > 0 && <> · {state.coverage.measured} with key and tempo</>}
+                {hitScanCap(state.coverage) && <> · stopped at the first {state.coverage.total}</>}
+              </span>
+            )}
+          </header>
+
+          {state.kind === 'idle' && (
+            <p className="dj-side-empty">
+              {state.reason === 'no-source'
+                ? 'Choose a playlist or a folder to pick from.'
+                : state.reason === 'nothing-playing'
+                  ? 'Start something playing and I can suggest what follows it.'
+                  : "I haven't heard this song yet. Give it a few seconds."}
+            </p>
+          )}
+          {state.kind === 'scanning' && <p className="dj-side-empty">Reading the playlist… {state.found || ''}</p>}
+          {state.kind === 'error' && <p className="dj-side-empty">Couldn't read that source: {state.message}</p>}
+          {state.kind === 'ready' && runnersUp.length === 0 && (
+            <p className="dj-side-empty">Nothing else here has been heard yet.</p>
+          )}
+
+          {runnersUp.length > 0 && (
             <ul className="dj-list">
-              {state.picks.slice(0, SHOWN).map((pick) => {
+              {runnersUp.map((pick) => {
                 const key = describeKey(pick.profile.key);
-                const subject = {
-                  camelot: key?.camelot ?? null,
-                  key: pick.profile.key,
-                  bpm: pick.profile.bpm,
-                };
-                const sentence = describeTransition(pick.result, subject).sentence;
-                const status = queued[pick.track.id];
+                const rowSentence = pickSentence(pick);
+                const status = session.queued[pick.track.id];
                 const thumb = smallestImage(pick.track.album?.images);
-                const relation = pick.result.known.harmonic
-                  ? pick.result.harmonic.relation
-                  : 'unknown';
+                const relation = pick.result.known.harmonic ? pick.result.harmonic.relation : 'unknown';
                 const rungs = RELATION_RUNGS[relation];
                 return (
                   <li key={pick.track.id} className="dj-row" data-relation={relation}>
@@ -405,7 +483,7 @@ export function DjPanel({
                       className="dj-row-main"
                       onClick={() => onPlay(pick.track)}
                       onContextMenu={(e) => trackMenu.open(pick.track, e)}
-                      title={sentence}
+                      title={rowSentence}
                     >
                       {thumb ? (
                         <img className="sp-track-thumb" src={thumb} alt="" loading="lazy" draggable={false} />
@@ -415,26 +493,34 @@ export function DjPanel({
                       <KeyChip camelot={key?.camelot ?? null} size="row" />
                       <span className="dj-row-text">
                         <span className="sp-track-name">{pick.track.name}</span>
-                        <span className="sp-track-artists">
-                          {pick.track.artists.map((a) => a.name).join(', ')}
-                        </span>
+                        <span className="sp-track-artists">{artistsOf(pick.track)}</span>
                       </span>
                       <span className="dj-row-fit">
-                        <span className="dj-fit-key">
-                          {relationPhrase(relation, pick.result.harmonic.steps)}
-                        </span>
+                        <span className="dj-fit-key">{relationPhrase(relation, pick.result.harmonic.steps)}</span>
                         <span className="dj-fit-tempo">{tempoPhrase(pick.result.tempo.deltaBpm)}</span>
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      className="dj-queue-btn"
-                      onClick={() => void handleQueue(pick.track, sentence)}
-                      disabled={status === 'pending' || status === 'done'}
-                      title={sentence}
-                    >
-                      {status === 'done' ? 'Queued' : status === 'pending' ? '…' : 'Queue'}
-                    </button>
+                    {auto.on ? (
+                      <button
+                        type="button"
+                        className="dj-queue-btn"
+                        onClick={() => auto.choose(pick)}
+                        disabled={committed}
+                        title={committed ? 'A pick is already queued for this song' : 'Make this the next song'}
+                      >
+                        Pick
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dj-queue-btn"
+                        onClick={() => void session.queueNow(pick.track, rowSentence)}
+                        disabled={status === 'pending' || status === 'done'}
+                        title={rowSentence}
+                      >
+                        {status === 'done' ? 'Queued' : status === 'pending' ? '…' : 'Queue'}
+                      </button>
+                    )}
                     {typeof status === 'string' && status !== 'pending' && status !== 'done' && (
                       <span className="dj-row-error">{status}</span>
                     )}
@@ -443,20 +529,42 @@ export function DjPanel({
               })}
             </ul>
           )}
-        </>
-      )}
+        </aside>
+      </div>
+    </div>
+  );
+}
 
-      {spoken && (
-        <div className="dj-said">
-          {/* Shown as well as spoken, always. If the voice could not play —
-              the user is listening to Spotify directly, or `say` failed —
-              this is the whole of the commentary rather than a caption. */}
-          <p className="dj-said-text">{spoken}</p>
-          {voice.state.kind === 'unavailable' && (
-            <p className="dj-said-note">{voice.state.reason}.</p>
-          )}
-        </div>
-      )}
+/** Why that transition, in a phrase: what it does to the outgoing song. */
+function handoverNote(style: TransitionStyle | null, bpm: number | null): string {
+  switch (style) {
+    case 'echo':
+      return bpm ? `the last bar repeats on the beat, ${Math.round(bpm)} BPM, under the next song` : 'the last bar repeats under the next song';
+    case 'filter':
+      return 'the bass and body drain out of it first, then return on the next song';
+    case 'fade':
+      return 'the outgoing song fades as the next one rises';
+    default:
+      return 'Spotify moves straight on';
+  }
+}
+
+/**
+ * One term of the score: its weight, how well this pick does on it, and the
+ * fact behind that. A null value is drawn hollow — not measured is not the
+ * same claim as a poor match.
+ */
+function Meter({ label, weight, value, text }: { label: string; weight: string; value: number | null; text: string }) {
+  return (
+    <div className="dj-meter" data-known={value === null ? 'false' : 'true'}>
+      <span className="dj-meter-head">
+        <span className="dj-meter-label">{label}</span>
+        <span className="dj-meter-weight">{weight}</span>
+      </span>
+      <span className="dj-meter-bar" aria-hidden>
+        <span className="dj-meter-fill" style={{ width: `${Math.round((value ?? 0) * 100)}%` }} />
+      </span>
+      <span className="dj-meter-text">{text}</span>
     </div>
   );
 }

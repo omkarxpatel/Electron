@@ -31,15 +31,28 @@ const HOLD_S = 0.15;
 export type VoiceState =
   | { kind: 'idle' }
   | { kind: 'rendering' }
+  /** Rendered and waiting for its moment — Auto DJ's line at a changeover. */
+  | { kind: 'scheduled' }
   | { kind: 'speaking' }
   /** Nothing to speak through: the app is not the thing making the sound, so
    *  the caller should show the sentence instead. */
   | { kind: 'unavailable'; reason: string };
 
+/** A sentence rendered to audio, not yet spoken. */
+export interface PreparedSpeech {
+  text: string;
+  buffer: AudioBuffer;
+  durationMs: number;
+}
+
 export interface DjVoice {
   state: VoiceState;
   /** Render and speak. Resolves true if it was actually spoken. */
   say: (text: string) => Promise<boolean>;
+  /** Render only. Null when there is nowhere to speak or rendering failed. */
+  prepare: (text: string) => Promise<PreparedSpeech | null>;
+  /** Speak a rendered sentence now, or at an AudioContext time. */
+  play: (speech: PreparedSpeech, opts?: { at?: number; duckDb?: number }) => boolean;
   stop: () => void;
 }
 
@@ -95,68 +108,87 @@ export function useDjVoice(options: {
   // A teardown mid-sentence would otherwise leave the music ducked forever.
   useEffect(() => stop, [stop]);
 
-  const say = useCallback(
-    async (text: string): Promise<boolean> => {
-      if (!enabled) {
-        setState({ kind: 'unavailable', reason: 'Commentary is off' });
-        return false;
-      }
-      const voice = voiceGainRef.current;
-      const duck = duckGainRef.current;
-      if (!audible || !voice || !duck) {
-        setState({
-          kind: 'unavailable',
-          // The distinction matters to the user: one is fixable by turning
-          // playthrough on, the other means Live mode is not running at all.
-          reason: !audible
-            ? "You're listening to Spotify directly, so there's nothing to talk over"
-            : 'Audio engine is not running',
-        });
-        return false;
-      }
+  /** Why there is nowhere to speak, or null if there is. */
+  const unavailableReason = useCallback((): string | null => {
+    if (!enabled) return 'Commentary is off';
+    // The distinction matters to the user: one is fixable by turning
+    // playthrough on, the other means Live mode is not running at all.
+    if (!audible) return "You're listening to Spotify directly, so there's nothing to talk over";
+    if (!voiceGainRef.current || !duckGainRef.current) return 'Audio engine is not running';
+    return null;
+  }, [enabled, audible, voiceGainRef, duckGainRef]);
 
-      stop();
-      const generation = ++generationRef.current;
-      setState({ kind: 'rendering' });
-
+  /**
+   * Render a sentence without speaking it. Auto DJ renders its line when the
+   * pick is queued, half a minute out, because the line has to finish before
+   * the switch and only the rendered audio knows how long it is.
+   */
+  const prepare = useCallback(
+    async (text: string): Promise<PreparedSpeech | null> => {
+      const reason = unavailableReason();
+      if (reason) {
+        setState({ kind: 'unavailable', reason });
+        return null;
+      }
       let result: { ok: boolean; wav?: Uint8Array; reason?: string };
       try {
         result = (await window.api.speech.render(text)) as typeof result;
       } catch (err) {
         console.error('speech.render failed:', err);
         setState({ kind: 'unavailable', reason: 'Could not render speech' });
-        return false;
+        return null;
       }
-      if (generation !== generationRef.current) return false;
       if (!result.ok || !result.wav) {
         setState({ kind: 'unavailable', reason: result.reason ?? 'Could not render speech' });
-        return false;
+        return null;
       }
-
-      const ctx = voice.context;
-      let buffer: AudioBuffer;
+      const voice = voiceGainRef.current;
+      if (!voice) return null;
       try {
         // A copy, because decodeAudioData detaches the ArrayBuffer it is
         // given and this one came across IPC.
         const bytes = new Uint8Array(result.wav);
-        buffer = await ctx.decodeAudioData(bytes.buffer as ArrayBuffer);
+        const buffer = await voice.context.decodeAudioData(bytes.buffer as ArrayBuffer);
+        return { text, buffer, durationMs: buffer.duration * 1000 };
       } catch (err) {
         console.error('decoding speech failed:', err);
         setState({ kind: 'unavailable', reason: 'Could not decode speech' });
+        return null;
+      }
+    },
+    [unavailableReason, voiceGainRef],
+  );
+
+  /**
+   * Speak something already rendered, now or at `at` (AudioContext seconds).
+   * The duck lands as the first word does, not before: ducked early, the
+   * outgoing song would sit turned down for no reason.
+   */
+  const play = useCallback(
+    (speech: PreparedSpeech, opts?: { at?: number; duckDb?: number }): boolean => {
+      const voice = voiceGainRef.current;
+      const duck = duckGainRef.current;
+      const reason = unavailableReason();
+      if (reason || !voice || !duck) {
+        setState({ kind: 'unavailable', reason: reason ?? 'Audio engine is not running' });
         return false;
       }
-      if (generation !== generationRef.current) return false;
+      stop();
+      const generation = generationRef.current;
+      const ctx = voice.context;
+      const now = ctx.currentTime;
+      const at = Math.max(now, opts?.at ?? now);
+      const target = Math.pow(10, (opts?.duckDb ?? DUCK_DB) / 20);
 
       const source = ctx.createBufferSource();
-      source.buffer = buffer;
+      source.buffer = speech.buffer;
       source.connect(voice);
       sourceRef.current = source;
 
-      const now = ctx.currentTime;
-      const target = Math.pow(10, DUCK_DB / 20);
       duck.gain.cancelScheduledValues(now);
       duck.gain.setValueAtTime(duck.gain.value, now);
-      duck.gain.linearRampToValueAtTime(target, now + DUCK_IN_S);
+      duck.gain.setValueAtTime(duck.gain.value, Math.max(now, at - DUCK_IN_S));
+      duck.gain.linearRampToValueAtTime(target, Math.max(now + 0.01, at));
 
       source.onended = () => {
         if (generation !== generationRef.current) return;
@@ -164,12 +196,34 @@ export function useDjVoice(options: {
         release(duck);
         setState({ kind: 'idle' });
       };
-      source.start();
-      setState({ kind: 'speaking' });
+      source.start(at);
+      const waitMs = (at - now) * 1000;
+      if (waitMs > 50) {
+        setState({ kind: 'scheduled' });
+        window.setTimeout(() => {
+          if (generation === generationRef.current && sourceRef.current === source) setState({ kind: 'speaking' });
+        }, waitMs);
+      } else {
+        setState({ kind: 'speaking' });
+      }
       return true;
     },
-    [enabled, audible, voiceGainRef, duckGainRef, stop, release],
+    [voiceGainRef, duckGainRef, unavailableReason, stop, release],
   );
 
-  return { state, say, stop };
+  const say = useCallback(
+    async (text: string): Promise<boolean> => {
+      stop();
+      const generation = ++generationRef.current;
+      setState({ kind: 'rendering' });
+      const speech = await prepare(text);
+      // A slow render that lands after the user has moved on is discarded
+      // rather than spoken over the next track.
+      if (!speech || generation !== generationRef.current) return false;
+      return play(speech);
+    },
+    [stop, prepare, play],
+  );
+
+  return { state, say, prepare, play, stop };
 }

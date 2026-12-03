@@ -196,7 +196,7 @@ function AppContent() {
 
   const {
     analyser, analyserL, analyserR, visualAnalyserL, visualAnalyserR, preEqAnalyserL, preEqAnalyserR,
-    chromaAnalyser, limiter, loudnessTapRef, onsetTapRef, duckGainRef, voiceGainRef, setLearnMuted,
+    chromaAnalyser, limiter, loudnessTapRef, onsetTapRef, duckGainRef, voiceGainRef, transitionRef, setLearnMuted,
   } =
     useAudioEngine(
     audioSource.stream,
@@ -294,15 +294,15 @@ function AppContent() {
    */
   const djBridge = useMemo<DjBridge>(
     () => ({
-      currentTrack: playback.playback?.item ?? null,
       live: liveMeasurement,
       recall: trackMemory.recall,
       audible: audioActive,
       duckGainRef,
       voiceGainRef,
+      transitionRef,
       learner,
     }),
-    [playback.playback?.item, liveMeasurement, trackMemory.recall, audioActive, duckGainRef, voiceGainRef, learner],
+    [liveMeasurement, trackMemory.recall, audioActive, duckGainRef, voiceGainRef, transitionRef, learner],
   );
   // A run counts as activity even while its input is lost and nothing is
   // audible: a silent update restarting the app mid-run would end the night.

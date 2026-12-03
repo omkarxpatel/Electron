@@ -106,6 +106,8 @@ async function loadModules() {
       'src/dj/intent.ts',
       'src/dj/learnPlan.ts',
       'src/dj/learnMachine.ts',
+      'src/dj/autoDj.ts',
+      'src/dj/transitions.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable. Without it tsc derives a
       // root from the common prefix of the inputs, so adding the first file
@@ -128,11 +130,13 @@ async function loadModules() {
   const intent = await import(pathToFileURL(join(out, 'dj/intent.js')).href);
   const plan = await import(pathToFileURL(join(out, 'dj/learnPlan.js')).href);
   const machine = await import(pathToFileURL(join(out, 'dj/learnMachine.js')).href);
+  const autodj = await import(pathToFileURL(join(out, 'dj/autoDj.js')).href);
+  const transitions = await import(pathToFileURL(join(out, 'dj/transitions.js')).href);
   const loudness = await import(pathToFileURL(join(out, 'audio/loudness.js')).href);
-  return { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  return { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
-const { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, cleanup } = await loadModules();
+const { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, cleanup } = await loadModules();
 const { buildBandCoefs, responseCurveDb, buildCurveSolver, solveBandGains, logSpacedFrequencies } =
   biquad;
 const { ENHANCE_PROFILES, ISO_10 } = profiles;
@@ -1748,6 +1752,101 @@ console.log('\nOvernight learner: reading the player');
     verdictOf(confirming({ endsAtMs: 15_000 }), playing({ itemId: 'z', progressMs: 60_000 }), 20_000) === 'takeover');
   check('confirming: once the last song can have ended, a new device is still a takeover',
     verdictOf(confirming({ endsAtMs: 15_000 }), playing({ itemId: 'z', deviceId: 'phone' }), 15_000) === 'takeover');
+}
+
+console.log('\nAuto DJ');
+{
+  const { autoStep, msUntilQueue, firstAllowed, PICK_AFTER_MS, QUEUE_BEFORE_END_MS } = autodj;
+  const tick = (o = {}) => autoStep({ progressMs: 0, durationMs: 240_000, hasPick: false, queued: false, ...o });
+
+  // Choose early, queue late: Spotify cannot take a queued song back.
+  check('auto: no pick before it has listened for long enough', tick({ progressMs: PICK_AFTER_MS - 1 }) === 'wait');
+  check('auto: picks once it has listened', tick({ progressMs: PICK_AFTER_MS }) === 'pick');
+  check('auto: holds a pick mid-song rather than queuing it', tick({ progressMs: 100_000, hasPick: true }) === 'wait');
+  check('auto: queues the pick once the queue window opens',
+    tick({ progressMs: 240_000 - QUEUE_BEFORE_END_MS, hasPick: true }) === 'queue');
+  check('auto: never queues twice', tick({ progressMs: 235_000, hasPick: true, queued: true }) === 'wait');
+  // A one-minute interlude: the queue window opens before 20 s of listening.
+  check('auto: a song too short to listen first is picked when the queue window opens',
+    tick({ progressMs: 15_000, durationMs: 45_000 }) === 'pick');
+  check('auto: an unknown length does nothing', tick({ progressMs: 50_000, durationMs: 0 }) === 'wait');
+  check('auto: the countdown to queuing', msUntilQueue(100_000, 200_000) === 200_000 - QUEUE_BEFORE_END_MS - 100_000);
+  check('auto: no countdown once queuing is due', msUntilQueue(180_000, 200_000) === null);
+  check('auto: the queue window is well clear of Spotify moving on early', QUEUE_BEFORE_END_MS >= 10_000);
+
+  const ranked = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  check('auto: a played or swapped song is passed over', firstAllowed(ranked, new Set(['a']))?.id === 'b');
+  check('auto: nothing allowed is null, not the best excluded one', firstAllowed(ranked, new Set(['a', 'b', 'c'])) === null);
+}
+
+console.log('\nTransitions');
+{
+  const {
+    switchInMs, chooseStyle, planSeam, leadMs, styleLabel,
+    SPOTIFY_EARLY_MS, VOICE_GAP_MS, FILTER_REST_HZ, ECHO_FEEDBACK, ECHO_DELAY_MAX_S, ECHO_MAX_TEMPO_PERCENT,
+  } = transitions;
+
+  check('seam: Spotify moves on about 2 s early, as measured', SPOTIFY_EARLY_MS >= 2_000 && SPOTIFY_EARLY_MS <= 2_200);
+  check('seam: the switch is predicted that early', switchInMs(100_000, 200_000) === 100_000 - SPOTIFY_EARLY_MS);
+
+  const pair = (o = {}) => ({ bpm: 124, tempoPercent: 2, relation: 'same', ...o });
+  check('seam: off is a straight cut', chooseStyle('off', pair()) === null);
+  check('seam: keys that fight get the filter, which drains the outgoing song first',
+    chooseStyle('auto', pair({ relation: 'clash' })) === 'filter');
+  check('seam: a key never heard is treated like a clash', chooseStyle('auto', pair({ relation: 'unknown' })) === 'filter');
+  check('seam: a close tempo gets the echo', chooseStyle('auto', pair({ tempoPercent: ECHO_MAX_TEMPO_PERCENT })) === 'echo');
+  check('seam: a big tempo step fades instead of echoing off the beat',
+    chooseStyle('auto', pair({ tempoPercent: ECHO_MAX_TEMPO_PERCENT + 4 })) === 'fade');
+  check('seam: no tempo, no echo', chooseStyle('auto', pair({ bpm: null })) === 'fade');
+  check('seam: an echo asked for by name without a tempo falls back to a fade', chooseStyle('echo', pair({ bpm: null })) === 'fade');
+  check('seam: a style asked for by name is honoured', chooseStyle('filter', pair()) === 'filter');
+
+  const echo120 = planSeam('echo', 120);
+  check('seam: the echo repeats on the beat', Math.abs(echo120.echoDelayS - 0.5) < 1e-9, echo120.echoDelayS);
+  check('seam: the echo outro is one bar', echo120.outroMs === 2_000, echo120.outroMs);
+  check('seam: a slow tempo cannot stretch the outro past its cap', planSeam('echo', 60).outroMs === 3_500);
+  check('seam: a fast tempo cannot shrink it below its floor', planSeam('echo', 200).outroMs === 1_500);
+  check('seam: the repeat never outgrows the delay line', planSeam('echo', 30).echoDelayS <= ECHO_DELAY_MAX_S);
+  check('seam: fades and sweeps have no echo', planSeam('fade', 120).echoDelayS === null && planSeam('filter', 120).echoDelayS === null);
+
+  const fade = planSeam('fade', 120);
+  check('seam: a short line fits inside the outro', leadMs(fade, 3_000) === fade.outroMs);
+  check('seam: a long line starts early enough to finish before the switch', leadMs(fade, 8_000) === 8_000 + VOICE_GAP_MS);
+  check('seam: a straight cut still leaves room for the line', leadMs(null, 2_000) === 2_000 + VOICE_GAP_MS);
+  check('seam: nothing to do, no lead', leadMs(null, null) === 0);
+  check('seam: a straight cut is named as one', styleLabel(null) === 'Straight cut');
+
+  // The stage is in the signal path all the time, so at rest it must be
+  // inaudible. 2nd-order Butterworth high-pass magnitude at 20 Hz:
+  const hpDb = (f) => -10 * Math.log10(1 + (FILTER_REST_HZ / f) ** 4);
+  check('seam: the resting high-pass is transparent at 20 Hz', hpDb(20) > -0.05, `${hpDb(20).toFixed(3)} dB`);
+  // Six repeats to below -36 dB: heard under the next song, gone within its first bars.
+  check('seam: the echo tail dies within about six beats', ECHO_FEEDBACK ** 6 < 10 ** (-36 / 20) && ECHO_FEEDBACK ** 2 > 10 ** (-20 / 20),
+    `${(20 * Math.log10(ECHO_FEEDBACK)).toFixed(1)} dB per repeat`);
+}
+
+console.log('\nThe changeover line');
+{
+  const { announce, spokenTitle } = commentary;
+  const { scoreTransition } = mix;
+  const candidate = ({ tonic = 0, minor = false, bpm = 120 } = {}) => ({
+    key: tonic + (minor ? 12 : 0), keyConfidence: 1, bpm, bpmConfidence: 1, lufs: -14,
+    shape10: new Array(10).fill(0),
+  });
+  check('line: a mix credit is not read out', spokenTitle('Need To Feel Loved - Adam K & Soha Vocal Mix') === 'Need To Feel Loved');
+  check('line: nor a bracketed one', spokenTitle('Innerbloom (What So Not Remix)') === 'Innerbloom');
+  check('line: a hyphen inside a word stays', spokenTitle('Run-DMC') === 'Run-DMC');
+  check('line: a plain title is untouched', spokenTitle('blanc') === 'blanc');
+
+  const line = announce(
+    scoreTransition(candidate(), candidate({ bpm: 113 })),
+    { camelot: '8B', key: 0, bpm: 113 },
+    'Fade - Original Mix',
+    'Alex Lustig',
+  );
+  check('line: names the song and its artist', line.startsWith('Next, Fade by Alex Lustig'), line);
+  check('line: gives the key and tempo facts', line.includes('same key') && line.includes('seven BPM down'), line);
+  check('line: is one sentence', (line.match(/\./g) || []).length === 1 && line.endsWith('.'), line);
 }
 
 cleanup();

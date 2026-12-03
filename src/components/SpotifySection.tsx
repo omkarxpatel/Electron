@@ -11,16 +11,18 @@ import { onOverlayNav } from '../spotify/navigation';
 import type { TrackProfile } from '../audio/trackProfile';
 import type { LiveMeasurement } from './DjPanel';
 import type { OvernightLearner } from '../dj/useOvernightLearner';
+import { useDjSession } from '../dj/useDjSession';
+import type { TransitionNodes } from '../dj/seam';
 
 /** Passed through to SpotifyOverlay's DJ view untouched. Declared here so
  *  App and the overlay agree on one shape rather than two. */
 export interface DjBridge {
-  currentTrack: SpotifyTrack | null;
   live: LiveMeasurement | null;
   recall: (trackId: string | null) => TrackProfile | null;
   audible: boolean;
   duckGainRef: { current: GainNode | null };
   voiceGainRef: { current: GainNode | null };
+  transitionRef: { current: TransitionNodes | null };
   learner: OvernightLearner;
 }
 
@@ -90,6 +92,20 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
     () => playback.playback?.item?.id ?? null,
     [playback.playback?.item?.id],
   );
+  // The DJ lives here rather than in its screen, so Auto DJ keeps picking
+  // with the overlay closed. See useDjSession.
+  const djSession = useDjSession({
+    playlists: library.playlists,
+    playback: playback.playback,
+    live: dj.live,
+    recall: dj.recall,
+    audible: dj.audible,
+    duckGainRef: dj.duckGainRef,
+    voiceGainRef: dj.voiceGainRef,
+    transitionRef: dj.transitionRef,
+    learner: dj.learner,
+  });
+  const autoDjOn = djSession.auto.on;
   /** Uri of whatever the player is playing FROM, so the library can mark that
    *  tile. Memoised on the uri rather than read straight off `playback`: the
    *  library grid is memo'd, and handing it a value that changes on every
@@ -102,6 +118,16 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   // Overlay state + handlers — see App.tsx's previous comment for the rationale.
   const [overlayOpen, setOverlayOpen] = useState<boolean>(false);
   const overlayCloseTimerRef = useRef<number | null>(null);
+  // While Auto DJ is on and its screen is showing, moving the mouse away
+  // must not close it: the screen is what you watch the DJ work on, and it
+  // used to vanish 300 ms after the pointer left for the player bar. The
+  // close button and Esc still close it.
+  const djShowingRef = useRef(false);
+  const autoDjOnRef = useRef(autoDjOn);
+  autoDjOnRef.current = autoDjOn;
+  const handleDjShowing = useCallback((showing: boolean): void => {
+    djShowingRef.current = showing;
+  }, []);
   const cancelOverlayClose = useCallback((): void => {
     if (overlayCloseTimerRef.current !== null) {
       window.clearTimeout(overlayCloseTimerRef.current);
@@ -110,6 +136,7 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   }, []);
   const requestOverlayClose = useCallback((): void => {
     cancelOverlayClose();
+    if (autoDjOnRef.current && djShowingRef.current) return;
     overlayCloseTimerRef.current = window.setTimeout(() => {
       setOverlayOpen(false);
       overlayCloseTimerRef.current = null;
@@ -336,7 +363,9 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
             onClose={closeOverlay}
             albumRequest={albumRequest}
             artistRequest={artistRequest}
-            dj={dj}
+            djSession={djSession}
+            learner={dj.learner}
+            onDjShowing={handleDjShowing}
           />
         </Suspense>
         </SectionBoundary>
