@@ -8,6 +8,21 @@ concrete — a few lines, no internals. `scripts/release-notes.mjs` extracts
 them; the release workflow fails early if the version being tagged has no
 section here.
 
+## 1.5.3 (prompt)
+
+- The DJ's voice now follows your Mac's volume. The music reaches the app already turned down by the volume slider, but the voice was made inside the app at full level, so at anything below full volume it came out far louder than the song: about 30 dB louder at 60%. It now sits just above the music at any volume, and the slider turns both down together.
+- Auto DJ no longer says a pick "plays after the songs already in your queue" when it is the next song to play. That message was wrong whenever the pick also appeared further down the playlist you were playing, which is nearly always, and it also stopped the DJ naming the song at the changeover.
+- A brief Spotify hiccup while the DJ reads a playlist no longer leaves it stuck on "Couldn't read that source" for the rest of the session. It tries again, waiting a little longer each time.
+
+- Queueing a song from the app now puts it in Electron's own Up Next, which you can reorder by dragging and take songs out of. Each one is handed to Spotify about half a minute before it plays. This is the only way it can work: Spotify's queue can be added to and read, and nothing else — there is no way to reorder it or take anything back out — so a song that has reached Spotify can only be skipped when it plays. The queue page now shows both lists, with Spotify's marked as fixed and the reason on screen. With Auto DJ on, the songs you queued yourself play first and the DJ picks again after them.
+
+- The app's name in the top left is now a switch. Click Electron and the EQ, the enhancer and the effects all drop out of circuit at once, so you hear your audio exactly as it arrives, with a RAW marker beside the name while they are out. Click it again and they all come back. Doing this by hand meant three controls in three places. If Live was off it switches on, because your Mac's sound goes out through the app — an app that isn't playing is silent, not unprocessed — and it goes back off when you switch RAW off again. The logo next to the name is still the reload button.
+
+- Auto DJ. Switch it on in the DJ view and the DJ picks and queues every next song by itself, from the playlist you're playing or one you choose. About 20 seconds into each song it shows what it will play next and why; half a minute before the end it hands that song to Spotify. Until then you can swap the pick or choose another. Once a song is queued it can't be taken back, because Spotify gives no way to remove from the queue, so the only undo is skipping it when it plays. It never repeats a song in the same session.
+- The DJ now mixes from one song into the next instead of cutting. Turn crossfade off in Spotify first, since the DJ does its own. It picks the transition to suit the pair: an echo of the last bar, timed to the beat, carrying on under the next song; a filter sweep that drains the bass out first when the keys would clash; or a fade. You can choose one yourself, or a straight cut.
+- The DJ's voice now speaks at the changeover, over the end of the song that's finishing, and names the next song: "Next, Fade by Alex Lustig: same key, seven BPM down." It no longer talks over the middle of a song.
+- The DJ view is redesigned: what's playing and what's next side by side, a score for how well they fit, the reasons broken into key, tempo and energy, and the other contenders beside them. It fills the panel and takes its colours from what's playing, like the rest of the app. With Auto DJ on, the panel stays open when you move the mouse away; the close button and Esc still close it.
+
 ## 1.5.2 (prompt)
 
 - Queueing a song from the app now puts it in Electron's own Up Next, which you can reorder by dragging and take songs out of. Each one is handed to Spotify about half a minute before it plays. This is the only way it can work: Spotify's queue can be added to and read, and nothing else — there is no way to reorder it or take anything back out — so a song that has reached Spotify can only be skipped when it plays. The queue page now shows both lists, with Spotify's marked as fixed and the reason on screen. With Auto DJ on, the songs you queued yourself play first and the DJ picks again after them.
