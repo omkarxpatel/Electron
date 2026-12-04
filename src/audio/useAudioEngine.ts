@@ -379,7 +379,9 @@ export function useAudioEngine(
         const duckGain = ctx.createGain();
         duckGain.gain.value = 1;
         const voiceGain = ctx.createGain();
-        voiceGain.gain.value = 1;
+        // The voice takes the slider's attenuation that the music already
+        // has — see the compensation effect below.
+        voiceGain.gain.value = Math.pow(10, -captureCompensationDbRef.current / 20);
 
         // Limiter — interim peak catcher via DynamicsCompressor. True
         // brick-wall limiting requires an AudioWorklet (Phase 4).
@@ -749,12 +751,21 @@ export function useAudioEngine(
 
   // Follow the slider as it moves. A ramp rather than a jump: a volume key
   // sends a burst of small steps, and the visuals should glide through them.
+  //
+  // The DJ's voice gets the opposite. The music reaches us already turned
+  // down by the slider; the voice is made in here at full scale, so the
+  // slider never touched it, and the lower the Mac's volume the more the
+  // voice drowned the song. Measured on the first real recording: speech at
+  // -20 dB RMS over music at -53. Taking the same attenuation off the voice
+  // keeps the two where they belong relative to each other, and the slider
+  // turns both down, as a volume control should.
   useEffect(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
     const linear = Math.pow(10, captureCompensationDb / 20);
     measureTapRef.current?.gain.setTargetAtTime(linear, ctx.currentTime, PARAM_RAMP);
     visualTapRef.current?.gain.setTargetAtTime(linear, ctx.currentTime, PARAM_RAMP);
+    voiceGainRef.current?.gain.setTargetAtTime(1 / linear, ctx.currentTime, PARAM_RAMP);
   }, [captureCompensationDb]);
 
   /* ─────────────────────────────────────────────────────────────

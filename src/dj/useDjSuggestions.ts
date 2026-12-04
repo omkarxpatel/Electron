@@ -75,6 +75,14 @@ const PAGE = 100;
  */
 const MAX_SCAN = 600;
 
+/** First wait before reading a source again after a failure, and the cap it
+ *  doubles up to. Spotify answers 503 "Turnstile Unavailable" now and then,
+ *  and the scan used to stop at the first one for good: nothing re-ran it
+ *  until the source changed, so the DJ sat on the error and Auto DJ picked
+ *  nothing for the rest of the session. Seen on the first real run. */
+const SCAN_RETRY_FIRST_MS = 5_000;
+const SCAN_RETRY_MAX_MS = 60_000;
+
 /**
  * Post-Feb-2026 client IDs return playlist entries under `item`; older ones
  * under `track`. Reading `.track` directly works until the day it doesn't.
@@ -131,6 +139,7 @@ export function useDjSuggestions(options: {
   const [pool, setPool] = useState<{ key: string; tracks: SpotifyTrack[] } | null>(null);
   const [scanning, setScanning] = useState<{ key: string; found: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   // `recall` is stable in practice but is not a dependency of the scan — the
   // pool is a list of tracks, and what is known about them is applied below.
@@ -171,6 +180,7 @@ export function useDjSuggestions(options: {
       if (cancelled) return;
       setPool({ key, tracks });
       setScanning(null);
+      setAttempt(0);
     })().catch((err) => {
       if (cancelled) return;
       console.error('DJ pool scan failed:', err);
@@ -181,7 +191,19 @@ export function useDjSuggestions(options: {
     return () => {
       cancelled = true;
     };
-  }, [enabled, source, key, pool?.key]);
+  }, [enabled, source, key, pool?.key, attempt]);
+
+  // Read the source again after a failure, backing off. Clearing the error
+  // is what lets the scan above run again; `attempt` is what makes it.
+  useEffect(() => {
+    if (!error) return;
+    const wait = Math.min(SCAN_RETRY_MAX_MS, SCAN_RETRY_FIRST_MS * 2 ** attempt);
+    const t = window.setTimeout(() => {
+      setError(null);
+      setAttempt((a) => a + 1);
+    }, wait);
+    return () => window.clearTimeout(t);
+  }, [error, attempt]);
 
   const intent = useMemo(() => parseIntent(request), [request]);
 

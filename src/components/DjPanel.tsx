@@ -155,9 +155,6 @@ function autoStatusLine(
     case 'queueing':
       return 'Queuing…';
     case 'queued': {
-      if (status.ahead > 0) {
-        return `Queued · plays after the ${status.ahead === 1 ? 'song' : `${status.ahead} songs`} already in your queue`;
-      }
       const switchIn = switchInMs(progressMs, durationMs);
       if (style && switchIn <= outroMs && switchIn > -2000) return `Mixing · ${styleLabel(style)}`;
       return `Queued · plays next · ${styleLabel(style)}`;

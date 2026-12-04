@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { addToQueue, getQueue } from '../spotify/api';
+import { addToQueue } from '../spotify/api';
 import { upNextCount } from '../state/upNext';
 import type { SpotifyPlaybackState, SpotifyPlaylist, SpotifyTrack } from '../spotify/types';
 import { usePlaylistFolders } from '../state/playlistFolders';
@@ -99,7 +99,6 @@ interface Seam {
  *  hangs across sleep or a dropped network otherwise blocks every later
  *  pick for as long as the socket takes to die. */
 const QUEUE_TIMEOUT_MS = 15_000;
-const QUEUE_READ_TIMEOUT_MS = 5_000;
 
 /** Too close to the switch to queue. A request still in flight when the song
  *  changes lands after the next song has started, and then that song queues
@@ -148,10 +147,16 @@ export type AutoStatus =
   | { kind: 'listening' }
   | { kind: 'picked' }
   | { kind: 'queueing' }
-  /** `ahead` is how many songs Spotify will play before the pick: nonzero
-   *  when the listener had already queued something by hand, because a
-   *  queued song always goes to the back of Spotify's queue. */
-  | { kind: 'queued'; ahead: number }
+  /** Taken to play next. There used to be a count here of songs queued by
+   *  hand ahead of it, read from GET /me/player/queue straight after the
+   *  add, and it was wrong on the first real run: that read does not show
+   *  the new item yet, and the pick is nearly always in the playing playlist
+   *  too, so the first match was the playlist's copy further down. It
+   *  reported "plays after the 19 songs already in your queue" for a pick
+   *  that played next, and suppressed the line naming it. Nothing in the
+   *  response tells a hand-queued song from the playlist's next one, so the
+   *  count could not be made right and was dropped. */
+  | { kind: 'queued' }
   | { kind: 'error'; message: string };
 
 /** What Auto DJ has decided for one playing song. */
@@ -162,9 +167,9 @@ interface SongPlan {
   vetoed: Set<string>;
   status: AutoStatus;
   /** Set once a queued pick has been carried onto a song that was not it.
-   *  It carries once more only while songs queued ahead of it remain: past
-   *  that the pick must have played unseen (skipped inside one poll), and a
-   *  plan that kept carrying would stick to every song after it. */
+   *  It carries only once: a pick still not playing after that was either
+   *  behind songs queued by hand or played unseen (skipped inside one poll),
+   *  and a plan that kept carrying would stick to every song after it. */
   carried?: boolean;
 }
 
@@ -438,7 +443,7 @@ export function useDjSession(options: {
   /** Set up the changeover for a pick that has just been queued: choose the
    *  transition, and render the line now so its length is known in time. */
   const prepareSeam = useCallback(
-    (trackId: string, pick: DjPick, ahead: number) => {
+    (trackId: string, pick: DjPick) => {
       const style = styleFor(pick, transitionChoiceRef.current);
       const plan = style ? planSeam(style, fromRef.current?.bpm ?? null) : null;
       const key = pick.profile.key;
@@ -446,12 +451,15 @@ export function useDjSession(options: {
         key !== null && Number.isInteger(key) && key >= 0 && key < 24
           ? camelotFor(key % 12, key >= 12 ? 'minor' : 'major')
           : null;
-      // Only name the pick if it is what plays next: songs the listener
-      // queued by hand go first, and the line would introduce the wrong one.
-      const text =
-        ahead === 0
-          ? announce(pick.result, { camelot, key, bpm: pick.profile.bpm }, pick.track.name, pick.track.artists[0]?.name ?? null)
-          : null;
+      // Songs queued by hand play before the pick, and would make this line
+      // introduce the wrong one. The queue cannot say whether there are any
+      // (see AutoStatus), so it is taken that there are not.
+      const text = announce(
+        pick.result,
+        { camelot, key, bpm: pick.profile.bpm },
+        pick.track.name,
+        pick.track.artists[0]?.name ?? null,
+      );
       seamRef.current = { trackId, pick, preparing: false, style, plan, speech: null, text, switchAt: null };
       if (speakRef.current) renderLine(trackId);
     },
@@ -556,16 +564,9 @@ export function useDjSession(options: {
       // pool is ranked by playlist ids.
       if (item?.linked_from?.id) playedRef.current.add(item.linked_from.id);
     }
-    if (prev && prev.status.kind === 'queued' && prev.pick && !isTrack(item, prev.pick.track)) {
-      const ahead = prev.status.ahead;
-      if (ahead > 0) {
-        setPlan({ ...prev, trackId: currentlyPlayingId, status: { kind: 'queued', ahead: ahead - 1 } });
-        return;
-      }
-      if (!prev.carried) {
-        setPlan({ ...prev, trackId: currentlyPlayingId, carried: true });
-        return;
-      }
+    if (prev && prev.status.kind === 'queued' && prev.pick && !isTrack(item, prev.pick.track) && !prev.carried) {
+      setPlan({ ...prev, trackId: currentlyPlayingId, carried: true });
+      return;
     }
     setPlan({ trackId: currentlyPlayingId, pick: null, vetoed: new Set(), status: { kind: 'listening' } });
   }, [currentlyPlayingId, autoOn, learnerBusy]);
@@ -639,15 +640,7 @@ export function useDjSession(options: {
         void (async () => {
           try {
             await withTimeout(addToQueue(pick.track.uri), QUEUE_TIMEOUT_MS);
-            let ahead = 0;
-            try {
-              const q = await withTimeout(getQueue(), QUEUE_READ_TIMEOUT_MS);
-              const at = q?.queue.findIndex((t) => t && isTrack(t, pick.track)) ?? -1;
-              ahead = at > 0 ? at : 0;
-            } catch {
-              // Only the "plays after N songs" note is lost; the pick is queued.
-            }
-            const queued: AutoStatus = { kind: 'queued', ahead };
+            const queued: AutoStatus = { kind: 'queued' };
             setPlan((cur) => {
               if (!cur) return cur;
               if (cur.trackId === forTrack) return cur.pick?.track.id === pick.track.id ? { ...cur, status: queued } : cur;
@@ -658,7 +651,7 @@ export function useDjSession(options: {
             });
             // Nothing is said now: the line waits for the changeover, so it
             // lands on the end of this song instead of over the middle of it.
-            if (clockRef.current.trackId === forTrack) prepareSeam(forTrack, pick, ahead);
+            if (clockRef.current.trackId === forTrack) prepareSeam(forTrack, pick);
           } catch (err) {
             console.error('Auto DJ addToQueue failed:', err);
             // A timeout may still have reached Spotify, and a second request
