@@ -3111,6 +3111,102 @@
   gap: 4px;
 }
 
+/* An editable Up Next row: grip, the row itself, and the remove button.
+   The grip is a handle to aim at, not the drag target -- the whole <li> is
+   draggable, because a 12px hit area is a bad place to put the only way to
+   reorder the list. */
+.sp-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+
+.sp-queue-item[data-dragging='true'] {
+  opacity: 0.4;
+}
+
+/* The gap between rows is 4px, so a bottom border would be invisible next to
+   the row below. The whole row takes the accent instead. */
+.sp-queue-item[data-drop-target='true'] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft-bg);
+}
+
+.sp-queue-grip {
+  flex: none;
+  padding: 0 2px 0 4px;
+  font-size: 12px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.25);
+  cursor: grab;
+  user-select: none;
+}
+
+.sp-queue-item:hover .sp-queue-grip {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* `.sp-queue-row` is `width: 100%` because in the locked list it is the only
+   child. Here it is one of three, and a flex item will not shrink below its
+   content's intrinsic width without `min-width: 0` -- measured at a 320px
+   pane, the row and the remove button both ended up outside it. */
+.sp-queue-item .sp-queue-row {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sp-queue-remove {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.35);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+/* Shown on hover, but never hidden from the keyboard: an opacity-0 button is
+   still focusable, and a control you can tab to but cannot see is worse than
+   one that is always there. */
+.sp-queue-item:hover .sp-queue-remove,
+.sp-queue-remove:focus-visible {
+  opacity: 1;
+}
+
+.sp-queue-remove:hover,
+.sp-queue-remove:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.85);
+  outline: none;
+}
+
+/* Why the rows below cannot be touched. Stated once, above the list, rather
+   than as a disabled control per row that invites you to try. */
+.sp-queue-locked-note {
+  margin: 0 0 8px;
+  padding: 0 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.sp-queue-list-locked .sp-queue-row {
+  cursor: default;
+}
+
 .sp-queue-row {
   display: flex;
   align-items: center;

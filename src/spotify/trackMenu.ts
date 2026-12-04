@@ -1,6 +1,7 @@
 import type { ContextMenuItem } from '../components/ContextMenu';
 import type { SpotifyPlaylist, SpotifyTrack } from './types';
-import { addToQueue, canEditPlaylist, isMissingScopeError } from './api';
+import { canEditPlaylist, isMissingScopeError } from './api';
+import { enqueueUpNext } from '../state/upNext';
 import {
   ensureIndexed,
   isIndexing,
@@ -237,15 +238,15 @@ export function buildTrackMenuItems(opts: TrackMenuOptions): ContextMenuItem[] {
   }
 
   items.push({
+    // Into the app's own Up Next, not straight into Spotify's queue. Spotify
+    // has no way to take a song back out of its queue, so going there first
+    // would make this the last decision you got to make about the song. It
+    // is handed over about half a minute before it plays -- see
+    // src/state/upNext.ts. Nothing to fail here, so nothing to report.
     label: 'Add to queue',
     onClick: () => {
-      void addToQueue(track.uri).then(
-        () => showNotice('Added to queue'),
-        (err: unknown) => {
-          console.error('addToQueue failed:', err);
-          showNotice('Spotify rejected that — nothing changed');
-        },
-      );
+      enqueueUpNext(track);
+      showNotice('Added to Up Next');
     },
   });
 

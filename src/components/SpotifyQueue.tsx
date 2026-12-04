@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getQueue, invalidateQueueCache, QUEUE_CHANGED_EVENT, wasUserQueued } from '../spotify/api';
+import { moveInUpNext, removeFromUpNext, useUpNext } from '../state/upNext';
 import type { SpotifyTrack } from '../spotify/types';
 import { formatDuration } from '../shared/format';
 import { smallestImage } from '../shared/image';
@@ -19,10 +20,30 @@ interface QueueState {
 }
 
 export function SpotifyQueue({ onPlay, currentlyPlayingId, refreshKey }: Props) {
-  // No `source`: the queue is not a list you can edit. Spotify has no
+  // No `source`: Spotify's queue is not a list you can edit. There is no
   // remove-from-queue endpoint at all, so there is nothing to offer beyond
-  // the standard actions.
+  // the standard actions. The app's own Up Next above it is editable, and
+  // has its own controls rather than menu items.
   const trackMenu = useTrackMenu();
+  const upNextOurs = useUpNext();
+  // Drag state, as in SpotifyTrackList: the indices travel in component
+  // state because the drag payload is only there to satisfy Firefox.
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState<number | null>(null);
+  const endDrag = useCallback((): void => {
+    setDragFrom(null);
+    setDragOver(null);
+  }, []);
+  const handleDrop = useCallback(
+    (to: number): void => {
+      setDragFrom((from) => {
+        if (from !== null) moveInUpNext(from, to);
+        return null;
+      });
+      setDragOver(null);
+    },
+    [],
+  );
   const [data, setData] = useState<QueueState | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   // Bumped to trigger a refetch from inside this component — used by the
@@ -96,26 +117,100 @@ export function SpotifyQueue({ onPlay, currentlyPlayingId, refreshKey }: Props) 
           />
         </section>
       )}
+      {/* The app's own list, and the only part of this page that can be
+          edited. Everything here is still ours: it goes to Spotify one song
+          at a time, about half a minute before it is needed. */}
       <section className="sp-queue-section">
         <h3 className="sp-queue-heading">
-          Up Next {upNext.length > 0 ? <span className="sp-queue-count">({upNext.length})</span> : null}
+          Up Next{' '}
+          {upNextOurs.length > 0 ? <span className="sp-queue-count">({upNextOurs.length})</span> : null}
+        </h3>
+        {upNextOurs.length === 0 ? (
+          <div className="sp-empty-sub">Nothing waiting. Queue a song and it lands here first.</div>
+        ) : (
+          <ul className="sp-queue-list">
+            {upNextOurs.map((item, index) => (
+              <li
+                key={item.id}
+                className="sp-queue-item"
+                draggable
+                data-dragging={dragFrom === index ? 'true' : undefined}
+                data-drop-target={dragOver === index && dragFrom !== index ? 'true' : undefined}
+                onDragStart={(e) => {
+                  // Firefox refuses to start a drag with no payload. The
+                  // index travels in state, so the contents do not matter.
+                  e.dataTransfer.setData('text/plain', String(index));
+                  e.dataTransfer.effectAllowed = 'move';
+                  setDragFrom(index);
+                }}
+                onDragOver={(e) => {
+                  // Without preventDefault the row is treated as an invalid
+                  // drop target and onDrop never fires.
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  setDragOver(index);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleDrop(index);
+                }}
+                onDragEnd={endDrag}
+              >
+                <span className="sp-queue-grip" aria-hidden="true">
+                  ⠿
+                </span>
+                <QueueRow
+                  track={item.track}
+                  highlight={false}
+                  onClick={() => onPlay(item.track)}
+                  onContextMenu={(e) => trackMenu.open(item.track, e)}
+                />
+                <button
+                  type="button"
+                  className="sp-queue-remove"
+                  onClick={() => removeFromUpNext(item.id)}
+                  aria-label={`Remove ${item.track.name} from Up Next`}
+                  title="Remove from Up Next"
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Spotify's own queue. Read-only by its API, not by choice: there is
+          no remove, no reorder and no clear, so a song that has reached here
+          plays unless it is skipped. Shown anyway, because hiding it would
+          leave the page disagreeing with what you are about to hear. */}
+      <section className="sp-queue-section">
+        <h3 className="sp-queue-heading">
+          From Spotify{' '}
+          {upNext.length > 0 ? <span className="sp-queue-count">({upNext.length})</span> : null}
         </h3>
         {upNext.length === 0 ? (
           <div className="sp-empty-sub">Nothing queued.</div>
         ) : (
-          <ul className="sp-queue-list">
-            {upNext.map((track, index) => (
-              <li key={`${track.id}-${index}`}>
-                <QueueRow
-                  track={track}
-                  highlight={track.id === currentlyPlayingId}
-                  source={wasUserQueued(track.uri) ? 'queued' : 'auto'}
-                  onClick={() => onPlay(track)}
-                  onContextMenu={(e) => trackMenu.open(track, e)}
-                />
-              </li>
-            ))}
-          </ul>
+          <>
+            <p className="sp-queue-locked-note">
+              Spotify gives no way to take anything back out of its queue, so these cannot be
+              moved or removed — only skipped when they play.
+            </p>
+            <ul className="sp-queue-list sp-queue-list-locked">
+              {upNext.map((track, index) => (
+                <li key={`${track.id}-${index}`}>
+                  <QueueRow
+                    track={track}
+                    highlight={track.id === currentlyPlayingId}
+                    source={wasUserQueued(track.uri) ? 'queued' : 'auto'}
+                    onClick={() => onPlay(track)}
+                    onContextMenu={(e) => trackMenu.open(track, e)}
+                  />
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </section>
     </div>

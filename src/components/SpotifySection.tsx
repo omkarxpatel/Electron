@@ -12,6 +12,7 @@ import type { TrackProfile } from '../audio/trackProfile';
 import type { LiveMeasurement } from './DjPanel';
 import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { useDjSession } from '../dj/useDjSession';
+import { useUpNextHandoff } from '../spotify/useUpNextHandoff';
 import type { TransitionNodes } from '../dj/seam';
 
 /** Passed through to SpotifyOverlay's DJ view untouched. Declared here so
@@ -73,6 +74,10 @@ interface Props {
 export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapsed, dj }: Props) {
   const library = useLibrary();
   const playback = usePlayback();
+  // Here rather than in the queue page: the hand-off has to keep running
+  // whether or not that page is open, and this section is mounted for as
+  // long as Spotify is. Auto DJ is mounted here for the same reason.
+  useUpNextHandoff(playback.playback);
 
   // Whether the transport is playing the source this list is showing, which
   // is what lets the header button show Pause. Compared on the context uri

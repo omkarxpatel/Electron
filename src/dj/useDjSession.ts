@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { addToQueue, getQueue } from '../spotify/api';
+import { upNextCount } from '../state/upNext';
 import type { SpotifyPlaybackState, SpotifyPlaylist, SpotifyTrack } from '../spotify/types';
 import { usePlaylistFolders } from '../state/playlistFolders';
 import type { TrackProfile } from '../audio/trackProfile';
@@ -615,6 +616,15 @@ export function useDjSession(options: {
         return;
       }
       if (action === 'queue' && p.pick && !queueingRef.current) {
+        // Songs you queued yourself play first. Queueing the pick now would
+        // put it behind them anyway -- Spotify appends -- but it would also
+        // spend the pick on a song that is no longer the one being mixed out
+        // of, and there is no way to take it back.
+        if (upNextCount() > 0) {
+          setPlan({ ...p, status: { kind: 'blocked', reason: 'Your Up Next plays first. Auto DJ picks again after it.' } });
+          retryAtRef.current = Number.POSITIVE_INFINITY;
+          return;
+        }
         if (switchInMs(progressMs, clock.durationMs) < QUEUE_TOO_LATE_MS) {
           // Auto DJ switched on with seconds left, or a retry that came round
           // too late. The next song picks for itself.
