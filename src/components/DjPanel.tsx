@@ -34,6 +34,9 @@ interface Props {
   onPlay: (track: SpotifyTrack) => void;
   learner: OvernightLearner;
   atWork: AtWorkSources;
+  /** Filling the whole window rather than the EQ's half of it. */
+  stage: boolean;
+  onStage: (on: boolean) => void;
 }
 
 /**
@@ -170,7 +173,7 @@ function autoStatusLine(
   }
 }
 
-export function DjPanel({ onBack, session, onPlay, learner, atWork }: Props) {
+export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onStage }: Props) {
   // Suggestions are computed, not a list you can edit — no source to remove
   // from. The row keeps its own button; the menu adds the rest.
   const trackMenu = useTrackMenu();
@@ -201,12 +204,37 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork }: Props) {
   const nextArt = pickMediumImage(next?.track.album?.images);
   const pct = progress.durationMs > 0 ? Math.min(100, (progress.ms / progress.durationMs) * 100) : 0;
 
+  // Esc shrinks the stage before it closes the panel. Capture phase on the
+  // window, so this runs ahead of the panel's own Esc-to-close listener and
+  // can stop it: one Esc should undo one step, not both.
+  useEffect(() => {
+    if (!stage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopImmediatePropagation();
+      onStage(false);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [stage, onStage]);
+
   return (
-    <div className="dj-wrap" data-auto={auto.on ? 'true' : 'false'}>
+    <div className="dj-wrap" data-auto={auto.on ? 'true' : 'false'} data-stage={stage ? 'true' : 'false'}>
       {trackMenu.node}
       <div className="dj-topbar">
         <button type="button" className="sp-overlay-back" onClick={onBack}>
           ← Library
+        </button>
+        <span className="dj-topbar-end">
+        <button
+          type="button"
+          className="dj-stage-btn"
+          aria-pressed={stage}
+          onClick={() => onStage(!stage)}
+          title={stage ? 'Back to the panel (Esc)' : 'Fill the window with the DJ'}
+        >
+          <IconStage shrink={stage} />
+          {stage ? 'Shrink' : 'Expand'}
         </button>
         <button
           type="button"
@@ -223,6 +251,7 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork }: Props) {
           Auto DJ
           <span className="dj-auto-state">{auto.on ? 'On' : 'Off'}</span>
         </button>
+        </span>
       </div>
 
       <section className="dj-stage" aria-label="Now playing and up next">
@@ -567,6 +596,19 @@ function Meter({ label, weight, value, text }: { label: string; weight: string; 
       </span>
       <span className="dj-meter-text">{text}</span>
     </div>
+  );
+}
+
+/** Corner arrows out to expand, in to shrink. */
+function IconStage({ shrink }: { shrink: boolean }) {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      {shrink ? (
+        <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+      ) : (
+        <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+      )}
+    </svg>
   );
 }
 

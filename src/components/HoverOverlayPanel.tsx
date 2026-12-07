@@ -17,6 +17,9 @@ interface Props {
   onMouseLeave: () => void;
   /** Fired when the user clicks the explicit close button or presses Esc. */
   onClose: () => void;
+  /** Cover the right column too, for the DJ view's full-window stage. The
+   *  visualizer strip and player bar stay visible either way. */
+  wide?: boolean;
 }
 
 export const HoverOverlayPanel = memo(HoverOverlayPanelImpl);
@@ -28,6 +31,7 @@ function HoverOverlayPanelImpl({
   onMouseEnter,
   onMouseLeave,
   onClose,
+  wide = false,
 }: Props) {
   useRenderCount('HoverOverlayPanel');
   // Esc closes the panel when it's open.
@@ -44,6 +48,7 @@ function HoverOverlayPanelImpl({
     <aside
       className="hover-overlay-panel"
       data-open={open ? 'true' : 'false'}
+      data-wide={wide ? 'true' : 'false'}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       aria-hidden={!open}

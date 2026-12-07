@@ -133,9 +133,18 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   const djShowingRef = useRef(false);
   const autoDjOnRef = useRef(autoDjOn);
   autoDjOnRef.current = autoDjOn;
+  // The DJ view's full-window stage. Only meaningful while that view is
+  // showing, so leaving it — or closing the panel — always drops it.
+  const [djStage, setDjStage] = useState(false);
+  const djStageRef = useRef(false);
+  djStageRef.current = djStage;
   const handleDjShowing = useCallback((showing: boolean): void => {
     djShowingRef.current = showing;
+    if (!showing) setDjStage(false);
   }, []);
+  useEffect(() => {
+    if (!overlayOpen) setDjStage(false);
+  }, [overlayOpen]);
   const cancelOverlayClose = useCallback((): void => {
     if (overlayCloseTimerRef.current !== null) {
       window.clearTimeout(overlayCloseTimerRef.current);
@@ -145,6 +154,10 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   const requestOverlayClose = useCallback((): void => {
     cancelOverlayClose();
     if (autoDjOnRef.current && djShowingRef.current) return;
+    // A panel filling the window has nowhere for the pointer to go but the
+    // visualizer strip and the player bar; closing it for that would make
+    // the stage impossible to use with Auto DJ off.
+    if (djStageRef.current) return;
     overlayCloseTimerRef.current = window.setTimeout(() => {
       setOverlayOpen(false);
       overlayCloseTimerRef.current = null;
@@ -347,6 +360,7 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
         onMouseEnter={openOverlay}
         onMouseLeave={requestOverlayClose}
         onClose={closeOverlay}
+        wide={djStage}
       >
         <SectionBoundary label="library panel">
         <Suspense fallback={null}>
@@ -375,6 +389,8 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
             learner={dj.learner}
             atWork={dj.atWork}
             onDjShowing={handleDjShowing}
+            djStage={djStage}
+            onDjStage={setDjStage}
           />
         </Suspense>
         </SectionBoundary>

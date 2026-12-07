@@ -2105,6 +2105,12 @@
   pointer-events: auto;
 }
 
+/* The DJ view's stage: over the right column too. The visualizer strip and
+   player bar below stay, since they are part of what the DJ is doing. */
+.hover-overlay-panel[data-wide='true'] {
+  right: 0;
+}
+
 /* There is no viz banner while no audio source is connected, and the 198px
    above assumes one. The panel then stopped 110px short of the player bar,
    with the EQ panel showing through underneath it, so the artist page looked
@@ -7973,65 +7979,126 @@
   opacity: 1;
 }
 
-/* ── AI at work: what the AI is doing to the sound, live ──
-   One flat strip of three cells rather than three cards, so it reads as a
-   single readout under the stage. A cell lights in the accent only while
-   that part of the AI is actually acting; idle cells stay grey, so the eye
-   goes to whatever is moving. */
+/* ── What the AI is doing: the sound, live ──
+   One picture carries it: the music's spectrum with AI Enhance's curve
+   drawn over it and, during a filter handover, the high-pass wall sweeping
+   up from the bass. Four small meters under it for what a frequency plot
+   cannot show. Anything idle stays grey, so the eye goes to whatever is
+   moving. */
 
 .dj-work {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr);
-  border: 1px solid var(--dj-rule);
-  border-radius: 14px;
-  background: var(--dj-surface);
-}
-
-.dj-work-cell {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
-  padding: 12px 16px 14px;
-}
-
-.dj-work-cell + .dj-work-cell {
-  border-left: 1px solid var(--dj-rule);
+  padding: 14px 18px 16px;
+  border: 1px solid var(--dj-rule);
+  border-radius: 14px;
+  background: var(--dj-well);
 }
 
 .dj-work-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
-.dj-work-state {
+.dj-work-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--dj-rule);
+  border-radius: 999px;
   font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0.7;
+}
+
+.dj-work-chip-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.dj-work-chip[data-live='true'] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft-bg);
+  color: var(--accent-bright);
+  opacity: 1;
+}
+
+.dj-work-chip[data-live='true'] .dj-work-chip-dot {
+  background: var(--accent-bright);
+  animation: dj-live 1.8s ease-out infinite;
+}
+
+.dj-work-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: 11px;
+}
+
+.dj-work-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.6;
+}
+
+.dj-work-key::before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.dj-work-key[data-kind='music']::before {
+  background: linear-gradient(0deg, transparent, var(--accent));
+}
+
+.dj-work-key[data-kind='eq']::before {
+  height: 2px;
+  background: var(--accent-bright);
+}
+
+.dj-work-key[data-kind='hp']::before {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.06), var(--accent-soft-bg));
+  border: 1px solid var(--dj-rule);
+  border-right: 2px solid var(--accent-bright);
+}
+
+.dj-work-status {
+  margin-left: auto;
+  min-width: 0;
   opacity: 0.6;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.dj-work-cell[data-live='true'] .dj-work-state {
+.dj-work-status[data-live='true'] {
   color: var(--accent-bright);
   opacity: 1;
 }
 
-/* Grows to the cell's height, set by the Mixing column's four rows, so the
-   curve gets every pixel the strip already spends. The svg is pinned inside
-   rather than sized itself: left to its viewBox's aspect ratio it grew with
-   the panel's width and made the whole strip taller on a wide window. */
+/* Sized from the panel's width, not the window's height, so the plot keeps
+   its proportions as the panel widens into the stage. */
 .dj-work-plot {
   position: relative;
-  flex: 1 1 58px;
-  min-height: 58px;
+  height: clamp(130px, 17cqw, 240px);
 }
 
-.dj-work-curve {
+.dj-work-canvas {
   position: absolute;
   inset: 0;
   display: block;
@@ -8039,106 +8106,258 @@
   height: 100%;
 }
 
-.dj-work-scale {
-  position: absolute;
-  z-index: 1;
-  top: 0;
-  left: 0;
-  font-size: 10px;
-  opacity: 0.4;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-
-.dj-work-zero {
-  stroke: rgba(255, 255, 255, 0.12);
-  stroke-width: 1;
-}
-
-.dj-work-grad-edge {
-  stop-color: var(--accent);
-  stop-opacity: 0.45;
-}
-
-.dj-work-grad-mid {
-  stop-color: var(--accent);
-  stop-opacity: 0.08;
-}
-
-.dj-work-line {
-  fill: none;
-  stroke: var(--accent-bright);
-  stroke-width: 1.8;
-  stroke-linejoin: round;
-}
-
-.dj-work-cell[data-live='false'] .dj-work-line {
-  stroke: rgba(255, 255, 255, 0.45);
-}
-
-.dj-work-rows {
-  /* One grid for the cell, rows flattened into it, so the label column is
-     as wide as this cell's longest label and no wider: a fixed column left
-     the bars a few pixels long once the panel narrowed. */
+.dj-work-meters {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) max-content;
-  align-items: center;
-  gap: 6px 10px;
-  font-size: 11.5px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.dj-work-row {
-  display: contents;
+.dj-work-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--dj-rule);
+  border-radius: 10px;
+  background: var(--dj-surface);
 }
 
-.dj-work-row-label {
-  opacity: 0.65;
-  white-space: nowrap;
+.dj-work-meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
-.dj-work-row-value {
-  min-width: 46px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.dj-work-bar {
-  position: relative;
-  height: 4px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.1);
-  overflow: hidden;
-}
-
-/* Follows the 100 ms readings, so the sweep glides instead of stepping. */
-.dj-work-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: inherit;
-  background: rgba(255, 255, 255, 0.35);
-  transition: width 100ms linear;
-}
-
-.dj-work-cell[data-live='true'] .dj-work-fill {
-  background: linear-gradient(90deg, var(--accent), var(--accent-bright));
-}
-
-.dj-work-note {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.4;
+.dj-work-meter-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
   opacity: 0.55;
 }
 
-@container (max-width: 640px) {
-  .dj-work {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.dj-work-meter-value {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.6;
+}
 
-  .dj-work-cell + .dj-work-cell {
-    border-left: 0;
-    border-top: 1px solid var(--dj-rule);
+.dj-work-meter[data-live='true'] .dj-work-meter-value {
+  color: var(--accent-bright);
+  opacity: 1;
+}
+
+/* Every meter draws in the same 30px band, so the four line up. */
+.dj-stereo,
+.dj-exciter,
+.dj-echo,
+.dj-faders {
+  height: 30px;
+}
+
+/* Width: the stereo image as a lens between L and R that opens and closes
+   with the knob's value. */
+.dj-stereo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.dj-stereo-side {
+  opacity: 0.4;
+}
+
+.dj-stereo-field {
+  position: relative;
+  flex: 1;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.dj-stereo-image {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 50%;
+  border-radius: 999px;
+  background: radial-gradient(closest-side, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.08));
+  transform: translateX(-50%);
+  transition: width 300ms ease;
+}
+
+.dj-work-meter[data-live='true'] .dj-stereo-image {
+  background: radial-gradient(closest-side, var(--accent-bright), var(--accent-soft-bg));
+}
+
+/* Exciter: harmonics stacked over the bass, taller as it drives harder. */
+.dj-exciter {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.dj-exciter-bar {
+  flex: 1;
+  border-radius: 3px 3px 1px 1px;
+  background: rgba(255, 255, 255, 0.18);
+  transition: height 300ms ease;
+}
+
+.dj-work-meter[data-live='true'] .dj-exciter-bar {
+  background: linear-gradient(0deg, var(--accent), var(--accent-bright));
+}
+
+/* Echo: a dot per repeat. The pulse walks along them one per beat. */
+.dj-echo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+}
+
+.dj-echo-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.5);
+  transition: opacity 200ms linear;
+}
+
+.dj-work-meter[data-live='true'] .dj-echo-dot {
+  background: var(--accent-bright);
+  animation: dj-echo-hit calc(var(--beat) * var(--dots)) linear infinite;
+}
+
+@keyframes dj-echo-hit {
+  0% { transform: scale(1.7); box-shadow: 0 0 0 4px var(--accent-soft-bg); }
+  12% { transform: scale(1); box-shadow: 0 0 0 0 transparent; }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 transparent; }
+}
+
+/* Level: the song's fader, and beside it the dip under the voice drawn
+   down from the top. */
+.dj-faders {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.dj-fader {
+  position: relative;
+  width: 10px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.dj-fader-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.35);
+  transition: height 100ms linear;
+}
+
+.dj-fader[data-dir='down'] .dj-fader-fill {
+  top: 0;
+  bottom: auto;
+}
+
+.dj-work-meter[data-live='true'] .dj-fader-fill {
+  background: linear-gradient(0deg, var(--accent), var(--accent-bright));
+}
+
+.dj-fader-note {
+  align-self: flex-end;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--accent-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 640px) {
+  .dj-work-meters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ── Stage: the DJ view filling the window ──
+   The plot takes the wide left column and the reasons sit beside it, so the
+   whole story fits one screen — what is playing, what the AI is doing to it,
+   and why the next song — without scrolling. */
+
+.dj-topbar-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dj-stage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--dj-rule);
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.75);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.dj-stage-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.dj-wrap[data-stage='true'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  grid-template-areas:
+    'top top'
+    'stage stage'
+    'work body';
+  align-content: start;
+  align-items: start;
+}
+
+.dj-wrap[data-stage='true'] > .dj-topbar { grid-area: top; }
+.dj-wrap[data-stage='true'] > .dj-stage { grid-area: stage; }
+.dj-wrap[data-stage='true'] > .dj-work { grid-area: work; }
+.dj-wrap[data-stage='true'] > .dj-body {
+  grid-area: body;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dj-wrap[data-stage='true'] .dj-work-plot {
+  height: clamp(160px, 19cqw, 300px);
+}
+
+/* A media query, not @container: .dj-wrap IS the container, and a container
+   query cannot restyle the element it measures. The stage spans the window,
+   so the window's width is the right measure anyway. */
+@media (max-width: 1050px) {
+  .dj-wrap[data-stage='true'] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'top'
+      'stage'
+      'work'
+      'body';
   }
 }
 
@@ -8319,8 +8538,15 @@
   }
 
   .dj-progress-fill,
-  .dj-work-fill {
+  .dj-stereo-image,
+  .dj-exciter-bar,
+  .dj-fader-fill {
     transition: none;
+  }
+
+  .dj-work-chip[data-live='true'] .dj-work-chip-dot,
+  .dj-work-meter[data-live='true'] .dj-echo-dot {
+    animation: none;
   }
 }
 

@@ -66,6 +66,10 @@ interface Props {
   /** Told whenever the DJ view starts or stops showing, so the panel can stay
    *  open while Auto DJ is on. */
   onDjShowing: (showing: boolean) => void;
+  /** The DJ view's full-window stage, owned by SpotifySection because the
+   *  panel it widens is SpotifySection's. */
+  djStage: boolean;
+  onDjStage: (on: boolean) => void;
 }
 
 export const SpotifyOverlay = memo(SpotifyOverlayImpl);
@@ -92,6 +96,8 @@ function SpotifyOverlayImpl({
   learner,
   atWork,
   onDjShowing,
+  djStage,
+  onDjStage,
   onRefresh,
 }: Props) {
   useRenderCount('SpotifyOverlay');
@@ -329,6 +335,8 @@ function SpotifyOverlayImpl({
           onPlay={(t) => playTrack(t)}
           learner={learner}
           atWork={atWork}
+          stage={djStage}
+          onStage={onDjStage}
         />
       )}
       {view === 'queue' && (

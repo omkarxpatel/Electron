@@ -8,6 +8,7 @@
  *
  *   A/B sum → input ─┬─→ dry → filter (high-pass) ──────────────┬─→ output → limiter
  *                    └─→ send → pre → delay ⟲ feedback ──────────┘
+ *                                         └─→ echoTap (analyser, a leaf)
  *
  * At rest the stage is transparent: dry at 1, the high-pass at 5 Hz, the
  * send closed so nothing reaches the delay. Downstream of every measurement
@@ -27,6 +28,11 @@ export interface TransitionNodes {
   pre: DelayNode;
   delay: DelayNode;
   feedback: GainNode;
+  /** What is coming out of the delay line, for the DJ view's echo meter.
+   *  A leaf: it reads the echo and adds nothing to the sound. Measured
+   *  rather than modelled from the send and the feedback, so the meter shows
+   *  the tail that is actually still ringing after the send closes. */
+  echoTap: AnalyserNode;
 }
 
 export interface TransitionStage {
@@ -68,6 +74,9 @@ export function createTransitionStage(ctx: BaseAudioContext): TransitionStage {
   delay.delayTime.value = 0.5;
   const feedback = ctx.createGain();
   feedback.gain.value = 0;
+  const echoTap = ctx.createAnalyser();
+  // Time-domain RMS only, read ten times a second: the smallest FFT will do.
+  echoTap.fftSize = 256;
 
   input.connect(dry);
   dry.connect(filter);
@@ -78,12 +87,13 @@ export function createTransitionStage(ctx: BaseAudioContext): TransitionStage {
   delay.connect(feedback);
   feedback.connect(delay);
   delay.connect(output);
+  delay.connect(echoTap);
 
-  const all = [input, output, dry, filter, send, pre, delay, feedback];
+  const all = [input, output, dry, filter, send, pre, delay, feedback, echoTap];
   return {
     input,
     output,
-    nodes: { dry, filter, send, pre, delay, feedback },
+    nodes: { dry, filter, send, pre, delay, feedback, echoTap },
     disconnect: () => all.forEach((n) => n.disconnect()),
   };
 }

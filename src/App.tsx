@@ -290,6 +290,10 @@ function AppContent() {
     setRememberTracks: (on) => update('rememberTracks', on),
   });
 
+  const analyserRef = useRef(analyser);
+  analyserRef.current = analyser;
+  const compensationDbRef = useRef(captureCompensationDb);
+  compensationDbRef.current = captureCompensationDb;
   // What the DJ view's "AI at work" card reads. Every member is a ref, so
   // this is built once.
   const atWork = useMemo<AtWorkSources>(
@@ -301,6 +305,8 @@ function AppContent() {
       enhancerRef: enhancerStateRef,
       transitionRef,
       duckGainRef,
+      analyserRef,
+      compensationDbRef,
       activeRef: visibleRef,
     }),
     [transitionRef, duckGainRef],
