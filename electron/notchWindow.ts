@@ -146,6 +146,18 @@ const COLLAPSE_GRACE_MS = 220;
  */
 const REASSERT_MS = 1000;
 
+/**
+ * How long the panel stays up after the music stops.
+ *
+ * Not zero, for two reasons. Spotify reports `is_playing: false` for a beat
+ * between tracks -- it also moves on about two seconds early, see
+ * src/dj/autoDj.ts -- and a panel that blinks out on every track change is
+ * worse than one that lingers. And switching the HUD on while nothing is
+ * playing would otherwise do nothing visible at all, which reads as a broken
+ * toggle; it appears, then goes when this runs out.
+ */
+const IDLE_HIDE_MS = 4000;
+
 // ── Module state ───────────────────────────────────────────────────────────
 
 let win: BrowserWindow | null = null;
@@ -164,6 +176,12 @@ let lastAssertAt = 0;
 /** Last state pushed by the renderer, replayed when the window (re)loads so a
  *  reload doesn't leave the panel blank until the next Spotify poll. */
 let lastState: NotchState | null = null;
+/** Whether Spotify is playing something right now. The panel exists to say
+ *  what is playing, so with nothing playing it has nothing to say and no
+ *  business sitting over another app's menu bar. */
+let playing = false;
+/** Counting out IDLE_HIDE_MS before hiding. Null while shown or hidden. */
+let idleTimer: NodeJS.Timeout | null = null;
 
 function hostDisplay(): Display {
   // The notch is a property of the built-in panel. Fall back to primary when
@@ -282,8 +300,44 @@ function setExpanded(next: boolean): void {
   applyExpanded(next);
 }
 
+/**
+ * Shows or hides the panel for what is playing, without touching the user's
+ * preference -- `enabled` stays true, so the tray still reads as on.
+ *
+ * Hidden rather than destroyed: creating the window measures the display,
+ * loads a page and waits for `ready-to-show`, which is a lot to do every
+ * time someone pauses, and the panel would come back blank until Spotify's
+ * next poll.
+ */
+function applyPlaying(): void {
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  if (!win || win.isDestroyed()) return;
+  if (playing) {
+    if (!win.isVisible()) win.showInactive();
+    return;
+  }
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (!win || win.isDestroyed() || playing) return;
+    // Collapse first. Hiding an expanded panel leaves `expanded` true, so the
+    // next song would bring it back open and armed over a menu bar nobody
+    // asked it to cover.
+    setExpanded(false);
+    enteredAt = 0;
+    leftAt = 0;
+    win.hide();
+  }, IDLE_HIDE_MS);
+}
+
 function pollHover(): void {
   if (!win || win.isDestroyed()) return;
+  // A hidden window must never arm itself. `setMouseCapture` would otherwise
+  // leave an invisible panel swallowing clicks at the top of the screen,
+  // which is the worst failure this file has.
+  if (!win.isVisible()) return;
   const d = hostDisplay();
   const p = screen.getCursorScreenPoint();
 
@@ -428,6 +482,10 @@ function destroy(): void {
     clearInterval(hoverTimer);
     hoverTimer = null;
   }
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
   expanded = false;
   enteredAt = 0;
   mouseCaptured = false;
@@ -452,6 +510,10 @@ export function shutdownNotch(): void {
     clearInterval(hoverTimer);
     hoverTimer = null;
   }
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
   expanded = false;
   enteredAt = 0;
   mouseCaptured = false;
@@ -471,6 +533,10 @@ export function setNotchEnabled(next: boolean): void {
     return;
   }
   create();
+  // Shown by `create`, whatever is playing, so the toggle does something you
+  // can see. If nothing is playing this starts the countdown that takes it
+  // away again.
+  applyPlaying();
   hoverTimer = setInterval(() => {
     pollHover();
     reassertExpanded();
@@ -485,7 +551,15 @@ export function setNotchEnabled(next: boolean): void {
 export function initNotch(onCommand: (cmd: NotchCommand) => void): void {
   ipcMain.on('notch:state', (_e, state: NotchState | null) => {
     lastState = state;
+    // null is "no track at all"; isPlaying false is paused. Neither is
+    // something to announce over another app.
+    const next = state !== null && state.isPlaying;
+    const changed = next !== playing;
+    playing = next;
+    // Sent before the show, so the panel is already painted with this song
+    // when it is ordered in rather than showing the previous one first.
     if (win && !win.isDestroyed()) win.webContents.send('notch:state', state);
+    if (changed) applyPlaying();
   });
 
   ipcMain.on('notch:command', (_e, cmd: NotchCommand) => onCommand(cmd));
