@@ -86,7 +86,7 @@ const BAND_COUNTS: ReadonlyArray<BandCount> = [10, 15, 31];
  * chose, or whether the 20 s average has finished filling and the curve you're
  * judging is the final one.
  */
-function describeAiStatus(
+export function describeAiStatus(
   selected: EnhanceProfileId,
   status: AiEnhancerStatus | null | undefined,
 ): string {

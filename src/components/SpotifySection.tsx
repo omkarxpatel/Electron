@@ -14,6 +14,7 @@ import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { useDjSession } from '../dj/useDjSession';
 import { useUpNextHandoff } from '../spotify/useUpNextHandoff';
 import type { TransitionNodes } from '../dj/seam';
+import type { AtWorkSources } from './DjAtWork';
 
 /** Passed through to SpotifyOverlay's DJ view untouched. Declared here so
  *  App and the overlay agree on one shape rather than two. */
@@ -25,6 +26,8 @@ export interface DjBridge {
   voiceGainRef: { current: GainNode | null };
   transitionRef: { current: TransitionNodes | null };
   learner: OvernightLearner;
+  /** What the DJ view's "AI at work" card reads. */
+  atWork: AtWorkSources;
 }
 
 /**
@@ -370,6 +373,7 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
             artistRequest={artistRequest}
             djSession={djSession}
             learner={dj.learner}
+            atWork={dj.atWork}
             onDjShowing={handleDjShowing}
           />
         </Suspense>

@@ -14,6 +14,7 @@ import { useTrackMenu } from '../spotify/useTrackMenu';
 import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { LearnSheet } from './LearnSheet';
 import { LearnStatus } from './LearnStatus';
+import { DjAtWork, type AtWorkSources } from './DjAtWork';
 
 export type { LiveMeasurement } from '../dj/useDjSession';
 
@@ -32,6 +33,7 @@ interface Props {
   session: DjSession;
   onPlay: (track: SpotifyTrack) => void;
   learner: OvernightLearner;
+  atWork: AtWorkSources;
 }
 
 /**
@@ -168,7 +170,7 @@ function autoStatusLine(
   }
 }
 
-export function DjPanel({ onBack, session, onPlay, learner }: Props) {
+export function DjPanel({ onBack, session, onPlay, learner, atWork }: Props) {
   // Suggestions are computed, not a list you can edit — no source to remove
   // from. The row keeps its own button; the menu adds the rest.
   const trackMenu = useTrackMenu();
@@ -298,6 +300,8 @@ export function DjPanel({ onBack, session, onPlay, learner }: Props) {
           </div>
         </div>
       </section>
+
+      <DjAtWork sources={atWork} style={auto.on ? auto.style : null} autoOn={auto.on} />
 
       <div className="dj-body">
         <div className="dj-main">

@@ -23,6 +23,7 @@ import type {
 import { useTrackMenu } from '../spotify/useTrackMenu';
 import { formatDuration } from '../shared/format';
 import type { OvernightLearner } from '../dj/useOvernightLearner';
+import type { AtWorkSources } from './DjAtWork';
 import { pickMediumImage, smallestImage } from '../shared/image';
 
 type View = 'library' | 'album' | 'artist' | 'queue' | 'stats' | 'dj';
@@ -60,6 +61,8 @@ interface Props {
   /** The DJ, owned by SpotifySection so it outlives this overlay's views. */
   djSession: DjSession;
   learner: OvernightLearner;
+  /** What the DJ view's "AI at work" card reads. */
+  atWork: AtWorkSources;
   /** Told whenever the DJ view starts or stops showing, so the panel can stay
    *  open while Auto DJ is on. */
   onDjShowing: (showing: boolean) => void;
@@ -87,6 +90,7 @@ function SpotifyOverlayImpl({
   artistRequest,
   djSession,
   learner,
+  atWork,
   onDjShowing,
   onRefresh,
 }: Props) {
@@ -324,6 +328,7 @@ function SpotifyOverlayImpl({
           session={djSession}
           onPlay={(t) => playTrack(t)}
           learner={learner}
+          atWork={atWork}
         />
       )}
       {view === 'queue' && (

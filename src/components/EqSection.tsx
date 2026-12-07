@@ -56,6 +56,10 @@ interface Props {
   baselineRef: { current: number[] };
   /** Shared AI effect targets — written here, read by the audio engine. */
   aiEffectsRef: { current: AiEffectTargets };
+  /** The enhancer's latest status, mirrored for the DJ view's "AI at work"
+   *  card. A ref, not lifted state: see App's LiveMeasurement on why App
+   *  must not re-render at the rate this changes. */
+  aiStatusRef: { current: AiEnhancerStatus | null };
   /** Handed to the enhancer: which measurements a learning run lets through. */
   measureGateRef: { current: { mode: MeasureMode } };
   /** A learning run's own integrated LUFS for the track being committed.
@@ -114,6 +118,7 @@ export function EqSection({
   aiDeltaRef,
   baselineRef,
   aiEffectsRef,
+  aiStatusRef,
   trackMemory,
   loudnessTapRef,
   onsetTapRef,
@@ -221,6 +226,7 @@ export function EqSection({
     onStatus: useCallback(
       (status: AiEnhancerStatus) => {
         setAiStatus(status);
+        aiStatusRef.current = status;
         onMeasurementRef.current(
           status.key || status.tempo
             ? {
@@ -232,7 +238,7 @@ export function EqSection({
             : null,
         );
       },
-      [],
+      [aiStatusRef],
     ),
     onTick: (deltas, flashed) => {
       // Threshold-diff: only setState when band values have moved enough

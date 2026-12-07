@@ -15,7 +15,8 @@ import { VisualizerBanner } from './components/VisualizerBanner';
 import { ImmersiveLyrics } from './components/ImmersiveLyrics';
 import { EqSection } from './components/EqSection';
 import type { MeasureMode } from './dj/learnPlan';
-import type { AiEffectTargets } from './audio/useAiEnhancer';
+import type { AiEffectTargets, AiEnhancerStatus } from './audio/useAiEnhancer';
+import type { AtWorkSources } from './components/DjAtWork';
 import type { DjBridge } from './components/SpotifySection';
 import type { LiveMeasurement } from './components/DjPanel';
 import { useTrackMemory } from './state/trackMemory';
@@ -137,6 +138,15 @@ function AppContent() {
     exciter: 0,
     exciterFreq: 90,
   });
+  // What the DJ view's "AI at work" card reads, mirrored into refs so the
+  // card can poll them without App re-rendering at their rate. See DjAtWork.
+  const aiStatusRef = useRef<AiEnhancerStatus | null>(null);
+  const eqStateRef = useRef(eq.state);
+  eqStateRef.current = eq.state;
+  const enhancerStateRef = useRef(enhancer.state);
+  enhancerStateRef.current = enhancer.state;
+  const visibleRef = useRef(isActive);
+  visibleRef.current = isActive;
   // Which measurements the enhancer may take, and the loudness a learning
   // run commits in place of the meter's. Created here because the enhancer
   // (through EqSection) reads them and the learner's hook writes them.
@@ -280,6 +290,22 @@ function AppContent() {
     setRememberTracks: (on) => update('rememberTracks', on),
   });
 
+  // What the DJ view's "AI at work" card reads. Every member is a ref, so
+  // this is built once.
+  const atWork = useMemo<AtWorkSources>(
+    () => ({
+      statusRef: aiStatusRef,
+      deltaRef: aiDeltaRef,
+      effectsRef: aiEffectsRef,
+      eqRef: eqStateRef,
+      enhancerRef: enhancerStateRef,
+      transitionRef,
+      duckGainRef,
+      activeRef: visibleRef,
+    }),
+    [transitionRef, duckGainRef],
+  );
+
   /**
    * What the overlay's DJ view needs, gathered in one object.
    *
@@ -301,8 +327,9 @@ function AppContent() {
       voiceGainRef,
       transitionRef,
       learner,
+      atWork,
     }),
-    [liveMeasurement, trackMemory.recall, audioActive, duckGainRef, voiceGainRef, transitionRef, learner],
+    [liveMeasurement, trackMemory.recall, audioActive, duckGainRef, voiceGainRef, transitionRef, learner, atWork],
   );
   // A run counts as activity even while its input is lost and nothing is
   // audible: a silent update restarting the app mid-run would end the night.
@@ -566,6 +593,7 @@ function AppContent() {
               limiter={limiter}
               aiDeltaRef={aiDeltaRef}
               aiEffectsRef={aiEffectsRef}
+              aiStatusRef={aiStatusRef}
               baselineRef={baselineRef}
               // Visual only (curve halo, activity bars, meters); AI Enhance
               // does not read it, so the sound is the same either way.
