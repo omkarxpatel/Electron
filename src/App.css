@@ -8343,8 +8343,20 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+.dj-wrap[data-stage='true'] {
+  /* The picture's row takes whatever height is left, so a tall window shows
+     a taller plot instead of a band of empty panel under it. */
+  grid-template-rows: auto auto minmax(min-content, 1fr);
+}
+
+.dj-wrap[data-stage='true'] > .dj-work {
+  align-self: stretch;
+}
+
 .dj-wrap[data-stage='true'] .dj-work-plot {
-  height: clamp(160px, 19cqw, 300px);
+  flex: 1 1 auto;
+  height: auto;
+  min-height: clamp(160px, 19cqw, 300px);
 }
 
 /* A media query, not @container: .dj-wrap IS the container, and a container
@@ -8358,7 +8370,103 @@
       'stage'
       'work'
       'body';
+    grid-template-rows: none;
   }
+}
+
+/* The stage takes the app's chrome away. The top bar tucks above the window
+   and slides back when the pointer reaches the top edge (useChromePeek);
+   the player bar is not rendered at all and its controls sit in the Now
+   playing deck instead. */
+.app[data-dj-stage='true'] .topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: rgba(8, 8, 10, 0.85);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  transform: translateY(-100%);
+  visibility: hidden;
+  /* Not a drag region while it is out of sight: a transformed box can still
+     claim its old rectangle for window dragging, which would turn the top
+     of the DJ view into a handle that swallows clicks. */
+  -webkit-app-region: no-drag;
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 200ms;
+}
+
+.app[data-dj-stage='true'][data-chrome-peek='true'] .topbar {
+  transform: none;
+  visibility: visible;
+  -webkit-app-region: drag;
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s;
+}
+
+.app[data-dj-stage='true'] .hover-overlay-panel {
+  top: 0;
+  bottom: 110px; /* the visualizer strip only; the player bar is gone */
+}
+
+.app[data-dj-stage='true'][data-viz-strip='false'] .hover-overlay-panel {
+  bottom: 0;
+}
+
+/* The panel's own "Spotify ×" row is a second top bar on the stage. Shrink
+   and Esc both lead back to the panel, which still has it. */
+.hover-overlay-panel[data-wide='true'] .hover-overlay-header {
+  display: none;
+}
+
+/* With the top bar tucked away the window's traffic lights sit over the
+   DJ view's top-left corner; keep Library clear of them. */
+.dj-wrap[data-stage='true'] .dj-topbar {
+  padding-left: 60px;
+}
+
+/* The player, fitted into the Now playing deck. The deck already shows the
+   art and the title, so only the like button stays on the left. */
+.dj-transport {
+  margin-top: auto;
+}
+
+.dj-transport .sp-player-bar {
+  flex: none;
+  height: auto;
+  align-items: start;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  padding: 0;
+  background: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 0;
+  overflow: visible;
+  z-index: auto;
+}
+
+.dj-transport .sp-player-art,
+.dj-transport .sp-player-info {
+  display: none;
+}
+
+/* Line the like button and the volume up with the play button's row, not
+   with the middle of buttons-plus-scrubber. 34px is the play button. */
+.dj-transport .sp-player-left,
+.dj-transport .sp-player-right {
+  height: 34px;
+}
+
+.dj-transport .sp-player-progress {
+  max-width: none;
+}
+
+.dj-transport .sp-volume-input {
+  width: 90px;
 }
 
 /* ── Below the stage: the reasoning, then the runners-up beside it ── */

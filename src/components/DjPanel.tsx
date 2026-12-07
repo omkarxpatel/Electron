@@ -15,6 +15,7 @@ import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { LearnSheet } from './LearnSheet';
 import { LearnStatus } from './LearnStatus';
 import { DjAtWork, type AtWorkSources } from './DjAtWork';
+import { NowPlayingBar } from './NowPlayingBar';
 
 export type { LiveMeasurement } from '../dj/useDjSession';
 
@@ -270,12 +271,23 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
               </span>
             </div>
           </div>
-          <div className="dj-progress" aria-hidden>
-            <span className="dj-progress-fill" style={{ width: `${pct}%` }} />
-          </div>
-          <span className="dj-progress-time">
-            {formatDuration(progress.ms)} / {formatDuration(progress.durationMs)}
-          </span>
+          {stage ? (
+            // The stage takes the player bar away, so its controls live here
+            // instead: the same component, so seeking, volume, shuffle modes
+            // and the like button behave exactly as they do in the bar.
+            <div className="dj-transport">
+              <NowPlayingBar />
+            </div>
+          ) : (
+            <>
+              <div className="dj-progress" aria-hidden>
+                <span className="dj-progress-fill" style={{ width: `${pct}%` }} />
+              </div>
+              <span className="dj-progress-time">
+                {formatDuration(progress.ms)} / {formatDuration(progress.durationMs)}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="dj-handover" aria-hidden>
@@ -330,14 +342,22 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
         </div>
       </section>
 
-      <DjAtWork sources={atWork} style={auto.on ? auto.style : null} autoOn={auto.on} />
+      <DjAtWork sources={atWork} style={auto.on ? auto.style : null} autoOn={auto.on} hasPick={!!next} />
 
       <div className="dj-body">
         <div className="dj-main">
           <section className="dj-why" aria-label="Why this one">
             <h3 className="dj-why-title">Why this one</h3>
             <p className="dj-why-sentence">
-              {sentence ?? (state.kind === 'ready' ? 'Nothing here has been heard yet. Learn playlists fills this in.' : 'Waiting for something to compare against.')}
+              {sentence ??
+                (auto.on && auto.status.kind === 'listening' && picks.length > 0
+                  ? // Auto DJ waits 20 s into a song before it picks; saying
+                    // nothing had been heard then contradicted the "Heard 39
+                    // of 39" right beside it.
+                    'Listening to this song first. The pick comes 20 seconds in.'
+                  : state.kind === 'ready'
+                    ? 'Nothing here has been heard yet. Learn playlists fills this in.'
+                    : 'Waiting for something to compare against.')}
             </p>
             {next && (
               <div className="dj-meters">

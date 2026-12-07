@@ -64,6 +64,10 @@ interface Props {
    *  Owned by App because the single `useTrackMemory` instance lives there
    *  and the audio graph's nodes are its refs. */
   dj: DjBridge;
+  /** The DJ view filling the window. App owns it because it hides App's own
+   *  top bar and player bar; the panel this widens is ours. */
+  djStage: boolean;
+  onDjStage: (on: boolean) => void;
   /** When false the lyrics pane is not mounted at all, so its lazy chunk is
    *  never fetched and the track list reclaims the vertical space. */
   showLyrics: boolean;
@@ -74,7 +78,7 @@ interface Props {
   onToggleCollapsed: () => void;
 }
 
-export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapsed, dj }: Props) {
+export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapsed, dj, djStage, onDjStage }: Props) {
   const library = useLibrary();
   const playback = usePlayback();
   // Here rather than in the queue page: the hand-off has to keep running
@@ -133,18 +137,19 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   const djShowingRef = useRef(false);
   const autoDjOnRef = useRef(autoDjOn);
   autoDjOnRef.current = autoDjOn;
-  // The DJ view's full-window stage. Only meaningful while that view is
-  // showing, so leaving it — or closing the panel — always drops it.
-  const [djStage, setDjStage] = useState(false);
+  // The DJ view's full-window stage, owned by App (it hides App's chrome).
+  // Only meaningful while that view is showing, so leaving it — or closing
+  // the panel — always drops it.
+  const setDjStage = onDjStage;
   const djStageRef = useRef(false);
   djStageRef.current = djStage;
   const handleDjShowing = useCallback((showing: boolean): void => {
     djShowingRef.current = showing;
     if (!showing) setDjStage(false);
-  }, []);
+  }, [setDjStage]);
   useEffect(() => {
     if (!overlayOpen) setDjStage(false);
-  }, [overlayOpen]);
+  }, [overlayOpen, setDjStage]);
   const cancelOverlayClose = useCallback((): void => {
     if (overlayCloseTimerRef.current !== null) {
       window.clearTimeout(overlayCloseTimerRef.current);

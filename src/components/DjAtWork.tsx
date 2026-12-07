@@ -401,9 +401,11 @@ function usePlot(canvasRef: { current: HTMLCanvasElement | null }, sources: AtWo
 
 interface Props {
   sources: AtWorkSources;
-  /** How Auto DJ will hand over, or null with Auto DJ off. */
+  /** How Auto DJ will hand over: null with Auto DJ off, before it has
+   *  picked, or for a straight cut. `hasPick` tells the last two apart. */
   style: TransitionStyle | null;
   autoOn: boolean;
+  hasPick: boolean;
 }
 
 /**
@@ -413,7 +415,7 @@ interface Props {
  * audio graph or the enhancer's own output, never recomputed from a plan, so
  * the card cannot show a sweep that didn't happen.
  */
-export function DjAtWork({ sources, style, autoOn }: Props) {
+export function DjAtWork({ sources, style, autoOn, hasPick }: Props) {
   const r = useReading(sources);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   usePlot(canvasRef, sources);
@@ -429,9 +431,13 @@ export function DjAtWork({ sources, style, autoOn }: Props) {
     ? 'Handing over now'
     : ducked
       ? 'DJ speaking'
-      : autoOn
-        ? `Next: ${styleLabel(style)}`
-        : 'Auto DJ off';
+      : !autoOn
+        ? 'Auto DJ off'
+        : hasPick
+          ? `Next: ${styleLabel(style)}`
+          : // style is null before the pick too, and styleLabel(null) is
+            // "Straight cut": the chip claimed a cut before a song was chosen.
+            'Choosing the next song';
   const echoLevel = clamp01((r.echoDb - ECHO_FLOOR_DB) / -ECHO_FLOOR_DB);
 
   return (

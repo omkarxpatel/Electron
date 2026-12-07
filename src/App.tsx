@@ -30,6 +30,7 @@ import { useCaptureCompensation } from './audio/useCaptureCompensation';
 import { useAutoSelectDevices } from './audio/useAutoSelectDevices';
 import { useVisibility } from './hooks/useVisibility';
 import { useWindowPresence } from './hooks/useWindowPresence';
+import { useChromePeek } from './hooks/useChromePeek';
 import { BACKGROUND_FRAME_CAP_HZ, FrameBudgetContext } from './hooks/frameBudget';
 import { PerfOverlay, useRenderCount } from './perf';
 import { useSettings } from './state/settings';
@@ -396,7 +397,13 @@ function AppContent() {
   }, [audioSource.useSystemAudio, playthrough]);
 
   const needsOnboarding = !library.clientId || !library.authed;
-  const showPlayerBar = library.authed;
+  // The DJ view filling the window. Owned here rather than in SpotifySection
+  // because it takes the app's own chrome away: the top bar tucks out of
+  // sight until the pointer reaches for it, and the player bar's controls
+  // move into the DJ view, so the bar itself goes.
+  const [djStage, setDjStage] = useState(false);
+  const chromePeek = useChromePeek(djStage);
+  const showPlayerBar = library.authed && !djStage;
   /** The visualizer strip above the player bar. One value drives both the
    *  render and `data-viz-strip`, because the Spotify overlay is positioned
    *  to clear the strip and has to know when it isn't there. */
@@ -532,6 +539,8 @@ function AppContent() {
       data-immersive={settings.immersive ? 'true' : 'false'}
       data-right-collapsed={rightCollapsed ? 'true' : 'false'}
       data-viz-strip={showVizStrip ? 'true' : 'false'}
+      data-dj-stage={djStage ? 'true' : 'false'}
+      data-chrome-peek={chromePeek ? 'true' : 'false'}
       data-visuals={!isActive ? 'paused' : reducedInBackground ? 'reduced' : 'full'}
       style={themeStyle}
     >
@@ -616,6 +625,8 @@ function AppContent() {
             <SectionBoundary label="Spotify panel">
               <SpotifySection
                 dj={djBridge}
+                djStage={djStage}
+                onDjStage={setDjStage}
                 active={isActive}
                 showLyrics={settings.showLyrics}
                 collapsed={rightCollapsed}
