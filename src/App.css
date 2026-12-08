@@ -7952,31 +7952,20 @@
   opacity: 0.7;
 }
 
-.dj-next-status {
+/* Swap (or Queue, with Auto DJ off) sits under the song it acts on. It
+   used to share a row with the status line at the far right of the deck,
+   a long way from the pick it swaps. */
+.dj-next-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: auto;
-  min-height: 32px;
+  gap: 8px 10px;
+  margin-top: 10px;
 }
 
-.dj-next-status-text {
-  min-width: 0;
+.dj-next-error {
   font-size: 12px;
-  opacity: 0.8;
-  font-variant-numeric: tabular-nums;
-}
-
-.dj-deck2[data-status='picked'] .dj-next-status-text,
-.dj-deck2[data-status='queued'] .dj-next-status-text {
-  color: var(--accent-bright);
-  opacity: 1;
-}
-
-.dj-deck2[data-status='error'] .dj-next-status-text {
   color: #fbbf24;
-  opacity: 1;
 }
 
 /* ── What the AI is doing: the sound, live ──
@@ -8066,18 +8055,20 @@
   background: linear-gradient(0deg, transparent, var(--accent));
 }
 
+/* Same colours as the bars on the canvas: BOOST_RGBA and CUT_RGBA. */
+.dj-work-key[data-kind='eq']::before,
+.dj-work-key[data-kind='cut']::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
 .dj-work-key[data-kind='eq']::before {
-  width: 5px;
-  height: 11px;
-  border-radius: 3px;
-  background: var(--accent-bright);
+  background: #49d6ff;
 }
 
 .dj-work-key[data-kind='cut']::before {
-  width: 5px;
-  height: 11px;
-  border-radius: 3px;
-  background: rgba(205, 213, 222, 0.7);
+  background: #ff8a6b;
 }
 
 .dj-work-key[data-kind='hp']::before {
@@ -8345,7 +8336,7 @@
 }
 
 .dj-wrap[data-stage='true'] > .dj-topbar { grid-area: top; }
-.dj-wrap[data-stage='true'] > .dj-stage { grid-area: stage; }
+.dj-wrap[data-stage='true'] > .dj-top { grid-area: stage; }
 .dj-wrap[data-stage='true'] > .dj-work { grid-area: work; }
 .dj-wrap[data-stage='true'] > .dj-body {
   grid-area: body;
@@ -8561,64 +8552,138 @@
   color: var(--accent-bright);
 }
 
-/* ── The DJ's avatar, beside the Up next song ──
+/* ── The DJ, in a card of its own beside the decks ──
    Its own fixed cyan rather than the album accent: it is a character, and a
-   palette drained to grey by dark artwork turned its eyes white. Every state
-   is a CSS animation keyed on data-mood, so React renders once per mood and
-   `.app[data-visuals='paused'] *` stops it with everything else when the
-   window is hidden. */
+   palette drained to grey by dark artwork turned its eyes white. Moods are
+   CSS animations keyed on data-mood, so React renders once per mood and
+   `.app[data-visuals='paused'] *` stops them with everything else when the
+   window is hidden; the groove (nod, sway, hands) is DjAvatar's own loop. */
 
-.dj-deck2[data-role='next'] {
-  container-type: inline-size;
+.dj-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 236px;
+  gap: 16px;
+  align-items: stretch;
 }
 
-.dj-deck2[data-role='next'] .dj-deck2-body {
-  grid-template-columns: auto minmax(0, 1fr) auto;
+.dj-host-card {
+  --dj-av: #49d6ff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--dj-rule);
+  border-radius: 16px;
+  background:
+    radial-gradient(120% 70% at 50% 35%, rgba(73, 214, 255, 0.1), transparent 70%),
+    var(--dj-well);
+}
+
+.dj-host-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  align-self: stretch;
+}
+
+.dj-host-mood {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dj-av);
 }
 
 .dj-host {
-  --dj-av: #49d6ff;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  justify-self: end;
-  min-width: 0;
+  justify-content: center;
 }
 
 .dj-avatar {
-  flex: none;
-  width: 72px;
-  height: 72px;
+  display: block;
+  width: 84px;
+  height: 98px;
   overflow: visible;
 }
 
-.dj-wrap[data-stage='true'] .dj-avatar {
-  width: 96px;
-  height: 96px;
+/* What it is saying, as a bubble pointing up at it. Empty means silent. */
+.dj-host-line {
+  position: relative;
+  align-self: stretch;
+  margin: 2px 0 0;
+  padding: 7px 10px;
+  border: 1px solid rgba(73, 214, 255, 0.28);
+  border-radius: 10px;
+  background: rgba(73, 214, 255, 0.08);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: center;
 }
 
-.dj-host-line {
-  max-width: 240px;
-  margin: 0;
-  padding: 8px 11px;
-  border: 1px solid var(--dj-rule);
-  border-radius: 12px 12px 3px 12px;
-  background: var(--dj-surface);
-  font-size: 12.5px;
-  line-height: 1.35;
+.dj-host-line::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  border-left: 1px solid rgba(73, 214, 255, 0.28);
+  border-top: 1px solid rgba(73, 214, 255, 0.28);
+  background: inherit;
+  transform: translateX(-50%) rotate(45deg);
 }
 
 .dj-host-line:empty {
   display: none;
 }
 
-/* Measured on the Up next deck itself, not the panel: on a 1280 px window
-   the stage is wide but the deck is 550 px, and the bubble ran over the
-   song's key and tempo. Below 620 px the line shows only under "The DJ
-   said", where it always is anyway. */
-@container (max-width: 620px) {
-  .dj-host-line {
-    display: none;
+.dj-host-status {
+  margin: auto 0 0;
+  font-size: 12px;
+  text-align: center;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.dj-host-card[data-auto='true'][data-status='picked'] .dj-host-status,
+.dj-host-card[data-auto='true'][data-status='queued'] .dj-host-status {
+  color: var(--accent-bright);
+  opacity: 1;
+}
+
+.dj-host-card[data-status='error'] .dj-host-status {
+  color: #fbbf24;
+  opacity: 1;
+}
+
+/* Too narrow for a column beside the decks: the card becomes a strip under
+   them, face on the left. */
+@container (max-width: 900px) {
+  .dj-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dj-host-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      'face head'
+      'face line'
+      'face status';
+    align-items: center;
+    column-gap: 14px;
+  }
+
+  .dj-host-head { grid-area: head; }
+  .dj-host { grid-area: face; }
+  .dj-host-line { grid-area: line; text-align: left; }
+  .dj-host-line::before { display: none; }
+  .dj-host-status { grid-area: status; margin: 0; text-align: left; }
+
+  .dj-avatar {
+    width: 60px;
+    height: 70px;
   }
 }
 
@@ -8642,7 +8707,7 @@
   94% { transform: scaleY(0.1); }
 }
 
-.dj-host[data-mood='listen'] .dj-av-eyes {
+.dj-host-card[data-mood='listen'] .dj-av-eyes {
   animation: dj-av-look 2.6s ease-in-out infinite alternate;
 }
 
@@ -8656,41 +8721,31 @@
   transition: opacity 200ms ease;
 }
 
-.dj-host[data-mood='speak'] .dj-av-mouth {
+.dj-host-card[data-mood='speak'] .dj-av-mouth {
   opacity: 1;
 }
 
-.dj-host[data-mood='speak'] .dj-av-mouth rect {
+.dj-host-card[data-mood='speak'] .dj-av-mouth rect {
   animation: dj-av-talk 0.32s ease-in-out infinite alternate;
 }
 
-.dj-host[data-mood='speak'] .dj-av-mouth rect:nth-child(2) { animation-delay: -0.1s; }
-.dj-host[data-mood='speak'] .dj-av-mouth rect:nth-child(3) { animation-delay: -0.2s; }
-.dj-host[data-mood='speak'] .dj-av-mouth rect:nth-child(4) { animation-delay: -0.05s; }
-.dj-host[data-mood='speak'] .dj-av-mouth rect:nth-child(5) { animation-delay: -0.15s; }
+.dj-host-card[data-mood='speak'] .dj-av-mouth rect:nth-child(2) { animation-delay: -0.1s; }
+.dj-host-card[data-mood='speak'] .dj-av-mouth rect:nth-child(3) { animation-delay: -0.2s; }
+.dj-host-card[data-mood='speak'] .dj-av-mouth rect:nth-child(4) { animation-delay: -0.05s; }
+.dj-host-card[data-mood='speak'] .dj-av-mouth rect:nth-child(5) { animation-delay: -0.15s; }
 
 @keyframes dj-av-talk {
   from { transform: scaleY(0.25); }
   to { transform: scaleY(1); }
 }
 
-/* On the song's own beat: --dj-beat is set from its tempo. */
-.dj-host[data-mood='mix'] .dj-av-bob {
-  animation: dj-av-bob var(--dj-beat, 0.5s) ease-in-out infinite alternate;
-}
-
-@keyframes dj-av-bob {
-  from { transform: translateY(0); }
-  to { transform: translateY(2.5px); }
-}
-
 .dj-av-led {
   opacity: 0.55;
 }
 
-.dj-host[data-mood='speak'] .dj-av-led,
-.dj-host[data-mood='mix'] .dj-av-led {
-  animation: dj-av-pulse var(--dj-beat, 0.5s) ease-in-out infinite alternate;
+.dj-host-card[data-mood='speak'] .dj-av-led,
+.dj-host-card[data-mood='mix'] .dj-av-led {
+  animation: dj-av-pulse 0.5s ease-in-out infinite alternate;
 }
 
 @keyframes dj-av-pulse {
@@ -8699,8 +8754,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dj-avatar *,
-  .dj-host {
+  .dj-avatar * {
     animation: none !important;
   }
 }

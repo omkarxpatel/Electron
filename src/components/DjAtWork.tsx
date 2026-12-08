@@ -59,6 +59,16 @@ const LOG_MAX = Math.log(20000);
  *  than fitted: an autoscaled plot makes a 1 dB tilt look like ten. */
 const CURVE_DB_NEAR = 6;
 const CURVE_DB_FAR = 12;
+/** Below this a band is drawn as a dot, not a stem: nothing is being done. */
+const FLAT_BAND_DB = 0.15;
+/** The EQ is the AI's work, so it is drawn in the DJ's own colours rather
+ *  than the album accent the music is filled with: cyan for a boost, coral
+ *  for a cut. Taken from the accent, a palette drained to grey by dark
+ *  artwork drew the bars the same grey as the music behind them. A manual
+ *  EQ, with AI Enhance off, stays neutral. */
+const BOOST_RGBA = (a: number) => `rgba(73, 214, 255, ${a})`;
+const CUT_RGBA = (a: number) => `rgba(255, 138, 107, ${a})`;
+const MANUAL_RGBA = (a: number) => `rgba(255, 255, 255, ${a * 0.55})`;
 /** The spectrum's drawn range, per FFT bin, dBFS. Read as floats rather than
  *  through getByteFrequencyData: the byte path clips at the analyser's
  *  maxDecibels (-30), so loud bass sat flat against the top and a filter
@@ -333,7 +343,7 @@ function usePlot(canvasRef: { current: HTMLCanvasElement | null }, sources: AtWo
       ctx.fill();
 
       // ── EQ bands ──
-      // One bar per band, up from the centre for a boost and down for a cut:
+      // One stem per band, up from the centre for a boost and down for a cut:
       // the same values as the EQ panel's sliders, the user's baseline plus
       // the AI's delta, clamped to the slider range. Replaced a response
       // curve that, at 31 bands, rippled between centres and read as a
@@ -348,19 +358,34 @@ function usePlot(canvasRef: { current: HTMLCanvasElement | null }, sources: AtWo
         return b;
       });
       const range = peak > CURVE_DB_NEAR ? CURVE_DB_FAR : CURVE_DB_NEAR;
-      const half = plotH / 2 - 3;
-      const barW = Math.max(3, Math.min(14, (w / bands.length) * 0.42));
+      const half = plotH / 2 - 8;
+      const slot = w / bands.length;
+      const stemW = Math.max(2, Math.min(4, slot * 0.16));
+      const headR = Math.max(3, Math.min(5.5, slot * 0.22));
       if (!eq.bypass) {
         bands.forEach((b, i) => {
-          const x = Math.max(barW / 2, Math.min(w - barW / 2, fToX(freqs[i])));
-          const len = Math.max(2, (Math.min(range, Math.abs(b)) / range) * half);
-          ctx.fillStyle = !eq.aiEnhance
-            ? 'rgba(255, 255, 255, 0.4)'
-            : b >= 0
-              ? bright(0.95)
-              : 'rgba(205, 213, 222, 0.7)';
+          const x = Math.max(headR, Math.min(w - headR, fToX(freqs[i])));
+          // A band with nothing to do is a faint dot on the centre line:
+          // drawn as a 2 px bar it read as a dashed line through the plot.
+          if (Math.abs(b) < FLAT_BAND_DB) {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+            ctx.beginPath();
+            ctx.arc(x, midY, 1.6, 0, Math.PI * 2);
+            ctx.fill();
+            return;
+          }
+          const tipY = midY + (b >= 0 ? -1 : 1) * (Math.min(range, Math.abs(b)) / range) * half;
+          const colour = !eq.aiEnhance ? MANUAL_RGBA : b >= 0 ? BOOST_RGBA : CUT_RGBA;
+          // A stem that brightens toward its head, so the eye reads the
+          // value at the tip rather than the length of a block.
+          const g = ctx.createLinearGradient(0, midY, 0, tipY);
+          g.addColorStop(0, colour(0.06));
+          g.addColorStop(1, colour(0.7));
+          ctx.fillStyle = g;
+          ctx.fillRect(x - stemW / 2, Math.min(midY, tipY), stemW, Math.abs(tipY - midY));
+          ctx.fillStyle = colour(1);
           ctx.beginPath();
-          ctx.roundRect(x - barW / 2, b >= 0 ? midY - len : midY, barW, len, barW / 2);
+          ctx.arc(x, tipY, headR, 0, Math.PI * 2);
           ctx.fill();
         });
       }

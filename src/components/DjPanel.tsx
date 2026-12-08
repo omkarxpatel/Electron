@@ -217,14 +217,9 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
         : auto.on && auto.status.kind === 'listening'
           ? 'listen'
           : 'idle';
-  const moodLine =
-    mood === 'speak'
-      ? (session.spoken ?? '')
-      : mood === 'mix'
-        ? mixLine(auto.style)
-        : mood === 'listen'
-          ? 'Listening to this one first.'
-          : '';
+  // Only what the DJ is saying, or doing to the sound, goes in the bubble;
+  // listening is already the status line under it.
+  const moodLine = mood === 'speak' ? (session.spoken ?? '') : mood === 'mix' ? mixLine(auto.style) : '';
   const nowArt = pickMediumImage(currentTrack?.album?.images);
   const nextArt = pickMediumImage(next?.track.album?.images);
   const pct = progress.durationMs > 0 ? Math.min(100, (progress.ms / progress.durationMs) * 100) : 0;
@@ -279,6 +274,7 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
         </span>
       </div>
 
+      <div className="dj-top">
       <section className="dj-stage" aria-label="Now playing and up next">
         <div className="dj-deck2" data-role="now">
           <span className="dj-deck2-label">Now playing</span>
@@ -352,37 +348,49 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
                 <span className="dj-dot" aria-hidden>·</span>
                 <span>{nextKey ? nextKey.label : 'key not measured'}</span>
               </span>
+              <div className="dj-next-actions">
+                {auto.on ? (
+                  <button type="button" className="dj-queue-btn" onClick={auto.swap} disabled={!canSwap} title="Drop this pick for the next best">
+                    Swap
+                  </button>
+                ) : (
+                  next &&
+                  sentence && (
+                    <button
+                      type="button"
+                      className="dj-queue-btn"
+                      onClick={() => void session.queueNow(next.track, sentence)}
+                      disabled={manualStatus === 'pending' || manualStatus === 'done'}
+                    >
+                      {manualStatus === 'done' ? 'Queued' : manualStatus === 'pending' ? '…' : 'Queue'}
+                    </button>
+                  )
+                )}
+                {!auto.on && typeof manualStatus === 'string' && manualStatus !== 'pending' && manualStatus !== 'done' && (
+                  <span className="dj-next-error">{manualStatus}</span>
+                )}
+              </div>
             </div>
-            <DjAvatar mood={mood} line={moodLine} beatS={from?.bpm ? 60 / from.bpm : null} />
-          </div>
-          <div className="dj-next-status">
-            <span className="dj-next-status-text">
-              {auto.on
-                ? statusText(auto.status)
-                : typeof manualStatus === 'string' && manualStatus !== 'pending' && manualStatus !== 'done'
-                  ? manualStatus
-                  : statusText({ kind: 'off' })}
-            </span>
-            {auto.on ? (
-              <button type="button" className="dj-queue-btn" onClick={auto.swap} disabled={!canSwap} title="Drop this pick for the next best">
-                Swap
-              </button>
-            ) : (
-              next &&
-              sentence && (
-                <button
-                  type="button"
-                  className="dj-queue-btn"
-                  onClick={() => void session.queueNow(next.track, sentence)}
-                  disabled={manualStatus === 'pending' || manualStatus === 'done'}
-                >
-                  {manualStatus === 'done' ? 'Queued' : manualStatus === 'pending' ? '…' : 'Queue'}
-                </button>
-              )
-            )}
           </div>
         </div>
       </section>
+
+      {/* The DJ gets a card of its own, apart from the songs it is choosing
+          between: what it is doing, what it is saying, and where Auto DJ is
+          with the next song. Beside the decks, the face read as part of the
+          Up next song. */}
+      <aside className="dj-host-card" data-mood={mood} data-auto={auto.on ? 'true' : 'false'} data-status={auto.status.kind} aria-label="The AI DJ">
+        <div className="dj-host-head">
+          <h3 className="dj-why-title">AI DJ</h3>
+          <span className="dj-host-mood">{MOOD_TEXT[mood]}</span>
+        </div>
+        <DjAvatar mood={mood} audio={atWork} beatS={from?.bpm ? 60 / from.bpm : null} />
+        <p className="dj-host-line" aria-live="polite">
+          {moodLine}
+        </p>
+        <p className="dj-host-status">{auto.on ? statusText(auto.status) : 'Auto DJ is off. Showing the best fit.'}</p>
+      </aside>
+      </div>
 
       <DjAtWork sources={atWork} style={auto.on ? auto.style : null} autoOn={auto.on} hasPick={!!next} />
 
@@ -660,6 +668,13 @@ function Meter({ label, weight, value, text }: { label: string; weight: string; 
     </div>
   );
 }
+
+const MOOD_TEXT: Record<DjMood, string> = {
+  idle: 'Waiting',
+  listen: 'Listening',
+  speak: 'Speaking',
+  mix: 'Mixing',
+};
 
 /** What the avatar says while a handover runs: what the outgoing song is
  *  going through, in a few words. */
