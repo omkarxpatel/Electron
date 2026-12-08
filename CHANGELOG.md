@@ -8,6 +8,38 @@ concrete — a few lines, no internals. `scripts/release-notes.mjs` extracts
 them; the release workflow fails early if the version being tagged has no
 section here.
 
+## 1.5.9 (prompt)
+
+- The AI DJ has its own card beside the songs, with its face, what it is saying, and what Auto DJ is doing next. It now moves with the music: it nods on the beat, sways side to side, and its hands pump along. It stands still when nothing is playing.
+- Swap now sits right under the suggested song.
+- The EQ bands in the DJ view are drawn as thin stems with a dot at the tip, blue for a boost and coral for a cut, so the AI's changes stand out from the music behind them.
+
+- The DJ has a face: a small robot that blinks while it waits, looks around while it listens, and talks while the DJ's voice plays.
+- The expanded DJ view fits on one screen with no scrolling; the list of other contenders scrolls inside its own box. The player controls in it are tidied into one line under a full-width progress bar, with the like button beside the song title.
+
+- With the DJ view expanded, the player bar is gone and its controls (play, skip, shuffle, repeat, like, the scrubber and volume) sit in the Now playing card. The top bar hides too; move the pointer to the top of the window and it slides back.
+- The DJ view no longer says the next transition is a straight cut while it is still choosing a song, or that nothing has been heard yet while it listens before picking.
+
+- The DJ view can now fill the whole window: press Expand in its top bar. The visualizer stays along the bottom, and Esc brings it back to its usual size.
+- "What the AI is doing" is now a live picture instead of a row of numbers: the music's spectrum moving, AI Enhance's EQ bands moving over it, and during a filter changeover a wall sweeping up from the bass as the low end drains out. Under it, the stereo width opening up, the exciter, each echo repeat pulsing on the beat as it fades, and the song's level dipping under the DJ's voice.
+
+- The DJ view now shows what the AI is doing to the sound, live, in a strip under the two songs: the EQ AI Enhance is applying, the stereo width and bass exciter it sets when Auto effects is on, and during a changeover the filter, echo, song level and how far the music dips under the DJ's voice. Each part lights up while it's actually doing something. Before, the EQ was hidden behind the DJ view and the transitions had no readout at all.
+
+- The menu bar HUD now goes away when nothing is playing, and comes back the moment something does. It used to sit over whatever you were working in showing a song that had already stopped. It waits about four seconds before going, so the gap between two tracks doesn't blink it out — and switching it on still shows it briefly even with the music paused, so you can see the switch did something.
+
+- The DJ's voice now follows your Mac's volume. The music reaches the app already turned down by the volume slider, but the voice was made inside the app at full level, so at anything below full volume it came out far louder than the song: about 30 dB louder at 60%. It now sits just above the music at any volume, and the slider turns both down together.
+- Auto DJ no longer says a pick "plays after the songs already in your queue" when it is the next song to play. That message was wrong whenever the pick also appeared further down the playlist you were playing, which is nearly always, and it also stopped the DJ naming the song at the changeover.
+- A brief Spotify hiccup while the DJ reads a playlist no longer leaves it stuck on "Couldn't read that source" for the rest of the session. It tries again, waiting a little longer each time.
+
+- Queueing a song from the app now puts it in Electron's own Up Next, which you can reorder by dragging and take songs out of. Each one is handed to Spotify about half a minute before it plays. This is the only way it can work: Spotify's queue can be added to and read, and nothing else — there is no way to reorder it or take anything back out — so a song that has reached Spotify can only be skipped when it plays. The queue page now shows both lists, with Spotify's marked as fixed and the reason on screen. With Auto DJ on, the songs you queued yourself play first and the DJ picks again after them.
+
+- The app's name in the top left is now a switch. Click Electron and the EQ, the enhancer and the effects all drop out of circuit at once, so you hear your audio exactly as it arrives, with a RAW marker beside the name while they are out. Click it again and they all come back. Doing this by hand meant three controls in three places. If Live was off it switches on, because your Mac's sound goes out through the app — an app that isn't playing is silent, not unprocessed — and it goes back off when you switch RAW off again. The logo next to the name is still the reload button.
+
+- Auto DJ. Switch it on in the DJ view and the DJ picks and queues every next song by itself, from the playlist you're playing or one you choose. About 20 seconds into each song it shows what it will play next and why; half a minute before the end it hands that song to Spotify. Until then you can swap the pick or choose another. Once a song is queued it can't be taken back, because Spotify gives no way to remove from the queue, so the only undo is skipping it when it plays. It never repeats a song in the same session.
+- The DJ now mixes from one song into the next instead of cutting. Turn crossfade off in Spotify first, since the DJ does its own. It picks the transition to suit the pair: an echo of the last bar, timed to the beat, carrying on under the next song; a filter sweep that drains the bass out first when the keys would clash; or a fade. You can choose one yourself, or a straight cut.
+- The DJ's voice now speaks at the changeover, over the end of the song that's finishing, and names the next song: "Next, Fade by Alex Lustig: same key, seven BPM down." It no longer talks over the middle of a song.
+- The DJ view is redesigned: what's playing and what's next side by side, a score for how well they fit, the reasons broken into key, tempo and energy, and the other contenders beside them. It fills the panel and takes its colours from what's playing, like the rest of the app. With Auto DJ on, the panel stays open when you move the mouse away; the close button and Esc still close it.
+
 ## 1.5.8 (prompt)
 
 - The DJ has a face: a small robot beside the Up next song. It blinks while it waits, looks around while it listens, talks while the DJ's voice plays, and bobs on the beat during a changeover.
