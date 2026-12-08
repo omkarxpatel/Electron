@@ -144,8 +144,6 @@ function AppContent() {
   const aiStatusRef = useRef<AiEnhancerStatus | null>(null);
   const eqStateRef = useRef(eq.state);
   eqStateRef.current = eq.state;
-  const enhancerStateRef = useRef(enhancer.state);
-  enhancerStateRef.current = enhancer.state;
   const visibleRef = useRef(isActive);
   visibleRef.current = isActive;
   // Which measurements the enhancer may take, and the loudness a learning
@@ -303,7 +301,6 @@ function AppContent() {
       deltaRef: aiDeltaRef,
       effectsRef: aiEffectsRef,
       eqRef: eqStateRef,
-      enhancerRef: enhancerStateRef,
       transitionRef,
       duckGainRef,
       analyserRef,

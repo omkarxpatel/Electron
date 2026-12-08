@@ -8067,8 +8067,17 @@
 }
 
 .dj-work-key[data-kind='eq']::before {
-  height: 2px;
+  width: 5px;
+  height: 11px;
+  border-radius: 3px;
   background: var(--accent-bright);
+}
+
+.dj-work-key[data-kind='cut']::before {
+  width: 5px;
+  height: 11px;
+  border-radius: 3px;
+  background: rgba(205, 213, 222, 0.7);
 }
 
 .dj-work-key[data-kind='hp']::before {
@@ -8344,19 +8353,45 @@
 }
 
 .dj-wrap[data-stage='true'] {
-  /* The picture's row takes whatever height is left, so a tall window shows
-     a taller plot instead of a band of empty panel under it. */
-  grid-template-rows: auto auto minmax(min-content, 1fr);
+  /* One screen, never a scroll. The bottom row gets exactly what is left
+     of the window: the plot gives up height to keep the meters under it in
+     view, and the runners-up list scrolls inside its own box. The first cut
+     sized that row to its content, so the right column's list set the
+     height and pushed the meters off the bottom on a 982 px window. */
+  overflow: hidden;
+  grid-template-rows: auto auto minmax(0, 1fr);
 }
 
 .dj-wrap[data-stage='true'] > .dj-work {
   align-self: stretch;
+  min-height: 0;
 }
 
 .dj-wrap[data-stage='true'] .dj-work-plot {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   height: auto;
-  min-height: clamp(160px, 19cqw, 300px);
+  min-height: 90px;
+}
+
+.dj-wrap[data-stage='true'] > .dj-body {
+  align-self: stretch;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* .dj-body's own align-items: start would shrink each box to its content
+     in a column; the runners-up box stopped two thirds of the way across. */
+  align-items: stretch;
+  gap: 14px;
+}
+
+.dj-wrap[data-stage='true'] > .dj-body > .dj-main {
+  flex: none;
+}
+
+.dj-wrap[data-stage='true'] > .dj-body > .dj-side {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* A media query, not @container: .dj-wrap IS the container, and a container
@@ -8371,6 +8406,18 @@
       'work'
       'body';
     grid-template-rows: none;
+    /* Stacked, it cannot fit one screen; scrolling beats clipping. */
+    overflow-y: auto;
+  }
+
+  .dj-wrap[data-stage='true'] .dj-work-plot {
+    flex: none;
+    height: clamp(130px, 17cqw, 240px);
+  }
+
+  .dj-wrap[data-stage='true'] > .dj-body > .dj-side {
+    flex: none;
+    overflow: visible;
   }
 }
 
@@ -8428,8 +8475,11 @@
   padding-left: 60px;
 }
 
-/* The player, fitted into the Now playing deck. The deck already shows the
-   art and the title, so only the like button stays on the left. */
+/* The player, fitted into the Now playing deck in reading order: the
+   scrubber across the card, the buttons under it on the left, the volume on
+   the right. The bar spreads them over three columns at three heights,
+   which read as scattered in a card this size. Like moves up beside the
+   title (DjPanel), so the bar's own left column goes entirely. */
 .dj-transport {
   margin-top: auto;
 }
@@ -8437,9 +8487,12 @@
 .dj-transport .sp-player-bar {
   flex: none;
   height: auto;
-  align-items: start;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'prog prog'
+    'btns vol';
+  align-items: center;
+  gap: 10px 16px;
   padding: 0;
   background: none;
   backdrop-filter: none;
@@ -8449,24 +8502,207 @@
   z-index: auto;
 }
 
-.dj-transport .sp-player-art,
-.dj-transport .sp-player-info {
+.dj-transport .sp-player-left {
   display: none;
 }
 
-/* Line the like button and the volume up with the play button's row, not
-   with the middle of buttons-plus-scrubber. 34px is the play button. */
-.dj-transport .sp-player-left,
-.dj-transport .sp-player-right {
-  height: 34px;
+.dj-transport .sp-player-center {
+  display: contents;
 }
 
 .dj-transport .sp-player-progress {
+  grid-area: prog;
   max-width: none;
+}
+
+.dj-transport .sp-player-buttons {
+  grid-area: btns;
+  justify-self: start;
+}
+
+.dj-transport .sp-player-right {
+  grid-area: vol;
 }
 
 .dj-transport .sp-volume-input {
   width: 90px;
+}
+
+.dj-deck2-name.has-like {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dj-deck2-name.has-like > .dj-deck2-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dj-like {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+}
+
+.dj-like:hover {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.dj-like[aria-pressed='true'] {
+  color: var(--accent-bright);
+}
+
+/* ── The DJ's avatar, beside the Up next song ──
+   Its own fixed cyan rather than the album accent: it is a character, and a
+   palette drained to grey by dark artwork turned its eyes white. Every state
+   is a CSS animation keyed on data-mood, so React renders once per mood and
+   `.app[data-visuals='paused'] *` stops it with everything else when the
+   window is hidden. */
+
+.dj-deck2[data-role='next'] {
+  container-type: inline-size;
+}
+
+.dj-deck2[data-role='next'] .dj-deck2-body {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.dj-host {
+  --dj-av: #49d6ff;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-self: end;
+  min-width: 0;
+}
+
+.dj-avatar {
+  flex: none;
+  width: 72px;
+  height: 72px;
+  overflow: visible;
+}
+
+.dj-wrap[data-stage='true'] .dj-avatar {
+  width: 96px;
+  height: 96px;
+}
+
+.dj-host-line {
+  max-width: 240px;
+  margin: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--dj-rule);
+  border-radius: 12px 12px 3px 12px;
+  background: var(--dj-surface);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.dj-host-line:empty {
+  display: none;
+}
+
+/* Measured on the Up next deck itself, not the panel: on a 1280 px window
+   the stage is wide but the deck is 550 px, and the bubble ran over the
+   song's key and tempo. Below 620 px the line shows only under "The DJ
+   said", where it always is anyway. */
+@container (max-width: 620px) {
+  .dj-host-line {
+    display: none;
+  }
+}
+
+.dj-avatar * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.dj-av-eye,
+.dj-av-mouth rect,
+.dj-av-led {
+  fill: var(--dj-av);
+}
+
+.dj-av-eye {
+  animation: dj-av-blink 4.2s infinite;
+}
+
+@keyframes dj-av-blink {
+  0%, 91%, 100% { transform: scaleY(1); }
+  94% { transform: scaleY(0.1); }
+}
+
+.dj-host[data-mood='listen'] .dj-av-eyes {
+  animation: dj-av-look 2.6s ease-in-out infinite alternate;
+}
+
+@keyframes dj-av-look {
+  from { transform: translateX(-3px); }
+  to { transform: translateX(3px); }
+}
+
+.dj-av-mouth {
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.dj-host[data-mood='speak'] .dj-av-mouth {
+  opacity: 1;
+}
+
+.dj-host[data-mood='speak'] .dj-av-mouth rect {
+  animation: dj-av-talk 0.32s ease-in-out infinite alternate;
+}
+
+.dj-host[data-mood='speak'] .dj-av-mouth rect:nth-child(2) { animation-delay: -0.1s; }
+.dj-host[data-mood='speak'] .dj-av-mouth rect:nth-child(3) { animation-delay: -0.2s; }
+.dj-host[data-mood='speak'] .dj-av-mouth rect:nth-child(4) { animation-delay: -0.05s; }
+.dj-host[data-mood='speak'] .dj-av-mouth rect:nth-child(5) { animation-delay: -0.15s; }
+
+@keyframes dj-av-talk {
+  from { transform: scaleY(0.25); }
+  to { transform: scaleY(1); }
+}
+
+/* On the song's own beat: --dj-beat is set from its tempo. */
+.dj-host[data-mood='mix'] .dj-av-bob {
+  animation: dj-av-bob var(--dj-beat, 0.5s) ease-in-out infinite alternate;
+}
+
+@keyframes dj-av-bob {
+  from { transform: translateY(0); }
+  to { transform: translateY(2.5px); }
+}
+
+.dj-av-led {
+  opacity: 0.55;
+}
+
+.dj-host[data-mood='speak'] .dj-av-led,
+.dj-host[data-mood='mix'] .dj-av-led {
+  animation: dj-av-pulse var(--dj-beat, 0.5s) ease-in-out infinite alternate;
+}
+
+@keyframes dj-av-pulse {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dj-avatar *,
+  .dj-host {
+    animation: none !important;
+  }
 }
 
 /* ── Below the stage: the reasoning, then the runners-up beside it ── */

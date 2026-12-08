@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AiEffectTargets, AiEnhancerStatus } from '../audio/useAiEnhancer';
-import { buildBandCoefs, logSpacedFrequencies, responseCurveDb } from '../audio/biquadResponse';
-import { frequenciesFor, qFor, type EQState } from '../state/eq';
-import type { EnhancerState } from '../state/enhancer';
+import { logSpacedFrequencies } from '../audio/biquadResponse';
+import { frequenciesFor, type EQState } from '../state/eq';
 import type { TransitionNodes } from '../dj/seam';
 import { ECHO_FEEDBACK, FILTER_REST_HZ, SEAM_DUCK_DB, styleLabel, type TransitionStyle } from '../dj/transitions';
 import { describeAiStatus } from './EqPanel';
@@ -20,7 +19,6 @@ export interface AtWorkSources {
   deltaRef: { current: number[] };
   effectsRef: { current: AiEffectTargets };
   eqRef: { current: EQState };
-  enhancerRef: { current: EnhancerState };
   transitionRef: { current: TransitionNodes | null };
   duckGainRef: { current: GainNode | null };
   /** The post-limiter analyser the visualizer reads. After the transition
@@ -41,7 +39,7 @@ export interface AtWorkSources {
 /** Readings for the meters: smooth enough under 100 ms CSS transitions. */
 const POLL_MS = 100;
 /** The plot's frame cap. It is a readout, not the visualizer; 30 fps is
- *  smooth for a spectrum and a slewing curve at a quarter of the cost of the
+ *  smooth for a spectrum and slewing EQ bars at a quarter of the cost of the
  *  display's 120. */
 const PLOT_FRAME_MS = 33;
 /** How often a hidden or covered window checks whether it is back, instead
@@ -54,10 +52,10 @@ const PLOT_POINTS = 160;
 const PLOT_FREQS = logSpacedFrequencies(PLOT_POINTS);
 const LOG_MIN = Math.log(20);
 const LOG_MAX = Math.log(20000);
-/** dB either side of zero for the EQ curve, labelled on the plot. AI Enhance
+/** dB either side of zero for the EQ bars, labelled on the plot. AI Enhance
  *  usually moves a band a few dB, which is a few pixels on the EQ panel's
  *  ±24 — so this zooms to ±6 and steps out to ±12 (the enhancer's
- *  TOTAL_CEILING) only when the curve needs it. Stepped and labelled rather
+ *  TOTAL_CEILING) only when a band needs it. Stepped and labelled rather
  *  than fitted: an autoscaled plot makes a 1 dB tilt look like ten. */
 const CURVE_DB_NEAR = 6;
 const CURVE_DB_FAR = 12;
@@ -183,14 +181,13 @@ function rgbaOf(probe: CanvasRenderingContext2D, css: string): (a: number) => st
 }
 
 /**
- * The plot: the music's spectrum, AI Enhance's curve over it, and during a
- * filter handover the high-pass wall sweeping up from the bass.
+ * The plot: the music's spectrum, the EQ bands over it, and during a filter
+ * handover the high-pass wall sweeping up from the bass.
  *
  * Drawn on its own loop straight from the refs — not through React — so the
- * curve bends and the spectrum moves at the frame cap rather than in the
- * meters' 100 ms steps. No shadowBlur: glow is charged per draw call and was
- * the single largest GPU cost this app has had; a wide translucent stroke
- * under the line gives the same lift for nothing.
+ * bars and the spectrum move at the frame cap rather than in the meters'
+ * 100 ms steps. No shadowBlur: glow is charged per draw call and was the
+ * single largest GPU cost this app has had.
  */
 function usePlot(canvasRef: { current: HTMLCanvasElement | null }, sources: AtWorkSources): void {
   useEffect(() => {
@@ -224,11 +221,6 @@ function usePlot(canvasRef: { current: HTMLCanvasElement | null }, sources: AtWo
     let binLo = new Int32Array(0);
     let binHi = new Int32Array(0);
     const spec = new Float32Array(PLOT_POINTS);
-
-    // Curve: recomputed only when what it is drawn from has changed.
-    let curveKey = '';
-    const curveDb = new Float32Array(PLOT_POINTS);
-    let curveRange = CURVE_DB_NEAR;
 
     const fToX = (f: number): number => ((Math.log(f) - LOG_MIN) / (LOG_MAX - LOG_MIN)) * w;
 
@@ -340,53 +332,43 @@ function usePlot(canvasRef: { current: HTMLCanvasElement | null }, sources: AtWo
       ctx.closePath();
       ctx.fill();
 
-      // ── AI Enhance's curve ──
+      // ── EQ bands ──
+      // One bar per band, up from the centre for a boost and down for a cut:
+      // the same values as the EQ panel's sliders, the user's baseline plus
+      // the AI's delta, clamped to the slider range. Replaced a response
+      // curve that, at 31 bands, rippled between centres and read as a
+      // zigzag rather than a correction.
       const eq = sources.eqRef.current;
-      const enh = sources.enhancerRef.current;
       const delta = eq.aiEnhance ? sources.deltaRef.current : null;
-      // The same sum the EQ panel draws and the engine applies: the user's
-      // baseline plus the AI's delta, clamped to the slider range.
-      const bands = eq.bands.map((v, i) => Math.max(-12, Math.min(12, v + (delta?.[i] ?? 0))));
-      const bass = enh.bypass ? 0 : enh.bass;
-      const treble = enh.bypass ? 0 : enh.treble;
-      const key = `${eq.bypass}|${eq.bandCount}|${eq.preamp.toFixed(2)}|${bass.toFixed(2)}|${treble.toFixed(2)}|${bands.map((b) => b.toFixed(2)).join(',')}`;
-      if (key !== curveKey) {
-        curveKey = key;
-        const coefs = buildBandCoefs(bands, frequenciesFor(eq.bandCount), qFor(eq.bandCount), eq.preamp, bass, treble);
-        let peak = 0;
-        for (let i = 0; i < PLOT_POINTS; i++) {
-          curveDb[i] = eq.bypass ? 0 : responseCurveDb(PLOT_FREQS[i], coefs);
-          peak = Math.max(peak, Math.abs(curveDb[i]));
-        }
-        curveRange = peak > CURVE_DB_NEAR ? CURVE_DB_FAR : CURVE_DB_NEAR;
+      const freqs = frequenciesFor(eq.bandCount);
+      let peak = 0;
+      const bands = eq.bands.map((v, i) => {
+        const b = Math.max(-12, Math.min(12, v + (delta?.[i] ?? 0)));
+        peak = Math.max(peak, Math.abs(b));
+        return b;
+      });
+      const range = peak > CURVE_DB_NEAR ? CURVE_DB_FAR : CURVE_DB_NEAR;
+      const half = plotH / 2 - 3;
+      const barW = Math.max(3, Math.min(14, (w / bands.length) * 0.42));
+      if (!eq.bypass) {
+        bands.forEach((b, i) => {
+          const x = Math.max(barW / 2, Math.min(w - barW / 2, fToX(freqs[i])));
+          const len = Math.max(2, (Math.min(range, Math.abs(b)) / range) * half);
+          ctx.fillStyle = !eq.aiEnhance
+            ? 'rgba(255, 255, 255, 0.4)'
+            : b >= 0
+              ? bright(0.95)
+              : 'rgba(205, 213, 222, 0.7)';
+          ctx.beginPath();
+          ctx.roundRect(x - barW / 2, b >= 0 ? midY - len : midY, barW, len, barW / 2);
+          ctx.fill();
+        });
       }
-      const cy = (db: number): number =>
-        midY - (Math.max(-curveRange, Math.min(curveRange, db)) / curveRange) * (plotH / 2 - 3);
-      ctx.beginPath();
-      for (let i = 0; i < PLOT_POINTS; i++) {
-        const x = fToX(PLOT_FREQS[i]);
-        const y = cy(curveDb[i]);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      if (eq.aiEnhance) {
-        ctx.strokeStyle = bright(0.2);
-        ctx.lineWidth = 7;
-        ctx.stroke();
-        ctx.strokeStyle = bright(1);
-        ctx.lineWidth = 2;
-      } else {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
-        ctx.lineWidth = 1.5;
-      }
-      ctx.stroke();
 
       ctx.font = '10px -apple-system, system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
-      ctx.fillText(`EQ ±${curveRange} dB`, 0, 11);
+      ctx.fillText(`EQ ±${range} dB`, 0, 11);
     };
 
     schedule();
@@ -409,7 +391,7 @@ interface Props {
 }
 
 /**
- * What the AI is doing to the sound, live: the EQ curve AI Enhance is
+ * What the AI is doing to the sound, live: the EQ bands AI Enhance is
  * applying over the music it is applied to, the effects it drives, and the
  * transition stage during a handover. Every number is read off the running
  * audio graph or the enhancer's own output, never recomputed from a plan, so
@@ -452,7 +434,8 @@ export function DjAtWork({ sources, style, autoOn, hasPick }: Props) {
 
       <div className="dj-work-legend">
         <span className="dj-work-key" data-kind="music">Music</span>
-        <span className="dj-work-key" data-kind="eq">AI EQ</span>
+        <span className="dj-work-key" data-kind="eq">EQ boost</span>
+        <span className="dj-work-key" data-kind="cut">EQ cut</span>
         <span className="dj-work-key" data-kind="hp">High-pass</span>
         <span className="dj-work-status" data-live={r.eqLive ? 'true' : 'false'}>{r.status}</span>
       </div>

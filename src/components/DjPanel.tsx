@@ -16,6 +16,7 @@ import { LearnSheet } from './LearnSheet';
 import { LearnStatus } from './LearnStatus';
 import { DjAtWork, type AtWorkSources } from './DjAtWork';
 import { NowPlayingBar } from './NowPlayingBar';
+import { DjAvatar, type DjMood } from './DjAvatar';
 
 export type { LiveMeasurement } from '../dj/useDjSession';
 
@@ -201,6 +202,29 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
 
   const outroMs = auto.style ? planSeam(auto.style, from?.bpm ?? null).outroMs : 0;
   const statusText = (s: AutoStatus) => autoStatusLine(s, progress.ms, progress.durationMs, auto.style, outroMs);
+  const { savedCurrent, toggleSaveCurrent } = usePlayback();
+
+  // The avatar's mood, from the same facts the status line reads: the voice
+  // is playing, the outro window autoStatusLine calls "Mixing" is open, or
+  // Auto DJ is still listening before it picks.
+  const switchIn = switchInMs(progress.ms, progress.durationMs);
+  const mixing = auto.status.kind === 'queued' && auto.style !== null && switchIn <= outroMs && switchIn > -2000;
+  const mood: DjMood =
+    session.voiceState.kind === 'speaking'
+      ? 'speak'
+      : mixing
+        ? 'mix'
+        : auto.on && auto.status.kind === 'listening'
+          ? 'listen'
+          : 'idle';
+  const moodLine =
+    mood === 'speak'
+      ? (session.spoken ?? '')
+      : mood === 'mix'
+        ? mixLine(auto.style)
+        : mood === 'listen'
+          ? 'Listening to this one first.'
+          : '';
   const nowArt = pickMediumImage(currentTrack?.album?.images);
   const nextArt = pickMediumImage(next?.track.album?.images);
   const pct = progress.durationMs > 0 ? Math.min(100, (progress.ms / progress.durationMs) * 100) : 0;
@@ -261,7 +285,24 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
           <div className="dj-deck2-body">
             {nowArt ? <img className="dj-deck2-art" src={nowArt} alt="" draggable={false} /> : <div className="dj-deck2-art dj-art-empty" />}
             <div className="dj-deck2-text">
-              <span className="dj-deck2-name">{currentTrack ? currentTrack.name : 'Nothing playing'}</span>
+              <span className={`dj-deck2-name${stage && currentTrack ? ' has-like' : ''}`}>
+                <span className="dj-deck2-title">{currentTrack ? currentTrack.name : 'Nothing playing'}</span>
+                {stage && currentTrack && (
+                  // The player's own like button is hidden on the stage and
+                  // lives here, beside the title it applies to.
+                  <button
+                    type="button"
+                    className="dj-like"
+                    onClick={toggleSaveCurrent}
+                    disabled={savedCurrent === null}
+                    aria-pressed={!!savedCurrent}
+                    aria-label={savedCurrent ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+                    title={savedCurrent ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+                  >
+                    <IconHeart filled={!!savedCurrent} />
+                  </button>
+                )}
+              </span>
               <span className="dj-deck2-artist">{currentTrack ? artistsOf(currentTrack) : 'Start a song in Spotify'}</span>
               <span className="dj-deck2-facts">
                 <KeyChip camelot={nowKey?.camelot ?? null} size="row" />
@@ -312,6 +353,7 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
                 <span>{nextKey ? nextKey.label : 'key not measured'}</span>
               </span>
             </div>
+            <DjAvatar mood={mood} line={moodLine} beatS={from?.bpm ? 60 / from.bpm : null} />
           </div>
           <div className="dj-next-status">
             <span className="dj-next-status-text">
@@ -616,6 +658,29 @@ function Meter({ label, weight, value, text }: { label: string; weight: string; 
       </span>
       <span className="dj-meter-text">{text}</span>
     </div>
+  );
+}
+
+/** What the avatar says while a handover runs: what the outgoing song is
+ *  going through, in a few words. */
+function mixLine(style: TransitionStyle | null): string {
+  switch (style) {
+    case 'echo':
+      return 'Echo out, on the beat.';
+    case 'filter':
+      return 'Draining the bass out.';
+    case 'fade':
+      return 'Fading across.';
+    default:
+      return '';
+  }
+}
+
+function IconHeart({ filled }: { filled: boolean }) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden>
+      <path d="M12 20.5s-7.5-4.6-9.6-9.2C.9 8 3 4.5 6.5 4.5c2 0 3.5 1.2 5.5 3.3 2-2.1 3.5-3.3 5.5-3.3 3.5 0 5.6 3.5 4.1 6.8-2.1 4.6-9.6 9.2-9.6 9.2z" />
+    </svg>
   );
 }
 
