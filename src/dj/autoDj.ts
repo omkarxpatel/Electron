@@ -63,6 +63,42 @@ export function msUntilQueue(progressMs: number, durationMs: number): number | n
   return until > 0 ? until : null;
 }
 
+// ── Skips ────────────────────────────────────────────────────────────────
+
+export interface SkipCheck {
+  /** How much of the song that was playing was left at the last poll before
+   *  it changed. */
+  prevRemainingMs: number;
+  /** The song playing now. */
+  newTrackId: string;
+  /** What Spotify's own queue said would play after that song, read while it
+   *  played, or null if it was never read. */
+  predictedNextId: string | null;
+  /** Whether the app already handed that song's successor to Spotify. */
+  handedOff: boolean;
+}
+
+/**
+ * Did the listener skip, and land on whatever Spotify had next?
+ *
+ * The app's next song (its own Up Next, or Auto DJ's pick) only goes to
+ * Spotify in the last 30 s, so a skip before then plays the playlist's next
+ * song instead, and the queue the listener set is passed over without a word.
+ * This is how the app tells that case apart from the ones it must leave alone:
+ *
+ *   - the song ran to its end: there was nothing to skip, and the hand-off had
+ *     already happened;
+ *   - the listener went back a song, or picked one themselves: the new song is
+ *     not the one Spotify said was next.
+ *
+ * Only a mid-song change onto exactly Spotify's predicted next song counts.
+ */
+export function skipLandedOnSpotifyNext(c: SkipCheck): boolean {
+  if (c.handedOff || c.predictedNextId === null) return false;
+  if (c.prevRemainingMs <= QUEUE_BEFORE_END_MS) return false;
+  return c.newTrackId === c.predictedNextId;
+}
+
 /**
  * The first ranked candidate that is allowed.
  *

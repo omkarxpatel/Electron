@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { addToQueue } from '../spotify/api';
 import { upNextCount } from '../state/upNext';
+import { clearPendingPick, setPendingPick } from '../state/appNext';
 import type { SpotifyPlaybackState, SpotifyPlaylist, SpotifyTrack } from '../spotify/types';
 import { usePlaylistFolders } from '../state/playlistFolders';
 import type { TrackProfile } from '../audio/trackProfile';
@@ -377,6 +378,21 @@ export function useDjSession(options: {
   const retryAtRef = useRef(0);
   const planRef = useRef<SongPlan | null>(null);
   planRef.current = plan;
+
+  // A pick chosen and not yet queued is what a skip should land on: queued
+  // only 30 s before the end, it would otherwise lose to the playlist's next
+  // song (src/state/appNext.ts). It stops being that once Auto DJ queues it
+  // itself, fails to, or is switched off. A new song's plan clears only its
+  // own pick, so the one being skipped from is still there to read.
+  useEffect(() => {
+    if (!autoOn) {
+      clearPendingPick();
+      return;
+    }
+    if (!plan) return;
+    if (plan.pick && plan.status.kind === 'picked') setPendingPick(plan.trackId, plan.pick.track);
+    else if (plan.status.kind !== 'blocked') clearPendingPick(plan.trackId);
+  }, [autoOn, plan]);
 
   /** Where the song was at the last poll, and when. The poll is 1.5 s
    *  visible and 10 s hidden, so the stored figure is interpolated. */

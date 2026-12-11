@@ -10,6 +10,7 @@ import {
   clearLastPlaylistId,
 } from './storage';
 import { clearIndex } from './playlistIndex';
+import { queueAppNext } from '../state/appNext';
 import { useVisibility } from '../hooks/useVisibility';
 import type {
   SpotifyDevice,
@@ -879,6 +880,15 @@ export function useSpotify() {
 
   const next = useCallback(async () => {
     try {
+      // The app's next song (Up Next, or Auto DJ's pick) only reaches Spotify
+      // in the last 30 s, so skipping before then would play the playlist's
+      // next song over it. Hand it over first and the skip lands on it.
+      const playingId = stateRef.current.playback?.item?.id;
+      if (playingId) {
+        await queueAppNext(playingId).catch((err: unknown) => {
+          console.error('next: could not hand the app queue to Spotify first', err);
+        });
+      }
       await withDeviceFallback((deviceId) => api.next(deviceId));
     } catch (err) {
       console.error('next failed:', err);

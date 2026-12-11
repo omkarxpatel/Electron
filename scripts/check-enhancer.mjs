@@ -1774,6 +1774,19 @@ console.log('\nAuto DJ');
   check('auto: no countdown once queuing is due', msUntilQueue(180_000, 200_000) === null);
   check('auto: the queue window is well clear of Spotify moving on early', QUEUE_BEFORE_END_MS >= 10_000);
 
+  // A skip before the hand-off would play the playlist's next song over the
+  // queue the listener set. Only a mid-song jump onto exactly Spotify's
+  // predicted next song is one; going back, or picking a song, is left alone.
+  const { skipLandedOnSpotifyNext: skipped } = autodj;
+  const skip = (o = {}) => skipped({ prevRemainingMs: 120_000, newTrackId: 'x', predictedNextId: 'x', handedOff: false, ...o });
+  check('skip: a mid-song jump onto Spotify\'s next song is a skip', skip() === true);
+  check('skip: going back a song is not', skip({ newTrackId: 'prev' }) === false);
+  check('skip: picking some other song is not', skip({ newTrackId: 'chosen' }) === false);
+  check('skip: a song that ran to its end is not', skip({ prevRemainingMs: 1_500 }) === false);
+  check('skip: inside the hand-off window is not, the queue already has it', skip({ prevRemainingMs: QUEUE_BEFORE_END_MS }) === false);
+  check('skip: once the app has handed its song over, Spotify plays it anyway', skip({ handedOff: true }) === false);
+  check('skip: with no reading of Spotify\'s queue, nothing is assumed', skip({ predictedNextId: null }) === false);
+
   const ranked = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
   check('auto: a played or swapped song is passed over', firstAllowed(ranked, new Set(['a']))?.id === 'b');
   check('auto: nothing allowed is null, not the best excluded one', firstAllowed(ranked, new Set(['a', 'b', 'c'])) === null);
