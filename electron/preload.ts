@@ -89,6 +89,20 @@ const api = {
     },
   },
 
+  captureTap: {
+    start(opts: { muted: boolean }): Promise<unknown> {
+      return ipcRenderer.invoke('capture-tap:start', opts);
+    },
+    stop(): Promise<void> {
+      return ipcRenderer.invoke('capture-tap:stop');
+    },
+    onState(handler: (state: unknown) => void): () => void {
+      const wrapped = (_e: unknown, state: unknown): void => handler(state);
+      ipcRenderer.on('capture-tap:state', wrapped);
+      return () => ipcRenderer.off('capture-tap:state', wrapped);
+    },
+  },
+
   captureVolume: {
     watch(deviceLabel: string | null): Promise<void> {
       return ipcRenderer.invoke('capture-volume:watch', deviceLabel);

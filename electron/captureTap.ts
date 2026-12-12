@@ -1,0 +1,321 @@
+/**
+ * Supervises `avtap`, the helper that owns a Core Audio process tap.
+ *
+ * This is the main-process half of the one feature that can silence the whole
+ * machine. A tap created muted keeps muting after its creator is gone and
+ * survives switching output devices; on 2026-09-18 it read as hardware
+ * failure. build/helpers/avtap.swift explains the helper's side. This file's
+ * job is to make sure the helper is never left holding a tap without someone
+ * who knows about it.
+ *
+ * Rules, each learned or measured:
+ *   - The crash record goes to disk BEFORE the helper is spawned, and is
+ *     deleted only when the helper exits 0, which it does only after reading
+ *     the tap list back and confirming the tap is gone. Same ordering as
+ *     deviceVolume.ts: a record written after the fact is no record at all if
+ *     we die in between.
+ *   - Never SIGKILL the helper. It tears down on SIGTERM; SIGKILL is the one
+ *     signal that orphans a live tap.
+ *   - A dead helper is a cleanup obligation, not an audio emergency. A leaked
+ *     tap keeps capturing (measured), so nothing here assumes audio stopped.
+ *   - No restart on unexpected exit. The renderer owns mechanism selection and
+ *     falls back when it sees `failed`.
+ */
+
+import { app } from 'electron';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
+import { helperPath } from './deviceVolume';
+
+const RECORD_FILE_NAME = 'capture-tap-record.json';
+
+/** Bundle id the helper keeps out of the tap so our own playback is not
+ *  captured back into it, which is a feedback loop. Must match build.appId. */
+const OWN_BUNDLE_PREFIX = 'com.omkar.audiovisualizer';
+
+/** How long stop() waits for a SIGTERMed helper to finish its teardown. The
+ *  helper polls up to 500 ms to confirm a destroy. Past this we stop waiting,
+ *  and we still do not escalate: the helper is also torn down by stdin EOF
+ *  when we exit. */
+const STOP_WAIT_MS = 3000;
+
+/** Budget for the startup sweep. It blocks the main thread, so this is how
+ *  long a wedged helper can stall launch. */
+const SWEEP_TIMEOUT_MS = 5000;
+
+export type TapState =
+  | { kind: 'idle' }
+  | { kind: 'starting' }
+  | { kind: 'ready'; aggregateUid: string }
+  | { kind: 'unsupported'; reason: string }
+  | { kind: 'denied' }
+  | { kind: 'failed'; message: string };
+
+interface TapRecord {
+  /** Our pid. The helper's own pid is not known until after the spawn, and
+   *  the record has to exist before it. */
+  ownerPid: number;
+  helperPid: number | null;
+  /** The helper names its tap "AV Capture <helper pid>". */
+  tapName: string | null;
+  startedAt: string;
+}
+
+interface HelperLine {
+  kind?: string;
+  aggregateUid?: string;
+  message?: string;
+  permission?: boolean;
+}
+
+let state: TapState = { kind: 'idle' };
+let listener: ((state: TapState) => void) | null = null;
+let helper: ChildProcess | null = null;
+let stopRequested = false;
+let exited: Promise<void> | null = null;
+
+function setState(next: TapState): void {
+  state = next;
+  listener?.(next);
+}
+
+export function onCaptureTapChange(handler: (state: TapState) => void): void {
+  listener = handler;
+}
+
+// ── Crash record ─────────────────────────────────────────────────────
+
+function recordPath(): string {
+  return path.join(app.getPath('userData'), RECORD_FILE_NAME);
+}
+
+/** Temp file, fsync, rename. A plain write can leave a zero-byte file if the
+ *  machine goes down mid-write, and an unreadable record looks like "nothing
+ *  was ever created". Throws on failure, deliberately: start() refuses to
+ *  spawn without a record on disk. */
+function writeRecord(record: TapRecord): void {
+  const target = recordPath();
+  const temp = `${target}.tmp`;
+  const fd = openSync(temp, 'w');
+  try {
+    writeFileSync(fd, JSON.stringify(record, null, 2), 'utf8');
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temp, target);
+}
+
+function clearRecord(): void {
+  try {
+    if (existsSync(recordPath())) unlinkSync(recordPath());
+  } catch {
+    /* A record we cannot delete just triggers one more harmless sweep next
+     * launch, which is the safe direction to fail in. */
+  }
+}
+
+// ── Startup sweep ────────────────────────────────────────────────────
+
+/** Destroys taps and aggregates a previous run left behind. Call once at
+ *  launch before any window exists; this covers "the app crashed and the user
+ *  reopened it". The helper matches by our name AND a dead owner pid, so a
+ *  second instance's live tap and other apps' taps survive.
+ *
+ *  The record is deleted only when the sweep exits 0. If the helper is
+ *  missing or the sweep fails, the record stays and the next launch tries
+ *  again. */
+export function sweepStaleTaps(): void {
+  if (process.platform !== 'darwin') return;
+  let stdout: string;
+  try {
+    stdout = execFileSync(helperPath('avtap'), ['sweep'], {
+      encoding: 'utf8',
+      timeout: SWEEP_TIMEOUT_MS,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch (err) {
+    console.warn('[captureTap] startup sweep failed; keeping the crash record:', (err as Error).message);
+    return;
+  }
+  if (existsSync(recordPath())) {
+    try {
+      const prior = JSON.parse(readFileSync(recordPath(), 'utf8')) as Partial<TapRecord>;
+      console.warn('[captureTap] previous run left a tap record', prior, 'sweep said', stdout.trim());
+    } catch {
+      /* unreadable record: the sweep ran, which is all it was for */
+    }
+  }
+  clearRecord();
+}
+
+// ── Supervision ──────────────────────────────────────────────────────
+
+export function getCaptureTapState(): TapState {
+  return state;
+}
+
+export async function startCaptureTap(opts: { muted: boolean }): Promise<TapState> {
+  if (process.platform !== 'darwin') {
+    setState({ kind: 'unsupported', reason: 'process taps are macOS only' });
+    return state;
+  }
+  if (helper) {
+    // A helper that is being stopped has to finish first: two live helpers
+    // would be two taps, and the second one's sweep must not meet the first.
+    if (stopRequested && exited) await exited;
+    else return state;
+  }
+
+  // Before the helper exists. Without a record on disk there is nothing to
+  // recover from if we die mid-start, so failing to write one refuses the
+  // start rather than carrying on unprotected.
+  try {
+    writeRecord({ ownerPid: process.pid, helperPid: null, tapName: null, startedAt: new Date().toISOString() });
+  } catch (err) {
+    setState({ kind: 'failed', message: `could not write the crash record: ${(err as Error).message}` });
+    return state;
+  }
+
+  setState({ kind: 'starting' });
+  stopRequested = false;
+
+  // stdin MUST be a pipe. The helper tears its tap down when stdin reaches
+  // EOF, which is what stops an orphan if we are SIGKILLed. With 'ignore'
+  // stdin is /dev/null, the helper's guard correctly declines to install the
+  // watcher, and that whole protection layer silently does nothing.
+  // check:tap spawns the helper itself, so it cannot catch this mistake.
+  const child = spawn(
+    helperPath('avtap'),
+    ['run', opts.muted ? '--mute' : '--no-mute', '--exclude-prefix', OWN_BUNDLE_PREFIX],
+    { stdio: ['pipe', 'pipe', 'ignore'] },
+  );
+  helper = child;
+  child.stdin?.on('error', () => {
+    /* The helper closing its end is routine at exit. */
+  });
+
+  let settle: () => void = () => {};
+  const settled = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+
+  if (typeof child.pid === 'number') {
+    try {
+      writeRecord({
+        ownerPid: process.pid,
+        helperPid: child.pid,
+        tapName: `AV Capture ${child.pid}`,
+        startedAt: new Date().toISOString(),
+      });
+    } catch {
+      /* The pid-less record is already on disk, and the sweep does not need
+       * the pid: it matches by name prefix and a dead owner. */
+    }
+  }
+
+  let buffer = '';
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    buffer += chunk;
+    let newline = buffer.indexOf('\n');
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (helper === child) {
+        handleLine(line);
+        if (state.kind !== 'starting') settle();
+      }
+      newline = buffer.indexOf('\n');
+    }
+  });
+
+  child.on('error', (err) => {
+    if (helper !== child) return;
+    helper = null;
+    // Never spawned, so no tap exists and the record has nothing to guard.
+    if (child.pid === undefined) clearRecord();
+    setState({ kind: 'failed', message: err.message });
+    settle();
+  });
+
+  child.on('exit', (code, signal) => {
+    // Exit 0 means the helper read the tap list back and the tap was gone.
+    // Anything else, including death by signal, could mean a tap survived,
+    // so the record stays for the next launch's sweep.
+    if (code === 0) clearRecord();
+    if (helper !== child) return;
+    helper = null;
+    if (stopRequested) {
+      setState({ kind: 'idle' });
+    } else if (state.kind === 'starting' || state.kind === 'ready') {
+      // No restart: the renderer owns mechanism selection and falls back.
+      // Audio did not stop when the helper did, so this is only a report.
+      setState({
+        kind: 'failed',
+        message: `the capture helper exited unexpectedly (${signal ?? `code ${code}`})`,
+      });
+    }
+    settle();
+  });
+
+  await settled;
+  return state;
+}
+
+function handleLine(raw: string): void {
+  let line: HelperLine;
+  try {
+    line = JSON.parse(raw) as HelperLine;
+  } catch {
+    return;
+  }
+  if (line.kind === 'ready' && typeof line.aggregateUid === 'string') {
+    setState({ kind: 'ready', aggregateUid: line.aggregateUid });
+  } else if (line.kind === 'error') {
+    const message = typeof line.message === 'string' ? line.message : 'the capture helper reported an error';
+    if (line.permission === true) {
+      setState({ kind: 'denied' });
+    } else if (/needs macOS/.test(message)) {
+      // Not a permission problem and not a fault: the OS is too old, and the
+      // renderer falls back to the path that works everywhere.
+      setState({ kind: 'unsupported', reason: message });
+    } else {
+      setState({ kind: 'failed', message });
+    }
+  }
+  // `swept` and anything unrecognised carry nothing the renderer needs.
+}
+
+/** SIGTERM and wait for the helper's teardown. Never SIGKILL, and never
+ *  escalate when the wait runs out: a killed helper cannot destroy its tap. */
+export async function stopCaptureTap(): Promise<void> {
+  const child = helper;
+  if (!child) return;
+  stopRequested = true;
+  child.kill('SIGTERM');
+  if (exited) {
+    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, STOP_WAIT_MS))]);
+  }
+}
+
+/** For before-quit, which cannot await. SIGTERM starts the teardown, and our
+ *  own exit closes the helper's stdin, which starts it again if the signal
+ *  was somehow missed. */
+export function stopCaptureTapOnQuit(): void {
+  const child = helper;
+  if (!child) return;
+  stopRequested = true;
+  child.kill('SIGTERM');
+}

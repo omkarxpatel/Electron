@@ -38,6 +38,14 @@ import {
   type CaptureVolumeState,
 } from './captureVolume';
 import {
+  onCaptureTapChange,
+  startCaptureTap,
+  stopCaptureTap,
+  stopCaptureTapOnQuit,
+  sweepStaleTaps,
+  type TapState,
+} from './captureTap';
+import {
   getWindowPresence,
   noteRendererInput,
   onWindowPresenceChange,
@@ -880,6 +888,16 @@ ipcMain.on('sink-volume:get-state', (event) => {
 });
 
 /**
+ * Core Audio tap capture, see electron/captureTap.ts. The helper is only ever
+ * stopped with SIGTERM, so its teardown runs.
+ */
+ipcMain.handle('capture-tap:start', (_event, opts: unknown) => {
+  const muted = (opts as { muted?: unknown } | null)?.muted === true;
+  return startCaptureTap({ muted });
+});
+ipcMain.handle('capture-tap:stop', () => stopCaptureTap());
+
+/**
  * How far the slider has turned down the input we record — see
  * electron/captureVolume.ts. The renderer adds it back on its measuring side
  * only; the sound still follows the slider. Takes the enumerateDevices()
@@ -1121,6 +1139,10 @@ function buildDockMenu(): void {
 }
 
 app.whenReady().then(async () => {
+  // Before any window exists: a tap leaked by a crashed run keeps muting the
+  // machine, and nothing in the new run would otherwise know it is there.
+  sweepStaleTaps();
+
   if (process.platform === 'darwin') {
     try {
       await systemPreferences.askForMediaAccess('microphone');
@@ -1152,6 +1174,11 @@ app.whenReady().then(async () => {
   onSinkVolumeChange((next: SinkVolumeState) => {
     if (win && !win.isDestroyed()) {
       win.webContents.send('sink-volume:state', next);
+    }
+  });
+  onCaptureTapChange((next: TapState) => {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('capture-tap:state', next);
     }
   });
   onCaptureVolumeChange((next: CaptureVolumeState) => {
@@ -1187,6 +1214,7 @@ app.on('before-quit', () => {
   }
   teardownAutoUpdater();
   stopCaptureVolumeWatch();
+  stopCaptureTapOnQuit();
   stopWindowPresenceWatch();
   // before-quit gives us no chance to await, so this one is fully synchronous:
   // it blocks here for a single helper spawn (~100 ms, measured) rather than
