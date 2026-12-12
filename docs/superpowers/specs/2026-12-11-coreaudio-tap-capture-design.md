@@ -441,24 +441,30 @@ re-prompt every user**, and that is now the condition to watch — not the
 app's own version. It also means the identity is coarse: any unsigned app
 built on the same Electron binary presents the same cdhash.
 
-**NEW — first run still raises a Screen Recording prompt.** On a profile with
-no prior grants, selecting System Audio raised **two** dialogs, Microphone
-and Screen Recording. `replayd` (ScreenCaptureKit) was touched 14 times
-against `Electron`, and every later capture used the tap alone with zero
-`replayd` involvement.
+**Goal 1 holds on first run — an earlier claim here that it did not was
+wrong.** Measured directly: `tccutil reset` of Microphone, ScreenCapture
+and AudioCapture against `com.omkar.audiovisualizer`, on a profile with
+`systemCapture: "auto"` already set. The app raised **one** dialog,
+Microphone, took the tap, and `replayd` was never touched.
 
-**Why the fallback ran on that first attempt is NOT established.** The tap
-path needs Microphone for `getUserMedia` on the aggregate, so the ordering
-invites the explanation that the tap path failed while that dialog was
-unanswered — but `getUserMedia` normally waits for the dialog rather than
-rejecting, and the session that measured this also had an auto-start capture
-at launch that could account for it on its own. Reproduce on a fresh profile
-with `tccutil reset` and read the order before changing any code.
+The earlier two-dialog reading came from a `log show --last 8m` window that
+spanned two launches. The 14 `replayd` rows in it belong to the *first*
+launch, whose profile was fresh and still on the shipped `displayMedia`
+default — asking for Screen Recording there is the correct behaviour, not a
+defect. Two hypotheses raised to explain the non-bug are also dead, and are
+recorded so nobody re-derives them: nothing calls `requestPermission()` on
+mount (both call sites are `onClick`), and `useSettings` initialises with
+`useState(load)`, a synchronous `localStorage` read, so there is no window
+in which a restored capture can see a stale `systemCapture`.
 
-Goal 1 therefore holds from the second run onward but **not on first run**,
-which is the run that forms the user's impression of what this app demands.
-Worth fixing before the default flips to `'auto'`: the fallback should not
-run while the Microphone grant is merely undecided, as distinct from denied.
+What remains true is that the Microphone prompt arrives at startup, before
+any click, because capture restores the remembered source. The tap path
+needs Microphone for `getUserMedia` on the aggregate; that grant is not
+avoidable and is a smaller ask than Screen Recording.
+
+One real consequence stands: while the shipped default is `displayMedia`,
+every user still gets the Screen Recording prompt. Goal 1 is only delivered
+by flipping the default to `auto`.
 
 **TCC attribution is a sharper trap than the constraint at line 106 says.**
 A build launched from a shell inside an IDE is attributed to the IDE:
