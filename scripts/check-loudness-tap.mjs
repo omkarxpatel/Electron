@@ -235,6 +235,14 @@ async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb 
   const visualTap = ctx.createGain();
   measureTap.gain.value = Math.pow(10, compensationDb / 20);
   visualTap.gain.value = Math.pow(10, compensationDb / 20);
+  // AI Enhance's pre-EQ group: preamp → preEqTap → splitter → leaf analysers.
+  // Its tap was missed when the other two went in, and the enhancer gates on
+  // absolute dBFS, so below full Mac volume the exciter read 0 %.
+  const preEqTap = ctx.createGain();
+  preEqTap.gain.value = Math.pow(10, compensationDb / 20);
+  const preEqSplitter = ctx.createChannelSplitter(2);
+  const preEqAnalyserL = ctx.createAnalyser();
+  preEqAnalyserL.fftSize = 1024;
 
   // The app's own Auto DJ transition stage, built by the same function, at
   // rest. It sits in the sound path all the time, so the destination cases
@@ -244,6 +252,9 @@ async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb 
   src.connect(inputGain);
   inputGain.connect(preamp);
   preamp.connect(transition.input);
+  preamp.connect(preEqTap);
+  preEqTap.connect(preEqSplitter);
+  preEqSplitter.connect(preEqAnalyserL, 0, 0);
   transition.output.connect(limiter);
   inputGain.connect(measureTap);
   if (tap) {
@@ -325,6 +336,7 @@ async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb 
   return {
     analyserPeak, leafPeak, lufs, outputPeak,
     analyserPeakF: floatPeak(analyser), leafPeakF: floatPeak(analyserL),
+    preEqPeakF: floatPeak(preEqAnalyserL),
   };
 }
 
@@ -492,6 +504,11 @@ window.__run = async () => {
       'and the visual analyser sees the level it would at full volume',
       Math.abs(dbOf(slid.analyserPeakF / liveOn.analyserPeakF)) <= 0.1,
       dbOf(slid.analyserPeakF / liveOn.analyserPeakF).toFixed(2) + ' dB from full volume',
+    );
+    check(
+      "and so do AI Enhance's pre-EQ analysers",
+      liveOn.preEqPeakF > 0 && Math.abs(dbOf(slid.preEqPeakF / liveOn.preEqPeakF)) <= 0.1,
+      dbOf(slid.preEqPeakF / liveOn.preEqPeakF).toFixed(2) + ' dB from full volume',
     );
     // The one with teeth: a compensation that reached the destination would
     // undo the user's volume control, and with the sink held at unity that

@@ -4703,6 +4703,13 @@
   color: rgba(255, 255, 255, 0.8);
 }
 
+/* AI Enhance just moved Width or Exciter — same treatment as an EQ band's
+   value when the enhancer nudges it. */
+.effects-title[data-nudged='true'] {
+  color: var(--accent-bright);
+  text-shadow: 0 0 6px var(--accent-glow);
+}
+
 /* Three equal meters across the bar. The EQ column is wide, so a short text
    list left a void down the middle — a proportional track uses that width
    and turns the strip into something worth reading. Thirds match the knob
@@ -4946,6 +4953,19 @@
    enhancer rewrites them 10x/sec and would overwrite the drag anyway. */
 .fx-module-body[data-auto='true'] {
   pointer-events: none;
+}
+
+/* AI Enhance just moved this module. The EQ bands pulse when it nudges them
+   (eqAutoNudge); the effects it drives showed only a static AUTO badge, so a
+   width or exciter change was invisible. Same pulse, ringed round the knob. */
+.fx-module[data-nudged='true'] .knob {
+  border-radius: 50%;
+  animation: eqAutoNudge 500ms ease-out;
+}
+
+.fx-module[data-nudged='true'] .knob-value {
+  color: var(--accent-bright);
+  text-shadow: 0 0 6px var(--accent-glow);
 }
 
 .fx-module-auto {

@@ -65,6 +65,36 @@ const CLOSE_GRACE_MS = 260;
 /* Larger than the enhancer's 58: this popover has the whole EQ column's
    width and only six controls in it, so undersized knobs just left air. */
 const KNOB_SIZE = 68;
+/** How long a module glows after AI Enhance moves it. Matches the EQ bands'
+ *  pulse (EqSection's bandAutoActive, 520 ms), so both read as one signal. */
+const AUTO_NUDGE_MS = 520;
+
+/**
+ * True for AUTO_NUDGE_MS after `value` changes, null meaning "not driven".
+ * The EQ bands pulse whenever the enhancer moves them; the effects it drives
+ * had only a static AUTO badge, so nothing showed when a value was actually
+ * changing. The enhancer only reports a move of 0.5 or more, so this tracks
+ * real movement, not slew jitter.
+ */
+function useAutoNudge(value: number | null): boolean {
+  const [nudged, setNudged] = useState(false);
+  const prevRef = useRef(value);
+  useEffect(() => {
+    const prev = prevRef.current;
+    prevRef.current = value;
+    // Switched off mid-pulse: the cleanup below cleared the timer that would
+    // have reset this, and it would come back lit the next time it is on.
+    if (value === null) {
+      setNudged(false);
+      return;
+    }
+    if (prev === null || value === prev) return;
+    setNudged(true);
+    const id = window.setTimeout(() => setNudged(false), AUTO_NUDGE_MS);
+    return () => window.clearTimeout(id);
+  }, [value]);
+  return value === null ? false : nudged;
+}
 
 export const EffectsPanel = memo(EffectsPanelImpl);
 
@@ -81,6 +111,10 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
         exciterFreq: autoFx.exciterFreq,
       }
     : effects.state;
+  const widthNudged = useAutoNudge(autoFx ? autoFx.width : null);
+  const exciterAmountNudged = useAutoNudge(autoFx ? autoFx.exciter : null);
+  const exciterFreqNudged = useAutoNudge(autoFx ? autoFx.exciterFreq : null);
+  const exciterNudged = exciterAmountNudged || exciterFreqNudged;
   const [open, setOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
 
@@ -211,7 +245,13 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
           aria-expanded={open}
           title="Stereo width, bass exciter and reverb"
         >
-          <span className="effects-title" data-active={anyActive}>
+          {/* Width and Exciter have no slot in this bar, so with the popover
+              shut the title is the only place an AI move can show. */}
+          <span
+            className="effects-title"
+            data-active={anyActive}
+            data-nudged={widthNudged || exciterNudged ? 'true' : 'false'}
+          >
             Effects
           </span>
 
@@ -293,7 +333,7 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
             sub-parameter reads as belonging to its parent — and dimming a
             whole module when its amount is zero becomes self-explanatory. */}
         <div className="fx-modules">
-          <FxModule name="Width" active={widthOn} knobs={1} solo auto={!!autoFx}>
+          <FxModule name="Width" active={widthOn} knobs={1} solo auto={!!autoFx} nudged={widthNudged}>
             <Knob
               label="Amount"
               value={state.width}
@@ -307,7 +347,7 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
             />
           </FxModule>
 
-          <FxModule name="Exciter" active={exciterOn} knobs={2} auto={!!autoFx}>
+          <FxModule name="Exciter" active={exciterOn} knobs={2} auto={!!autoFx} nudged={exciterNudged}>
             <Knob
               label="Amount"
               value={state.exciter}
@@ -484,6 +524,7 @@ function FxModule({
   knobs,
   solo,
   auto,
+  nudged,
   children,
 }: {
   name: string;
@@ -498,6 +539,8 @@ function FxModule({
    *  and go inert — same wrapper-gating trick as FxSubKnob, since Knob has no
    *  disabled prop. */
   auto?: boolean;
+  /** AI Enhance moved this module within the last AUTO_NUDGE_MS. */
+  nudged?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -505,6 +548,7 @@ function FxModule({
       className="fx-module"
       data-active={active}
       data-auto={auto ? 'true' : 'false'}
+      data-nudged={nudged ? 'true' : 'false'}
       data-solo={solo ? 'true' : 'false'}
       style={{ '--fx-weight': knobs } as CSSProperties}
     >

@@ -22,7 +22,8 @@ interface AudioEngineState {
   visualAnalyserL: AnalyserNode | null;
   visualAnalyserR: AnalyserNode | null;
   /** Stereo analysers tapped BEFORE the EQ filters. Used by the AI enhancer
-   *  so its analysis isn't a closed feedback loop with its own corrections. */
+   *  so its analysis isn't a closed feedback loop with its own corrections.
+   *  Fed through preEqTap, so they carry the capture compensation too. */
   preEqAnalyserL: AnalyserNode | null;
   preEqAnalyserR: AnalyserNode | null;
   /** Pre-EQ mono analyser at a much larger FFT, for chroma. A semitone at
@@ -127,7 +128,8 @@ export function useAudioEngine(
   inputCompensationDb = 0,
   /** How far the macOS volume slider has turned a loopback input down before
    *  we capture it, in dB (>= 0). Added back on the measuring side only: the
-   *  visual analysers and the loudness and onset taps. The sound never gets
+   *  visual analysers, the loudness and onset taps, and the AI enhancer's
+   *  pre-EQ and chroma analysers. The sound never gets
    *  it, because that slider is the user's volume control. See
    *  electron/captureVolume.ts. */
   captureCompensationDb = 0,
@@ -193,12 +195,18 @@ export function useAudioEngine(
    *  to the destination. */
   const measureTapRef = useRef<GainNode | null>(null);
   const visualTapRef = useRef<GainNode | null>(null);
+  /** The third compensation tap, ahead of the AI enhancer's pre-EQ group.
+   *  Missed when the other two went in (v1.4.31): the enhancer gates bands
+   *  on absolute dBFS, so below full Mac volume the quiet upper bands fell
+   *  out of its mean, the exciter's sub reading collapsed to 0 % from about
+   *  -12 dB, fewer bands were corrected, and quiet songs never committed a
+   *  tone profile. Measured offline on Apple Loops mixes at -14 LUFS. */
+  const preEqTapRef = useRef<GainNode | null>(null);
   const visualSplitterRef = useRef<ChannelSplitterNode | null>(null);
   const visualAnalyserLRef = useRef<AnalyserNode | null>(null);
   const visualAnalyserRRef = useRef<AnalyserNode | null>(null);
   const captureCompensationDbRef = useRef(captureCompensationDb);
   captureCompensationDbRef.current = captureCompensationDb;
-  const preEqSplitterRef = useRef<ChannelSplitterNode | null>(null);
   const preEqAnalyserLRef = useRef<AnalyserNode | null>(null);
   const preEqAnalyserRRef = useRef<AnalyserNode | null>(null);
   /** Whether the pre-EQ analyser branch is currently fed by the preamp.
@@ -272,14 +280,16 @@ export function useAudioEngine(
         /* Capture compensation. The macOS slider attenuates a loopback like
          * BlackHole before we ever see it, 32 dB at 50%, so every visual and
          * measurement used to shrink with the volume, and the loudness tap
-         * recorded the slider rather than the track. These two taps add the
-         * slider back for the measuring side. Neither has a path to the
+         * recorded the slider rather than the track. These three taps add the
+         * slider back for the measuring side. None has a path to the
          * destination, so the sound still follows the slider. */
         const captureCompensation = Math.pow(10, captureCompensationDbRef.current / 20);
         const measureTap = ctx.createGain();
         measureTap.gain.value = captureCompensation;
         const visualTap = ctx.createGain();
         visualTap.gain.value = captureCompensation;
+        const preEqTap = ctx.createGain();
+        preEqTap.gain.value = captureCompensation;
         const preamp = ctx.createGain();
         preamp.gain.value = 1;
 
@@ -527,6 +537,8 @@ export function useAudioEngine(
         // attached/detached dynamically based on `aiEnabled` — see the effect
         // below. When AI is off, these analyser nodes receive no audio and
         // their internal sliding buffers fall idle (no FFT work, no overhead).
+        // The feed lands on preEqTap, which carries the capture compensation.
+        preEqTap.connect(preEqSplitter);
         preEqSplitter.connect(preEqAnalyserLNode, 0, 0);
         preEqSplitter.connect(preEqAnalyserRNode, 1, 0);
         // Chroma wants frequency resolution, not time resolution: key is a
@@ -542,7 +554,7 @@ export function useAudioEngine(
         chromaAnalyserRef.current = chromaNode;
         setChromaAnalyser(chromaNode);
         if (aiEnabledRef.current) {
-          preamp.connect(preEqSplitter);
+          preamp.connect(preEqTap);
           preEqAttachedRef.current = true;
         } else {
           preEqAttachedRef.current = false;
@@ -639,10 +651,10 @@ export function useAudioEngine(
         analyserRRef.current = analyserRNode;
         measureTapRef.current = measureTap;
         visualTapRef.current = visualTap;
+        preEqTapRef.current = preEqTap;
         visualSplitterRef.current = visualSplitter;
         visualAnalyserLRef.current = visualAnalyserLNode;
         visualAnalyserRRef.current = visualAnalyserRNode;
-        preEqSplitterRef.current = preEqSplitter;
         preEqAnalyserLRef.current = preEqAnalyserLNode;
         preEqAnalyserRRef.current = preEqAnalyserRNode;
         destinationConnectedRef.current = false;
@@ -687,6 +699,7 @@ export function useAudioEngine(
       splitterRef.current?.disconnect();
       measureTapRef.current?.disconnect();
       visualTapRef.current?.disconnect();
+      preEqTapRef.current?.disconnect();
       visualSplitterRef.current?.disconnect();
       visualAnalyserLRef.current?.disconnect();
       visualAnalyserRRef.current?.disconnect();
@@ -740,6 +753,7 @@ export function useAudioEngine(
       splitterRef.current = null;
       measureTapRef.current = null;
       visualTapRef.current = null;
+      preEqTapRef.current = null;
       visualSplitterRef.current = null;
       visualAnalyserLRef.current = null;
       visualAnalyserRRef.current = null;
@@ -765,6 +779,7 @@ export function useAudioEngine(
     const linear = Math.pow(10, captureCompensationDb / 20);
     measureTapRef.current?.gain.setTargetAtTime(linear, ctx.currentTime, PARAM_RAMP);
     visualTapRef.current?.gain.setTargetAtTime(linear, ctx.currentTime, PARAM_RAMP);
+    preEqTapRef.current?.gain.setTargetAtTime(linear, ctx.currentTime, PARAM_RAMP);
     voiceGainRef.current?.gain.setTargetAtTime(1 / linear, ctx.currentTime, PARAM_RAMP);
   }, [captureCompensationDb]);
 
@@ -858,18 +873,18 @@ export function useAudioEngine(
    * burn CPU, fully offloading AI overhead. */
   useEffect(() => {
     const preamp = preampRef.current;
-    const splitter = preEqSplitterRef.current;
-    if (!preamp || !splitter) return;
+    const tap = preEqTapRef.current;
+    if (!preamp || !tap) return;
     if (aiEnabled && !preEqAttachedRef.current) {
       try {
-        preamp.connect(splitter);
+        preamp.connect(tap);
         preEqAttachedRef.current = true;
       } catch {
         // Already connected — ignore.
       }
     } else if (!aiEnabled && preEqAttachedRef.current) {
       try {
-        preamp.disconnect(splitter);
+        preamp.disconnect(tap);
       } catch {
         // Not connected — ignore.
       }
