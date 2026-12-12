@@ -508,6 +508,22 @@ argument for flipping the default: the tap does not make System Audio
 better so much as it makes a first run succeed at all without a detour
 through System Settings.
 
+**12 — PASS.** One helper (`AV Capture 94952`) survived `pmset sleepnow`
+and a wake two minutes later, still delivering audio, with the app process
+unchanged and no strays. It then survived an output sample-rate change made
+in Audio MIDI Setup while capturing, same helper and same aggregate
+throughout — no rebuild, no reconnect. Checked by playing real audio and
+confirming the visualiser reacted, not only that the process was alive: a
+capture that stays `live` while delivering silence is the failure
+`useCaptureStall` exists for, and process liveness would not have shown it.
+
+**13 — PASS.** Switching the Mac to Bluetooth output mid-capture changed
+nothing: audio audible, visualiser reacting, same helper, no strays. The tap
+path is genuinely indifferent to the sink, which is what this feature needed
+given that the HAL reports nominal dB on Bluetooth.
+
+**10 — NOT TESTABLE HERE.** No Mac below 14.2 was available.
+
 **TCC attribution is a sharper trap than the constraint at line 106 says.**
 A build launched from a shell inside an IDE is attributed to the IDE:
 `responsible={identifier=com.microsoft.VSCode}`, with the app riding
