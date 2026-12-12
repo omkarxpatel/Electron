@@ -560,6 +560,21 @@ given that the HAL reports nominal dB on Bluetooth.
 
 **10 — NOT TESTABLE HERE.** No Mac below 14.2 was available.
 
+**14 and 15 — BOTH ASSUMPTIONS HOLD on macOS 26.4.1.** `npm run check:tap`,
+16/16, run on this OS rather than inherited from the spike:
+
+- `tap-6` passes, so the platform still **leaks** a tap when its owner is
+  SIGKILLed, and `tap-9` passes, so a leaked tap keeps delivering. Item 14
+  warned these turn red together on a macOS that reclaims taps — a better
+  platform — and that this is the correct loud signal rather than a flake.
+  They are green, so 26.4.1 is not that platform.
+- `tap-10` passes: the default **input** device is unchanged after our
+  public aggregate appears. macOS does not adopt it, which is what item 15
+  depends on. It still only detects a hijack; it does not prevent one.
+
+Re-run this on every new macOS major. That is the whole point of items 14
+and 15, and it is cheap now: one command, no clicks, nothing audible.
+
 **TCC attribution is a sharper trap than the constraint at line 106 says.**
 A build launched from a shell inside an IDE is attributed to the IDE:
 `responsible={identifier=com.microsoft.VSCode}`, with the app riding
