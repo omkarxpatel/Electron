@@ -23,6 +23,11 @@
  *     whatever another application is recording with. Measured on macOS
  *     26.4.1, not designed: a future macOS may adopt it, and nothing else
  *     here would notice.
+ *   - every way the helper can be told to stop must hand the tap back, and a
+ *     dead parent must take the tap with it. Each of those is a route to a
+ *     leaked tap, and the sweep's liveness rule deliberately refuses to clean
+ *     up after a helper whose process is still running — so an orphan is the
+ *     one leak nothing else here can reach.
  *
  * Needs the helper built (`bash scripts/build-helper.sh`) and macOS 14.2+.
  *
@@ -46,9 +51,37 @@ const OWN_BUNDLE_PREFIX = 'com.omkar.audiovisualizer';
 const STANDIN_BUNDLE_ID = `${OWN_BUNDLE_PREFIX}.checktap`;
 const READY_TIMEOUT_MS = 8_000;
 const READ_WINDOW_MS = 2_000;
-const KILL_STOP_DEADLINE_MS = 2_000;
 const EXIT_TIMEOUT_MS = 5_000;
 const SETTLE_MS = 300;
+
+// How long after the tap is DESTROYED the last frame may still arrive.
+// Measured 2026-12-12 over eight runs, destroying with `avtap sweep` and
+// sampling exactly the way tap-9 samples: 136, 139, 143, 145, 147, 148, 150,
+// 208 ms. Destroying in-process instead (SIGTERM, teardown) was faster still:
+// 35 to 88 ms over eight runs. 750 ms is ~3.6x the slowest of those, which
+// buys margin for the ~150 ms the sampling itself costs — the reader prints
+// every 100 ms and the poll runs every 50 ms — plus the sweep process's own
+// spawn. It can afford to be loose, because the failure it separates from is
+// not slow, it is unbounded: see LEAK_OBSERVE_MS.
+const DELIVERY_STOP_DEADLINE_MS = 750;
+
+// How long a leaked tap is watched to confirm it is STILL delivering.
+// This assertion used to read "frame delivery stops within 2s of the helper
+// being killed mid-read". Measured 2026-12-12, it never stops at all: three
+// runs with a 20 s window all had frames still arriving at the edge of it, and
+// the 2,480 ms the first run reported was simply the old 2.5 s window's own
+// edge. SIGKILL leaks the tap AND the aggregate — that is what tap-6 asserts —
+// and a leaked tap is a live tap that goes on capturing. Killing the owner is
+// not what stops delivery; destroying the objects is. So the assertion now
+// proves both halves of that, which is what makes a frame counter a usable
+// liveness signal downstream.
+const LEAK_OBSERVE_MS = 2_000;
+const LEAK_STALENESS_MS = 500;
+
+// A beat between `ready` and the stop under test, so that a helper which tore
+// itself down the instant it started cannot satisfy "it exited and its tap is
+// gone" by having been gone all along.
+const STILL_RUNNING_MS = 1_000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -66,8 +99,13 @@ const NAMES = {
   'tap-6': 'SIGKILL leaks a tap; a subsequent create sweeps it before creating',
   'tap-7': 'a foreign tap named "Other App Tap" survives every sweep',
   'tap-8': 'a live tap owned by a running helper is NOT swept by a second helper',
-  'tap-9': 'frame delivery stops within 2s of the helper being killed mid-read',
+  'tap-9': `a leaked tap keeps delivering, and destroying it stops delivery within ${DELIVERY_STOP_DEADLINE_MS}ms`,
   'tap-10': 'the default INPUT device is unchanged after the aggregate appears',
+  'tap-11': 'SIGTERM exits 0 and leaves no tap',
+  'tap-12': 'SIGHUP exits 0 and leaves no tap',
+  'tap-13': 'SIGQUIT exits 0 and leaves no tap',
+  'tap-14': 'stdin closing exits 0 and leaves no tap',
+  'tap-15': 'a SIGKILLed parent leaves no helper process and no tap',
 };
 
 console.log('\ncheck:tap creates Core Audio taps and can briefly mute the machine.');
@@ -217,9 +255,12 @@ function track(child) {
   child.on('exit', () => live.delete(child));
   return new Promise((r) => child.on('exit', (code, sig) => r({ code, sig })));
 }
-async function startHelper() {
+// `stdio` is a parameter because the exit-path assertions need stdin to be a
+// pipe: the helper only watches stdin for a dead parent when it IS one, and
+// 'ignore' hands it /dev/null, which reads EOF the instant it is opened.
+async function startHelper(stdio = ['ignore', 'pipe', 'inherit']) {
   const child = spawn(helperPath, ['run', '--no-mute', '--exclude-prefix', OWN_BUNDLE_PREFIX],
-    { stdio: ['ignore', 'pipe', 'inherit'] });
+    { stdio });
   const exited = track(child);
   const out = lineBuffer(child);
   const parse = () => out.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
@@ -361,10 +402,16 @@ try {
     foreign.kill('SIGTERM');
     await stopHelper(next);
 
-    // ── tap-9: delivery stops once the helper dies mid-read ──
+    // ── tap-9: what actually stops delivery ──
+    // Three claims, in the order they are established: frames are arriving;
+    // killing the owner does NOT stop them, because the tap it leaked is still
+    // live; destroying that tap does, promptly. The middle one is the reason
+    // the first two are worth asserting — it is what says a frame counter
+    // tracks the tap, not the process.
     const doomed = await startHelper();
     let stopMs = Infinity;
     let flowingBeforeKill = false;
+    let stillFlowingAfterKill = false;
     if (doomed.ready) {
       const reader = startReader(doomed.ready.aggregateUid);
       let lastBytes = 0;
@@ -377,15 +424,101 @@ try {
       // Delivery must have been flowing before the kill. A reader that never
       // got a byte "stops" instantly, which proves nothing about the helper.
       flowingBeforeKill = lastBytes > 0;
-      const killedAt = Date.now();
       doomed.child.kill('SIGKILL');
-      await sleep(KILL_STOP_DEADLINE_MS + 500);
+      await sleep(LEAK_OBSERVE_MS);
+      stillFlowingAfterKill = Date.now() - lastGrowth < LEAK_STALENESS_MS;
+      // Now destroy the leak the SIGKILL left, and time the real stop. The
+      // sweep is synchronous, so the spawn it costs lands inside the measured
+      // interval — which is how DELIVERY_STOP_DEADLINE_MS was measured too.
+      const destroyedAt = Date.now();
+      sweepAll();
+      await sleep(DELIVERY_STOP_DEADLINE_MS * 2);
       clearInterval(poll);
-      stopMs = Math.max(0, lastGrowth - killedAt);
+      stopMs = Math.max(0, lastGrowth - destroyedAt);
       reader.child.kill('SIGKILL');
     }
-    record('tap-9', flowingBeforeKill && stopMs <= KILL_STOP_DEADLINE_MS,
-      flowingBeforeKill ? `last frames arrived ${stopMs} ms after the kill` : 'no frames ever arrived before the kill');
+    record('tap-9', flowingBeforeKill && stillFlowingAfterKill && stopMs <= DELIVERY_STOP_DEADLINE_MS,
+      `flowing before the kill=${flowingBeforeKill}, still flowing after it=${stillFlowingAfterKill}`
+        + `, last frame ${stopMs} ms after the destroy`);
+
+    // ── tap-11 … tap-14: every stop hands the tap back ──
+    // SIGHUP and SIGQUIT are here because they are not hypothetical: SIGHUP
+    // reaches the whole process group when a terminal session ends, and
+    // closing the terminal `npm run dev` runs in is an ordinary thing to do.
+    // Each of these terminates by default, and a muted tap left behind by one
+    // is a silent Mac with no owner to ask.
+    const exitPath = async (id, stdio, stop) => {
+      const h = await startHelper(stdio);
+      const name = h.ready?.tapName;
+      await sleep(STILL_RUNNING_MS);
+      // Both guards are anti-vacuity. A helper that tore itself down the
+      // instant it started would otherwise pass this perfectly: it has exited,
+      // and its tap is indeed gone.
+      const running = h.child.exitCode === null;
+      const liveBefore = !!name && ourTaps().includes(name);
+      if (!name || !running || !liveBefore) {
+        record(id, false,
+          `ready=${!!name} still running before the stop=${running} tap live before the stop=${liveBefore}`);
+        if (running) h.child.kill('SIGTERM');
+        return;
+      }
+      stop(h);
+      const result = await Promise.race([h.exited, sleep(EXIT_TIMEOUT_MS).then(() => 'timeout')]);
+      await sleep(SETTLE_MS);
+      const gone = !ourTaps().includes(name);
+      // Exit 0 specifically: the helper confirms its own teardown by re-reading
+      // the tap list and exits 1 if anything survived, so a non-zero exit here
+      // is the helper telling us it failed to hand the tap back.
+      record(id, result !== 'timeout' && result.code === 0 && gone,
+        `exit=${JSON.stringify(result)} tap=${gone ? 'gone' : 'STILL LIVE'}`);
+    };
+
+    await exitPath('tap-11', ['ignore', 'pipe', 'inherit'], (h) => h.child.kill('SIGTERM'));
+    await exitPath('tap-12', ['ignore', 'pipe', 'inherit'], (h) => h.child.kill('SIGHUP'));
+    await exitPath('tap-13', ['ignore', 'pipe', 'inherit'], (h) => h.child.kill('SIGQUIT'));
+    await exitPath('tap-14', ['pipe', 'pipe', 'inherit'], (h) => h.child.stdin.end());
+
+    // ── tap-15: a dead parent takes the tap with it ──
+    // The one leak nothing else here can reach. An orphaned helper is still
+    // running, so the next launch's sweep sees a live owner and leaves its tap
+    // alone — correctly, and uselessly, which switches off the only automatic
+    // recovery there is in exactly the case that needs it.
+    //
+    // The SIGKILL falls on the PARENT, which holds no tap. The helper that
+    // holds it is never killed; it is given the chance to notice and hand it
+    // back, which is the whole point.
+    const parentPath = join(work, 'orphan-parent.mjs');
+    writeFileSync(parentPath, `import { spawn } from 'node:child_process';
+const child = spawn(${JSON.stringify(helperPath)},
+  ['run', '--no-mute', '--exclude-prefix', ${JSON.stringify(OWN_BUNDLE_PREFIX)}],
+  { stdio: ['pipe', 'pipe', 'ignore'] });
+process.stdout.write(JSON.stringify({ kind: 'spawned', helperPid: child.pid }) + '\\n');
+child.stdout.on('data', (d) => process.stdout.write(String(d)));
+setInterval(() => {}, 1000);
+`);
+    const parent = spawn(process.execPath, [parentPath], { stdio: ['ignore', 'pipe', 'inherit'] });
+    track(parent);
+    const parentOut = lineBuffer(parent);
+    const parentMsgs = () => parentOut
+      .map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    await waitFor(() => parentMsgs().some((m) => m.kind === 'ready'), READY_TIMEOUT_MS);
+    const orphanReady = parentMsgs().find((m) => m.kind === 'ready');
+    const orphanPid = parentMsgs().find((m) => m.kind === 'spawned')?.helperPid;
+    const orphanLive = !!orphanReady && ourTaps().includes(orphanReady.tapName);
+    const pidGone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+    let helperGone = false;
+    let tapGone = false;
+    if (orphanReady && orphanLive && orphanPid) {
+      parent.kill('SIGKILL');
+      helperGone = await waitFor(() => pidGone(orphanPid), EXIT_TIMEOUT_MS);
+      tapGone = !ourTaps().includes(orphanReady.tapName);
+    }
+    record('tap-15', orphanLive && helperGone && tapGone,
+      `tap live before the kill=${orphanLive} helper gone=${helperGone} tap gone=${tapGone}`);
+    // Nothing else can reach this one: its owner is alive, so the sweep in the
+    // finally block is required to leave it alone. SIGTERM, never SIGKILL —
+    // the helper is holding a tap.
+    if (orphanPid && !helperGone) { try { process.kill(orphanPid, 'SIGTERM'); } catch {} }
   }
 } finally {
   // Always put the machine back: ask helpers to stop, then sweep whatever a
