@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Compile the native helpers into universal binaries: avvolume (CoreAudio
-# device volume) and avwindow (whether anyone can see the main window).
+# device volume), avwindow (whether anyone can see the main window) and avtap
+# (the system-audio process tap).
 #
 # Universal is not optional: build.mac.target ships both arm64 and x64, and
 # electron-builder copies extraResources verbatim for every arch. A helper
@@ -14,7 +15,7 @@ cd "$(dirname "$0")/.."
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-for name in avvolume avwindow; do
+for name in avvolume avwindow avtap; do
   SRC="build/helpers/$name.swift"
   OUT="build/helpers/$name"
   # This runs from `predev`, so it must be cheap on the common path — swiftc

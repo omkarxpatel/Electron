@@ -53,3 +53,4 @@ HANDOFF.md
 # compiled native helpers (rebuilt by scripts/build-helper.sh)
 build/helpers/avvolume
 build/helpers/avwindow
+build/helpers/avtap
