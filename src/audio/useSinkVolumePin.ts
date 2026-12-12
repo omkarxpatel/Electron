@@ -42,6 +42,18 @@ export function useSinkVolumePin(
         (d) => d.kind === 'audiooutput' && d.deviceId === outputDeviceId,
       );
       if (cancelled || !match?.label) return;
+      // The slider reaches the default output device, so there is nothing to
+      // lift, and pinning would jump the user's system volume to 100%. With a
+      // tap in place of BlackHole the sink is usually the default device,
+      // which makes this the common case. Chromium lists the default device
+      // twice: as 'default', and under its own id sharing a groupId.
+      const defaultEntry = devices.find(
+        (d) => d.kind === 'audiooutput' && d.deviceId === 'default',
+      );
+      const sinkIsDefault =
+        match.deviceId === 'default' ||
+        (!!defaultEntry?.groupId && defaultEntry.groupId === match.groupId);
+      if (sinkIsDefault) return;
       await window.api.sinkVolume.pin(match.label);
     })();
 

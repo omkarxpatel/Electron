@@ -44,9 +44,20 @@ export type SourceMode = 'none' | 'system' | 'device';
  * as a device loopback would have up to 64 dB of BlackHole attenuation added
  * back that never happened, and nothing would error.
  *
- * useSinkVolumePin carries NO mode gate — it pins whenever Live is on with
- * an explicit sink, which is what it already does for today's 'system'
- * captures, and this mechanism does not change that either way.
+ * useSinkVolumePin carries NO mode gate, by design: it pins whenever Live is
+ * on with an explicit sink that is not the default output device. The
+ * default-device skip lives there because, with BlackHole gone, a tap-backed
+ * capture's sink is usually the default device, which the macOS slider
+ * already reaches; pinning it would jump the system volume to 100%.
+ *
+ * Watchdogs a tap-backed capture gets, of the three a 'device' capture has:
+ *   - frame watchdog (useCaptureDelivery): YES. It covers `ended` and a real
+ *     stop of delivery, which is the dominant failure.
+ *   - track-event watchdog (the mute/ended effect below): NO, gated on
+ *     mode === 'device'.
+ *   - useCaptureStall: NO, it needs a non-null deviceId and a tap has none.
+ * Nobody should assume all three. A tap that goes silent while still
+ * delivering frames is not caught by anything here.
  */
 export type SystemMechanism =
   | { kind: 'tap'; aggregateDeviceId: string }
@@ -234,9 +245,10 @@ async function findAggregateDeviceId(
  * way never falls back at all, and System Audio would simply stop working
  * with nothing to explain it.
  *
- * It never stops a tap itself. The caller knows whether its epoch still owns
- * the capture, and a stop issued by a call that has been overtaken would
- * destroy the tap belonging to the one that overtook it.
+ * It never stops a tap on its failure or fallback paths (it does stop one
+ * up front, before creating its own). The caller knows whether its epoch
+ * still owns the capture, and a stop issued from an overtaken call's failure
+ * path would destroy the tap belonging to the call that overtook it.
  */
 async function resolveSystemMechanism(
   capture: SystemCapture,
