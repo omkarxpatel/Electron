@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { resolveSystemCapture, type SystemCapture } from '../state/settings';
+import type { TapState } from '../types/api';
 import { isDevicePresent, useDeviceReturn } from './useDeviceReturn';
 
 /**
  * Selects WHERE the audio comes from. Two paths:
  *
- *  - 'system'  — `navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })`
- *                with Electron's `audio: 'loopback'` display-media handler.
- *                Captures whatever the OS is playing, no virtual driver needed.
- *                Requires Screen Recording permission on macOS.
+ *  - 'system'  — captures whatever the OS is playing, no virtual driver
+ *                needed. TWO mechanisms sit behind this one mode, picked per
+ *                capture by resolveSystemMechanism(): a Core Audio process
+ *                tap (macOS 14.2+, one System Audio Recording grant), and
+ *                `getDisplayMedia({ video: true, audio })` with Electron's
+ *                `audio: 'loopback'` handler, which needs Screen Recording
+ *                permission and re-asks every time. See SystemMechanism for
+ *                why both stay behind the one mode.
  *
  *  - 'device'  — `navigator.mediaDevices.getUserMedia({ audio: { deviceId } })`.
  *                The traditional path — works with eqMac, BlackHole, or any
@@ -21,6 +27,238 @@ import { isDevicePresent, useDeviceReturn } from './useDeviceReturn';
  */
 
 export type SourceMode = 'none' | 'system' | 'device';
+
+// ── System-audio mechanism ───────────────────────────────────────────
+
+/**
+ * How a 'system' capture is actually taken.
+ *
+ * Both mechanisms mean the same thing — capture everything the OS plays,
+ * silence the captured sources while Live is on, exclude ourselves — so the
+ * tap is a second mechanism behind 'system' rather than a fourth SourceMode.
+ * That is load-bearing, not tidiness: useCaptureCompensation adds nothing
+ * back and useSinkVolumePin pins nothing unless the mode is 'device', and
+ * both of those answers are already correct for a tap. A tap-backed capture
+ * classified as a device loopback would have up to 64 dB of BlackHole
+ * attenuation added back that never happened, and nothing would error.
+ */
+export type SystemMechanism =
+  | { kind: 'tap'; aggregateDeviceId: string }
+  | { kind: 'displayMedia' };
+
+/** The UID avtap gives its tap-only aggregate, and the CoreAudio name it
+ *  gives the tap and the aggregate; both carry the helper's pid. Only the
+ *  UID crosses IPC, so the name is rebuilt from it to find the aggregate in
+ *  Chromium's list. Keep in step with build/helpers/avtap.swift. */
+const TAP_AGGREGATE_UID_PREFIX = 'com.omkar.audiovisualizer.tap.';
+const TAP_AGGREGATE_NAME_PREFIX = 'AV Capture';
+/** CoreAudio publishes an aggregate asynchronously, so the listing taken the
+ *  moment the helper says 'ready' can simply be early. Deciding on that one
+ *  listing would fall back to getDisplayMedia — Screen Recording prompt and
+ *  all — on a tap that was about to work. */
+const AGGREGATE_POLL_INTERVAL_MS = 100;
+const AGGREGATE_POLL_TIMEOUT_MS = 3_000;
+
+/** Destroy the tap, if one is running. Called on every path that ends a
+ *  system capture, not only the tidy one: a tap outlives the capture it was
+ *  made for, and while Live is on it is a MUTED tap, which silences the whole
+ *  machine upstream of every output device until it is destroyed. Never
+ *  awaited, and never fatal — the bridge is absent in the device check's
+ *  harness, which mounts this hook without a preload. */
+function stopTap(): void {
+  try {
+    void window.api.captureTap
+      .stop()
+      .catch((err) => console.warn('audioSource: stopping the capture tap failed', err));
+  } catch {
+    /* no bridge to ask */
+  }
+}
+
+/** Why there is no tap, for the log. `denied` only picks the wording; it
+ *  never decides whether to fall back. */
+function describeTapState(state: TapState): string {
+  switch (state.kind) {
+    case 'denied':
+      return 'System Audio Recording permission was refused';
+    case 'unsupported':
+      return state.reason;
+    case 'failed':
+      return state.message;
+    default:
+      return state.kind;
+  }
+}
+
+/**
+ * Wait for the tap to reach a state that decides anything.
+ *
+ * 'starting' is NOT a failure: the helper is blocked on the macOS System
+ * Audio Recording dialog, and someone reading a dialog has no deadline. A
+ * timeout here would raise getDisplayMedia's Screen Recording prompt on top
+ * of the one already on screen — two permission dialogs from one button
+ * press, which is worse than the behaviour this mechanism exists to remove.
+ * So there is deliberately no timeout, and only a terminal state resolves.
+ */
+async function settleTapState(state: TapState): Promise<TapState> {
+  if (state.kind !== 'starting') return state;
+  return new Promise<TapState>((resolve) => {
+    const off = window.api.captureTap.onState((next) => {
+      if (next.kind === 'starting') return;
+      off();
+      resolve(next);
+    });
+  });
+}
+
+/**
+ * The aggregate's id in Chromium's device list.
+ *
+ * Matched by NAME, because Chromium's deviceIds are per-origin salted hashes
+ * with no route back to a CoreAudio device — the same reason deviceVolume.ts
+ * and useCaptureCompensation match on labels. Containment either way, since
+ * Chromium decorates what it is given: "BlackHole 2ch" arrives as
+ * "Default - BlackHole 2ch (Virtual)".
+ */
+async function findAggregateDeviceId(aggregateUid: string): Promise<string | null> {
+  if (!aggregateUid.startsWith(TAP_AGGREGATE_UID_PREFIX)) return null;
+  const pid = aggregateUid.slice(TAP_AGGREGATE_UID_PREFIX.length);
+  // The pid is the half that keeps this off an older version's leaked
+  // aggregate, which carries the same prefix and may still be listed.
+  if (!/^\d+$/.test(pid)) return null;
+  const name = `${TAP_AGGREGATE_NAME_PREFIX} ${pid}`;
+
+  const deadline = Date.now() + AGGREGATE_POLL_TIMEOUT_MS;
+  for (;;) {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const match = devices.find(
+      (d) =>
+        d.kind === 'audioinput' &&
+        d.label.length > 0 &&
+        (d.label.includes(name) || name.includes(d.label)),
+    );
+    if (match) return match.deviceId;
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => window.setTimeout(resolve, AGGREGATE_POLL_INTERVAL_MS));
+  }
+}
+
+/**
+ * Which mechanism this system capture uses, in order: the setting, then the
+ * platform, then whether a tap can actually be made and addressed.
+ *
+ * Every failure ends at `displayMedia`, the path that works everywhere —
+ * including a failure that arrives as something other than `denied`. Gating
+ * the fallback on the refusal kind would mean a refusal reported any other
+ * way never falls back at all, and System Audio would simply stop working
+ * with nothing to explain it.
+ */
+async function resolveSystemMechanism(
+  capture: SystemCapture,
+  mute: boolean,
+): Promise<SystemMechanism> {
+  if (capture !== 'auto') {
+    // Not just "don't make one": the setting can change between captures, and
+    // a tap left over from the last one keeps muting the machine while
+    // nothing reads from it.
+    stopTap();
+    return { kind: 'displayMedia' };
+  }
+  // Taps are macOS-only. The 14.2 floor is NOT checked here: Chromium freezes
+  // the macOS version it reports to the page, so the renderer cannot read it.
+  // The helper knows, and answers `unsupported`, which falls back below.
+  if (window.api.platform !== 'darwin') return { kind: 'displayMedia' };
+
+  try {
+    // Mute is a creation-time property of the tap description, so a tap made
+    // for the other Live state cannot be reused. start() hands back a running
+    // helper's state as it is rather than restarting it, so the stop has to
+    // happen here. Today's getDisplayMedia path re-runs (and can re-prompt)
+    // on the same toggle, so recreating is not a regression.
+    await window.api.captureTap.stop();
+    const state = await settleTapState(await window.api.captureTap.start({ muted: mute }));
+    if (state.kind === 'ready') {
+      const aggregateDeviceId = await findAggregateDeviceId(state.aggregateUid);
+      if (aggregateDeviceId !== null) return { kind: 'tap', aggregateDeviceId };
+      // A tap nothing can address is the same dead end as no tap at all.
+      console.warn(
+        `audioSource: the tap aggregate ${state.aggregateUid} never reached the device list`,
+      );
+    } else {
+      console.warn('audioSource: no capture tap —', describeTapState(state));
+    }
+  } catch (err) {
+    // No bridge (the device check mounts this hook without a preload), or
+    // main refused the call.
+    console.warn('audioSource: could not ask for a capture tap', err);
+  }
+  stopTap();
+  return { kind: 'displayMedia' };
+}
+
+/** Open the tap's aggregate. This is the ORDINARY device request — the same
+ *  shape BlackHole goes through, explicit constraints and all. With
+ *  `audio: true` Chromium applies AGC and collapses the stream to mono,
+ *  measured at ~7.5 dB RMS against an all-off request, so these three stay
+ *  spelled out on every path that opens an input. */
+function openTapStream(deviceId: string): Promise<MediaStream> {
+  return navigator.mediaDevices.getUserMedia({
+    audio: {
+      deviceId: { exact: deviceId },
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+  });
+}
+
+/**
+ * Open the screen-capture loopback.
+ *
+ * @param mute  When true the OS silences the captured sources at the speakers,
+ *              so OUR app's processed playback isn't doubled.
+ */
+async function openLoopbackStream(mute: boolean): Promise<MediaStream> {
+  // Inform main process what kind of loopback we want before issuing the
+  // request — the displayMediaRequestHandler reads this flag.
+  await window.api.systemAudio.setMute(mute);
+
+  // `video: true` is required for ScreenCaptureKit to deliver audio on macOS.
+  // We drop the video track immediately afterward.
+  //
+  // The explicit `audio` constraints are LOAD-BEARING. With `audio: true`
+  // (defaults), Chromium applies AGC + EC + NS to the captured stream AND
+  // collapses it to mono — measured ~7.5 dB RMS loss against an explicit
+  // all-off request. AGC is meant for microphone capture; on a system-
+  // loopback stream it's pure attenuation. With AGC off the stream comes
+  // back as stereo naturally, so we don't need to specify channelCount.
+  // The getUserMedia paths — openTapStream above, useDevice below — already
+  // disable all three, for the same reason.
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+  });
+
+  const audioTracks = stream.getAudioTracks();
+  if (audioTracks.length === 0) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw new Error(
+      'Screen capture returned no audio track. ' +
+        'Check System Settings → Privacy & Security → Screen Recording.',
+    );
+  }
+
+  // Stop + remove the video track. We only consume audio downstream.
+  for (const track of stream.getVideoTracks()) {
+    track.stop();
+    stream.removeTrack(track);
+  }
+  return stream;
+}
 
 const STORAGE_MODE_KEY = 'av.audioSource.mode';
 const STORAGE_DEVICE_KEY = 'av.audioSource.deviceId';
@@ -83,7 +321,7 @@ interface State {
   busy: boolean;
 }
 
-export function useAudioSource() {
+export function useAudioSource(systemCapture?: SystemCapture) {
   const [state, setState] = useState<State>({
     stream: null,
     mode: 'none',
@@ -91,6 +329,17 @@ export function useAudioSource() {
     error: null,
     busy: false,
   });
+
+  /* The capture setting, read when a capture STARTS rather than when it
+   * changes. The Settings panel promises it "applies the next time capture
+   * starts", and a running capture that restarted itself on a change would
+   * re-prompt for Screen Recording on the fallback path. A ref rather than a
+   * dependency also keeps useSystemAudio's identity stable, which is what
+   * App's Live-toggle effect keys on. Resolved rather than read raw: absent
+   * means "never chosen", and only resolveSystemCapture knows what that is
+   * worth — a later default flip has to reach those users. */
+  const systemCaptureRef = useRef(resolveSystemCapture({ systemCapture }));
+  systemCaptureRef.current = resolveSystemCapture({ systemCapture });
 
   // Keep latest stream in a ref so unmount can stop it without effects re-firing.
   const streamRef = useRef<MediaStream | null>(null);
@@ -116,7 +365,8 @@ export function useAudioSource() {
   }, []);
 
   /**
-   * Start (or restart) the system-audio capture.
+   * Start (or restart) the system-audio capture, on whichever mechanism this
+   * Mac and this setting allow. The mode is 'system' either way.
    *
    * @param mute  When true the OS silences the captured sources at the speakers,
    *              so OUR app's processed playback isn't doubled. Use this when
@@ -126,43 +376,21 @@ export function useAudioSource() {
   const useSystemAudio = useCallback(async (mute = false) => {
     setState((s) => ({ ...s, busy: true, error: null }));
     try {
-      // Inform main process what kind of loopback we want before issuing the
-      // request — the displayMediaRequestHandler reads this flag.
-      await window.api.systemAudio.setMute(mute);
-
-      // `video: true` is required for ScreenCaptureKit to deliver audio on macOS.
-      // We drop the video track immediately afterward.
-      //
-      // The explicit `audio` constraints are LOAD-BEARING. With `audio: true`
-      // (defaults), Chromium applies AGC + EC + NS to the captured stream AND
-      // collapses it to mono — measured ~7.5 dB RMS loss against an explicit
-      // all-off request. AGC is meant for microphone capture; on a system-
-      // loopback stream it's pure attenuation. With AGC off the stream comes
-      // back as stereo naturally, so we don't need to specify channelCount.
-      // The device-input path (getUserMedia below) already disables all three.
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
-
-      const audioTracks = stream.getAudioTracks();
-      if (audioTracks.length === 0) {
-        stream.getTracks().forEach((t) => t.stop());
-        throw new Error(
-          'Screen capture returned no audio track. ' +
-            'Check System Settings → Privacy & Security → Screen Recording.',
-        );
+      const mechanism = await resolveSystemMechanism(systemCaptureRef.current, mute);
+      let stream: MediaStream | null = null;
+      if (mechanism.kind === 'tap') {
+        try {
+          stream = await openTapStream(mechanism.aggregateDeviceId);
+        } catch (err) {
+          // The tap was made and then could not be read from — the same dead
+          // end as never making one, so it falls back like every other
+          // failure. The tap itself has to go with it: a muted one left
+          // running keeps the machine silent.
+          stopTap();
+          console.warn('audioSource: opening the tap aggregate failed', err);
+        }
       }
-
-      // Stop + remove the video track. We only consume audio downstream.
-      for (const track of stream.getVideoTracks()) {
-        track.stop();
-        stream.removeTrack(track);
-      }
+      if (stream === null) stream = await openLoopbackStream(mute);
 
       swap(stream);
       remember('system', null);
@@ -190,6 +418,12 @@ export function useAudioSource() {
           },
         });
         swap(stream);
+        // A tap belongs to a system capture, and this one has just replaced
+        // it. While Live is on that tap is muted, so leaving it running
+        // silences everything this device was about to capture. Only after
+        // the swap: a failed attempt leaves the system capture in place, and
+        // it still needs its tap.
+        stopTap();
         remember('device', deviceId);
         setState((s) => ({ ...s, mode: 'device', deviceId, busy: false }));
         return true;
@@ -377,6 +611,10 @@ export function useAudioSource() {
 
   const disconnect = useCallback(() => {
     swap(null);
+    // The tap exists only while a capture does. Disconnecting with one still
+    // running leaves a muted tap holding the whole machine silent, with
+    // nothing on screen that even claims to be capturing.
+    stopTap();
     remember('none', null);
     setState((s) => ({ ...s, mode: 'none', deviceId: null, error: null }));
   }, [swap]);

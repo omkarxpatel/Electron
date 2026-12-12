@@ -33,7 +33,7 @@ import { useWindowPresence } from './hooks/useWindowPresence';
 import { useChromePeek } from './hooks/useChromePeek';
 import { BACKGROUND_FRAME_CAP_HZ, FrameBudgetContext } from './hooks/frameBudget';
 import { PerfOverlay, useRenderCount } from './perf';
-import { useSettings } from './state/settings';
+import { resolveSystemCapture, useSettings } from './state/settings';
 import { useQuality } from './state/quality';
 import { SpotifyProvider, useLibrary, usePlayback } from './spotify/SpotifyProvider';
 import { useEQ } from './state/eq';
@@ -77,7 +77,10 @@ function AppContent() {
   const eq = useEQ();
   const enhancer = useEnhancer();
   const effects = useEffectsRack();
-  const audioSource = useAudioSource();
+  // The capture setting is handed in, not read inside the hook, so it stays
+  // owned by the settings store. useAudioSource reads it only when a capture
+  // starts, which is what the panel promises.
+  const audioSource = useAudioSource(resolveSystemCapture(settings));
   const audioOutput = useAudioOutput();
   useAutoSelectDevices({
     onUseDevice: audioSource.useDevice,
