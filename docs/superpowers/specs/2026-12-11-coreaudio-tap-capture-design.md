@@ -466,6 +466,29 @@ One real consequence stands: while the shipped default is `displayMedia`,
 every user still gets the Screen Recording prompt. Goal 1 is only delivered
 by flipping the default to `auto`.
 
+**6 — PASS, Live OFF.** Reload via the logo button, mid-capture: exactly one
+helper alive afterwards with its aggregate present, and capture restored by
+itself. That ordering is the proof — had `did-start-navigation` not fired,
+the pre-reload helper would still be alive *alongside* the new one. Forced
+renderer crash (SIGKILL of the `--type=renderer` process): `render-process-
+gone` released the tap in **1 s**, leaving 0 taps and 0 aggregates. Cmd-R
+does nothing in a packaged build — the reload accelerator is a dev-only menu
+item, which is expected, not a fault. **The Live ON (muted) variant is still
+open.**
+
+**9 — PASS.** A real `MediaStreamTrackProcessor` on a live aggregate track,
+coexisting with `createMediaStreamSource` on that same track: 950 frames /
+121,600 samples in 2.5 s (128 per frame at 48 kHz, exact) while the
+`AnalyserNode` hanging off the source node read peak 0.90873. The second
+sink costs the first nothing.
+
+**11 — PASS, far inside the allowance.** SIGKILL of the main process while
+capturing: the helper was gone **1 s** later, not the ~10 s the item allows,
+with 0 taps and 0 aggregates read back. The real `--exclude-prefix
+com.omkar.audiovisualizer` was in play. This is the stdin-EOF watcher doing
+the only job that can save a force-quit, and it is why `killStaleInstances()`
+escalating to SIGKILL is survivable. Run unmuted; the muted case is open.
+
 **TCC attribution is a sharper trap than the constraint at line 106 says.**
 A build launched from a shell inside an IDE is attributed to the IDE:
 `responsible={identifier=com.microsoft.VSCode}`, with the app riding
