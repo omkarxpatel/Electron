@@ -402,8 +402,26 @@ is here because a reviewer or a measurement found that no check could reach it.
 ### Walkthrough results — measured 2026-12-12 on macOS 26.4.1, Electron 33
 
 Run against the packaged build from `npm run build:unpack`, with Live OFF
-throughout so every tap was created `--no-mute`, except item 1, which is
-the one test that must create a muted tap. Items 6 to 15 are still open.
+throughout except where a muted tap is the point of the test — items 1, 6
+and 7, each verified as `--mute` on the helper’s argv before proceeding.
+
+**Status: 13 of 15 items settled.** Still open:
+
+- **7, the dialog halves** — Disconnect and a device pick while the TCC
+  dialog is up, and a deny on it. Both need a native dialog on screen, so
+  neither can be driven over remote debugging or run unattended.
+- **11 with a muted tap** — SIGKILL of the owner while it holds a `--mute`
+  tap. The unmuted half passed in 1 s, and `check:tap`’s `tap-15` covers a
+  SIGKILLed parent, but neither proves the *mute* is released on that path.
+  Item 1 proves it for SIGTERM only. Deliberately left for a moment when
+  someone is at the machine, because the confirmation is acoustic and the
+  failure is a silent Mac.
+- **10** — needs a Mac below 14.2; there is not one here.
+
+**Regression pass, all green, same session:** `check:tap` 16/16, plus
+`typecheck`, `check:enhancer`, `check:loudness-tap`, `check:contrast`,
+`check:notch`, `check:quality`, `check:presence` and `check:devices`.
+`check:sink-volume` and `capture` were skipped on purpose: both make sound.
 
 **1 — PASS.** A tap created `--mute` by the real packaged helper silenced
 the machine for the ~6 s it was held, and SIGTERM restored sound with no
