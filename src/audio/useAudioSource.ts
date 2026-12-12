@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { resolveSystemCapture, type SystemCapture } from '../state/settings';
 import type { TapState } from '../types/api';
+import { useCaptureDelivery } from './useCaptureDelivery';
 import { isDevicePresent, useDeviceReturn } from './useDeviceReturn';
 
 /**
@@ -403,6 +404,8 @@ interface State {
   deviceId: string | null;
   error: string | null;
   busy: boolean;
+  /** How the current 'system' capture is taken; null in every other mode. */
+  mechanism: SystemMechanism | null;
 }
 
 export function useAudioSource(systemCapture?: SystemCapture) {
@@ -412,6 +415,7 @@ export function useAudioSource(systemCapture?: SystemCapture) {
     deviceId: null,
     error: null,
     busy: false,
+    mechanism: null,
   });
 
   /* The capture setting, read when a capture STARTS rather than when it
@@ -434,6 +438,10 @@ export function useAudioSource(systemCapture?: SystemCapture) {
    * Recording prompt in answer to a click that meant "stop capturing",
    * before setting the mode back to 'system'. */
   const epochRef = useRef(0);
+
+  /* The mute the current system capture was made with, so a recovery rebuilds
+   * the same thing: a tap's mute is fixed when it is created. */
+  const systemMuteRef = useRef(false);
 
   // Keep latest stream in a ref so unmount can stop it without effects re-firing.
   const streamRef = useRef<MediaStream | null>(null);
@@ -477,8 +485,14 @@ export function useAudioSource(systemCapture?: SystemCapture) {
    *              so OUR app's processed playback isn't doubled. Use this when
    *              Live (playthrough) is on. When false, system audio continues
    *              to play normally and we only visualize.
+   * @param opts.tapOnly  The delivery watchdog's re-acquire. Never falls back
+   *              to getDisplayMedia: that path raises the Screen Recording
+   *              prompt every time, and an unprompted dialog on a retry
+   *              backoff is worse than silence. Returns whether the stream
+   *              was replaced, which is what the watchdog needs to know.
    */
-  const useSystemAudio = useCallback(async (mute = false) => {
+  const useSystemAudio = useCallback(async (mute = false, opts?: { tapOnly?: boolean }): Promise<boolean> => {
+    const tapOnly = opts?.tapOnly === true;
     const epoch = (epochRef.current = nextEpoch++);
     /** Whether anything should still act on this call's behalf. */
     const current = (): boolean => epoch === epochRef.current;
@@ -494,7 +508,14 @@ export function useAudioSource(systemCapture?: SystemCapture) {
       const mechanism = await resolveSystemMechanism(systemCaptureRef.current, mute, epoch);
       if (!current()) {
         releaseOwnTap();
-        return;
+        return false;
+      }
+      if (tapOnly && mechanism.kind !== 'tap') {
+        // Ownership-checked like every other release: this call may have made
+        // a tap it could not address.
+        releaseOwnTap();
+        setState((s) => ({ ...s, busy: false }));
+        return false;
       }
       // Nothing of ours should be left holding a tap on this path: either
       // the setting said not to make one, or the one we made is no use, and
@@ -522,7 +543,11 @@ export function useAudioSource(systemCapture?: SystemCapture) {
           // outcome, reached from the other end.
           stream?.getTracks().forEach((t) => t.stop());
           releaseOwnTap();
-          return;
+          return false;
+        }
+        if (stream === null && tapOnly) {
+          setState((s) => ({ ...s, busy: false }));
+          return false;
         }
       }
       if (stream === null) stream = await openLoopbackStream(mute);
@@ -531,18 +556,21 @@ export function useAudioSource(systemCapture?: SystemCapture) {
         // of swapping it in over whatever replaced it.
         stream.getTracks().forEach((t) => t.stop());
         releaseOwnTap();
-        return;
+        return false;
       }
 
       swap(stream);
+      systemMuteRef.current = mute;
       remember('system', null);
-      setState((s) => ({ ...s, mode: 'system', deviceId: null, busy: false }));
+      setState((s) => ({ ...s, mode: 'system', deviceId: null, busy: false, mechanism }));
+      return true;
     } catch (err) {
       // A newer acquisition owns `busy` and the error slot now, so a stale
       // failure must not write over them.
-      if (!current()) return;
+      if (!current()) return false;
       const message = err instanceof Error ? err.message : String(err);
       setState((s) => ({ ...s, busy: false, error: message }));
+      return false;
     }
   }, [swap]);
 
@@ -573,7 +601,7 @@ export function useAudioSource(systemCapture?: SystemCapture) {
         // it still needs its tap.
         stopTap();
         remember('device', deviceId);
-        setState((s) => ({ ...s, mode: 'device', deviceId, busy: false }));
+        setState((s) => ({ ...s, mode: 'device', deviceId, busy: false, mechanism: null }));
         return true;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -757,6 +785,59 @@ export function useAudioSource(systemCapture?: SystemCapture) {
     void useDevice(sourceDeviceId);
   });
 
+  /* A tap-backed system capture that stops receiving frames.
+   *
+   * 'system' sits outside the track watchdog above on purpose: re-requesting
+   * the getDisplayMedia capture raises the Screen Recording prompt, and an
+   * unprompted dialog is worse than silence. A tap has no such cost — one
+   * System Audio Recording grant, already given — so this is the one 'system'
+   * capture that can recover without asking anyone, and ONLY it does: the
+   * hook is enabled for a tap and for nothing else, and the re-acquire is
+   * `tapOnly`, which never falls back to the prompting path.
+   *
+   * The signal is frames, and what it means is "the tap was destroyed", not
+   * "the helper died" — see useCaptureDelivery. It goes through
+   * useSystemAudio, so the stop, the epoch and the tap-ownership checks are
+   * the ones every other acquisition already runs under, and this adds no
+   * second ladder: it is RECOVERY_BACKOFF_MS and RECOVERY_RETRY_MS again. */
+  const tapBacked = state.mode === 'system' && state.mechanism?.kind === 'tap';
+  const delivering = useCaptureDelivery(state.stream, tapBacked);
+
+  useEffect(() => {
+    if (!state.stream || !tapBacked) return;
+    let disposed = false;
+    let timer: number | null = null;
+
+    if (delivering) {
+      // Frames are flowing: spent attempts say nothing about this tap once
+      // it has stayed healthy for a while.
+      timer = window.setTimeout(() => {
+        timer = null;
+        recoveriesRef.current = 0;
+      }, HEALTHY_RESET_MS);
+    } else {
+      const schedule = () => {
+        const attempt = recoveriesRef.current;
+        recoveriesRef.current = attempt + 1;
+        timer = window.setTimeout(() => {
+          timer = null;
+          void useSystemAudio(systemMuteRef.current, { tapOnly: true }).then((swapped) => {
+            // Swapped: the stream changed, this effect re-ran and the new
+            // tap is judged on its own. Otherwise nothing re-runs it, so
+            // the retry has to come from here.
+            if (!swapped && !disposed) schedule();
+          });
+        }, RECOVERY_BACKOFF_MS[attempt] ?? RECOVERY_RETRY_MS);
+      };
+      schedule();
+    }
+
+    return () => {
+      disposed = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [state.stream, tapBacked, delivering, useSystemAudio]);
+
   const disconnect = useCallback(() => {
     // Before anything else: a capture still being acquired must not come
     // back and undo this by swapping its stream in and setting the mode to
@@ -772,7 +853,14 @@ export function useAudioSource(systemCapture?: SystemCapture) {
     // `busy` is cleared here because the acquisition that set it is now
     // stale and will return without touching it, which would otherwise
     // leave the System Audio button disabled for the rest of the session.
-    setState((s) => ({ ...s, mode: 'none', deviceId: null, error: null, busy: false }));
+    setState((s) => ({
+      ...s,
+      mode: 'none',
+      deviceId: null,
+      error: null,
+      busy: false,
+      mechanism: null,
+    }));
   }, [swap]);
 
   return {

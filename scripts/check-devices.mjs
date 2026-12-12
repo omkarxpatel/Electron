@@ -56,6 +56,7 @@ writeFileSync(
     `export { createRoot } from ${JSON.stringify(join(repoRoot, 'node_modules/react-dom/client'))};\n` +
     `export { useDeviceReturn } from ${JSON.stringify(join(repoRoot, 'src/audio/useDeviceReturn'))};\n` +
     `export { useAudioSource } from ${JSON.stringify(join(repoRoot, 'src/audio/useAudioSource'))};\n` +
+    `export { useCaptureDelivery } from ${JSON.stringify(join(repoRoot, 'src/audio/useCaptureDelivery'))};\n` +
     `export { useCaptureStall } from ${JSON.stringify(join(repoRoot, 'src/audio/useCaptureStall'))};\n` +
     `export { OutputDeviceSelector } from ${JSON.stringify(join(repoRoot, 'src/components/OutputDeviceSelector'))};\n`,
   'utf-8',
@@ -79,7 +80,7 @@ writeFileSync(
   join(work, 'probe.html'),
   `<!doctype html><meta charset="utf-8"><body><div id="root"></div>
 <script type="module">
-import { React, createRoot, useDeviceReturn, useAudioSource, useCaptureStall, OutputDeviceSelector } from './devices.js';
+import { React, createRoot, useDeviceReturn, useAudioSource, useCaptureDelivery, useCaptureStall, OutputDeviceSelector } from './devices.js';
 
 const h = React.createElement;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -506,6 +507,150 @@ window.__run = async () => {
     check('no re-acquire after unmount with a probe in flight', gumCalls.length === n,
       (gumCalls.length - n) + ' calls after unmount');
     unmount();
+
+    /* ── useCaptureDelivery ───────────────────────────────────────────────
+     *
+     * A tap destroyed under a capture that still reads as connected. The
+     * signal is FRAMES — the fake processor below delivers none while the
+     * test has "destroyed" the tap, and delivers zero-amplitude frames the
+     * rest of the time, which is the case an amplitude check would get
+     * wrong. Nothing here opens an AudioContext or touches hardware.
+     * The false-positive cases matter more than the detection: a rebuild on
+     * a healthy capture is audible.
+     */
+    section('Frame delivery');
+    const flowing = new Set();      // tracks the fake "tap" is delivering to
+    const readers = [];
+    globalThis.MediaStreamTrackProcessor = class {
+      constructor({ track }) {
+        this.readable = {
+          getReader: () => {
+            const r = { track, waiter: null, closed: false };
+            readers.push(r);
+            return {
+              read: () => new Promise((resolve) => { r.waiter = resolve; if (r.closed) resolve({ done: true }); }),
+              cancel: async () => { r.closed = true; r.waiter?.({ done: true }); },
+            };
+          },
+        };
+      }
+    };
+    const pump = setInterval(() => {
+      for (const r of readers) {
+        if (!r.closed && r.waiter && flowing.has(r.track)) {
+          const w = r.waiter; r.waiter = null; w({ done: false, value: { close() {} } });
+        }
+      }
+    }, 20);
+
+    let tapNo = 0;
+    const tapCalls = { start: 0, stop: 0, displayMedia: 0 };
+    let tapStartState = null;       // null = ready; else the state to answer with
+    const TAP_AGG = (n) => ({ kind: 'audioinput', deviceId: 'agg-' + n, label: '', groupId: 'g-agg' });
+    window.api = {
+      platform: 'darwin',
+      systemAudio: { setMute: async () => {} },
+      captureTap: {
+        onState: () => () => {},
+        stop: async () => { tapCalls.stop++; listing = listing.filter((d) => !d.deviceId.startsWith('agg-')); },
+        start: async () => {
+          tapCalls.start++;
+          if (tapStartState) return tapStartState;
+          tapNo++;
+          listing = [...listing, TAP_AGG(tapNo)];
+          return { kind: 'ready', aggregateUid: 'com.omkar.audiovisualizer.tap.' + (1000 + tapNo) };
+        },
+      },
+    };
+    const realGum = md.getUserMedia;
+    md.getUserMedia = async (c) => {
+      const stream = await realGum(c);
+      // A tap's stream is delivering from the moment it opens.
+      const id = c?.audio?.deviceId?.exact;
+      if (id?.startsWith('agg-')) flowing.add(stream.__track);
+      return stream;
+    };
+    md.getDisplayMedia = async () => { tapCalls.displayMedia++; throw new Error('no screen recording in a check'); };
+
+    function DeliveryProbe() {
+      src = useAudioSource('auto');
+      return null;
+    }
+    const tapped = async () => {
+      unmount(); reset(); flowing.clear(); readers.length = 0;
+      tapNo = 0; tapCalls.start = tapCalls.stop = tapCalls.displayMedia = 0; tapStartState = null;
+      listing = [SPEAKERS];
+      mount(h(DeliveryProbe));
+      await settle();
+      await src.useSystemAudio(false);
+      await settle();
+    };
+    const DETECT_MS = 4200;         // DELIVERY_STALL_MS + one check interval, plus slack
+
+    await tapped();
+    const first = src.stream;
+    check('a tap-backed capture starts on the tap', first && tapCalls.start === 1 && tapCalls.displayMedia === 0,
+      JSON.stringify(tapCalls));
+    await sleep(DETECT_MS);
+    check('a capture that keeps delivering is never rebuilt', tapCalls.start === 1 && src.stream === first,
+      tapCalls.start + ' starts, stream ' + (src.stream === first ? 'kept' : 'replaced'));
+
+    flowing.delete(first.__track);
+    await sleep(DETECT_MS);
+    check('a tap that stops delivering is re-acquired on a fresh tap, with no picker',
+      tapCalls.start === 2 && src.stream !== first && tapCalls.displayMedia === 0,
+      JSON.stringify(tapCalls) + ', stream ' + (src.stream === first ? 'kept' : 'replaced'));
+    check('the re-acquired capture is still mode system', src.mode === 'system', src.mode);
+    const second = src.stream;
+    await sleep(DETECT_MS);
+    check('the new tap is judged on its own frames, and a healthy one is left alone',
+      tapCalls.start === 2 && src.stream === second, JSON.stringify(tapCalls));
+
+    // A recovery the Mac cannot satisfy must keep waiting, never prompt.
+    flowing.delete(second.__track);
+    tapStartState = { kind: 'denied' };
+    await sleep(DETECT_MS + 1200);
+    check('a refused re-acquire never falls back to getDisplayMedia',
+      tapCalls.displayMedia === 0 && src.stream === second, JSON.stringify(tapCalls));
+    check('it keeps retrying on the backoff rather than giving up', tapCalls.start >= 3, JSON.stringify(tapCalls));
+
+    tapStartState = null;
+    await sleep(8500);
+    check('and recovers once a tap can be made again', src.stream !== second && src.mode === 'system',
+      JSON.stringify(tapCalls));
+
+    await tapped();
+    flowing.delete(src.stream.__track);
+    src.disconnect();
+    const startsBefore = tapCalls.start;
+    await sleep(DETECT_MS);
+    check('disconnecting ends the watch: nothing is rebuilt afterwards',
+      tapCalls.start === startsBefore && src.mode === 'none', JSON.stringify(tapCalls));
+
+    await tapped();
+    flowing.delete(src.stream.__track);
+    unmount();
+    const afterUnmount = tapCalls.start;
+    await sleep(DETECT_MS);
+    check('no re-acquire after unmount', tapCalls.start === afterUnmount, JSON.stringify(tapCalls));
+
+    // Device mode: the frame watch is for taps only.
+    reset(); flowing.clear();
+    listing = [MIC, SPEAKERS];
+    mount(h(DeliveryProbe));
+    await settle();
+    await src.useDevice(MIC.deviceId);
+    await settle();
+    const gumBefore = gumCalls.length;
+    await sleep(DETECT_MS);
+    check('a device capture that delivers nothing is not left to the frame watch',
+      gumCalls.length === gumBefore, (gumCalls.length - gumBefore) + ' re-opens');
+    unmount();
+
+    clearInterval(pump);
+    delete globalThis.MediaStreamTrackProcessor;
+    delete window.api;
+    md.getUserMedia = realGum;
 
     // ── OutputDeviceSelector ─────────────────────────────────────────────
     section('Output picker');
