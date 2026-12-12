@@ -149,6 +149,13 @@ function killStaleInstances(): void {
   console.log(`[main] cleaning up ${pids.length} stale Electron instance(s): ${pids.join(', ')}`);
   const list = pids.join(' ');
   try {
+    // The first signal MUST stay SIGTERM. The capture helper (avtap) holds a
+    // Core Audio tap, and only a SIGTERM lets it run teardown. A SIGKILLed
+    // helper orphans the tap, and a tap created muted silences the whole Mac
+    // upstream of every output device: it reads as dead speakers, not as a
+    // leaked process. Never aim a KILL at the helper itself; the KILL below
+    // hits only stale Electron mains, whose helper then sees its stdin close
+    // and tears the tap down on its own.
     // Single shell pipeline: SIGTERM, sleep 0.3s, SIGKILL stragglers.
     // `2>/dev/null` swallows "no such process" errors (race-safe). Final
     // `true` ensures the pipeline doesn't fail the parent `execSync` if

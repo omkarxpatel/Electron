@@ -151,7 +151,8 @@
         "to": "helpers",
         "filter": [
           "avvolume",
-          "avwindow"
+          "avwindow",
+          "avtap"
         ]
       }
     ]
