@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+/**
+ * Check for the Core Audio process-tap helper (`build/helpers/avtap`).
+ *
+ * THIS CREATES CORE AUDIO TAPS AND CAN BRIEFLY MUTE THE MACHINE. Every tap
+ * here is made UNMUTED (`--no-mute`), so a leak is clutter rather than
+ * silence, but it still drives the real create/destroy path, and a bug in the
+ * helper under test is exactly what leaves a Mac silent. Do not run it while
+ * anyone is listening, and never kill -9 the helper by hand: a leaked MUTED
+ * tap silences everything upstream of every output device and survives
+ * switching outputs (2026-09-18). If the machine goes quiet afterwards, run
+ * `build/helpers/avtap sweep` before suspecting the hardware.
+ *
+ * What it guards, and why each failure is silent:
+ *   - the aggregate must expose exactly ONE input stream. A second one moves
+ *     the audio off stream 0 and the renderer reads silence from it.
+ *   - samples must really arrive. A device that enumerates and a track that
+ *     reports `live` both lie here; only bytes read off the aggregate count.
+ *   - the sweep matches OUR tap by name AND by a dead owner pid. Name alone
+ *     destroys a second running helper's tap; anything looser destroys
+ *     another app's.
+ *   - the helper must not become the system default input, or it hijacks
+ *     whatever another application is recording with. Measured on macOS
+ *     26.4.1, not designed: a future macOS may adopt it, and nothing else
+ *     here would notice.
+ *
+ * Needs the helper built (`bash scripts/build-helper.sh`) and macOS 14.2+.
+ *
+ *   npm run check:tap
+ */
+
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..');
+const helperPath = join(repoRoot, 'build/helpers/avtap');
+
+const OUR_TAP_PREFIX = 'AV Capture';
+const FOREIGN_TAP_NAME = 'Other App Tap';
+// The helper is told to exclude this prefix so our own playback is never
+// captured back into the aggregate (a feedback loop).
+const OWN_BUNDLE_PREFIX = 'com.omkar.audiovisualizer';
+const READY_TIMEOUT_MS = 8_000;
+const READ_WINDOW_MS = 2_000;
+const KILL_STOP_DEADLINE_MS = 2_000;
+const EXIT_TIMEOUT_MS = 5_000;
+const SETTLE_MS = 300;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+const record = (id, pass, detail) => {
+  results.push({ id, pass });
+  console.log(`  ${pass ? 'PASS' : 'FAIL'}  ${id}  ${NAMES[id]}${detail && !pass ? `  (${detail})` : ''}`);
+};
+
+const NAMES = {
+  'tap-1': 'helper binary exists at build/helpers/avtap and is universal',
+  'tap-2': 'create emits an aggregate UID and the device exposes exactly 1 input stream',
+  'tap-3': 'reading the aggregate for 2s yields > 0 bytes and nilData === 0',
+  'tap-4': 'our own bundle-id prefix is absent from the captured process set',
+  'tap-5': 'SIGTERM destroys both tap and aggregate (tap list clean)',
+  'tap-6': 'SIGKILL leaks a tap; a subsequent create sweeps it before creating',
+  'tap-7': 'a foreign tap named "Other App Tap" survives every sweep',
+  'tap-8': 'a live tap owned by a running helper is NOT swept by a second helper',
+  'tap-9': 'frame delivery stops within 2s of the helper being killed mid-read',
+  'tap-10': 'the default INPUT device is unchanged after the aggregate appears',
+};
+
+console.log('\ncheck:tap creates Core Audio taps and can briefly mute the machine.');
+console.log('Do not run it while anyone is listening.\n');
+console.log('Core Audio process tap\n');
+
+// ── Fixture: the rest of the machine ───────────────────────────────────────
+// A helper can only be judged against things it did not create: a foreign
+// tap, the list of live taps, the default input and the bytes that really
+// arrive. None of that is reachable from node, so a small Swift fixture is
+// compiled once, and only when there is a helper to judge: no point spending
+// the swiftc time to report that the binary is missing.
+const FIXTURE_SWIFT = `
+import AudioToolbox
+import CoreAudio
+import Foundation
+setvbuf(stdout, nil, _IONBF, 0)
+func addr(_ s: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+  AudioObjectPropertyAddress(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+}
+func objects(_ s: AudioObjectPropertySelector) -> [AudioObjectID] {
+  var a = addr(s); var size: UInt32 = 0
+  guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size) == 0 else { return [] }
+  var out = [AudioObjectID](repeating: 0, count: Int(size) / 4)
+  AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &out)
+  return out
+}
+func tapDesc(_ id: AudioObjectID) -> CATapDescription? {
+  var a = addr(kAudioTapPropertyDescription); var out: Unmanaged<CATapDescription>?
+  var size = UInt32(MemoryLayout<Unmanaged<CATapDescription>?>.size)
+  guard AudioObjectGetPropertyData(id, &a, 0, nil, &size, &out) == 0 else { return nil }
+  return out?.takeRetainedValue()
+}
+func str(_ id: AudioObjectID, _ s: AudioObjectPropertySelector) -> String {
+  var a = addr(s); var v: Unmanaged<CFString>?
+  var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+  AudioObjectGetPropertyData(id, &a, 0, nil, &size, &v)
+  return (v?.takeRetainedValue() as String?) ?? ""
+}
+func inputStreams(_ id: AudioObjectID) -> Int {
+  var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+  var size: UInt32 = 0
+  AudioObjectGetPropertyDataSize(id, &a, 0, nil, &size)
+  return Int(size) / 4
+}
+func quote(_ s: String) -> String { "\\"" + s + "\\"" }
+let args = CommandLine.arguments
+switch args[1] {
+case "list":
+  print(objects(kAudioHardwarePropertyTapList).compactMap { tapDesc($0)?.name }.map(quote).joined(separator: ","))
+case "default-input":
+  var a = addr(kAudioHardwarePropertyDefaultInputDevice); var d = AudioObjectID(0)
+  var size = UInt32(4)
+  AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &d)
+  print(str(d, kAudioDevicePropertyDeviceUID))
+case "streams":
+  let id = objects(kAudioHardwarePropertyDevices).first { str($0, kAudioDevicePropertyDeviceUID) == args[2] }
+  print(id.map(inputStreams) ?? -1)
+case "excluded":
+  // args[2] = tap name, args[3] = bundle prefix. Prints the tap's mode, the
+  // bundles it lists, and every running audio process under the prefix.
+  let tap = objects(kAudioHardwarePropertyTapList).compactMap { tapDesc($0) }.first { $0.name == args[2] }
+  func bundle(_ pid: AudioObjectID) -> String { str(pid, kAudioProcessPropertyBundleID) }
+  let listed = (tap?.processes ?? []).map { bundle($0) }
+  let running = objects(kAudioHardwarePropertyProcessObjectList).map(bundle).filter { $0.hasPrefix(args[3]) }
+  print("{\\"found\\":\\(tap != nil),\\"exclusive\\":\\(tap?.isExclusive ?? false),\\"listed\\":[\\(listed.map(quote).joined(separator: ","))],\\"running\\":[\\(running.map(quote).joined(separator: ","))]}")
+case "foreign":
+  let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+  desc.name = args[2]; desc.isPrivate = false; desc.muteBehavior = .unmuted
+  var tap = AudioObjectID(0)
+  guard AudioHardwareCreateProcessTap(desc, &tap) == 0 else { print("ERR"); exit(1) }
+  print("ready")
+  signal(SIGTERM, SIG_IGN)
+  let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+  src.setEventHandler { AudioHardwareDestroyProcessTap(tap); exit(0) }
+  src.resume()
+  dispatchMain()
+case "read":
+  // Prints "frames <bytes> <nilData>" every 100 ms for as long as it runs.
+  let id = objects(kAudioHardwarePropertyDevices).first { str($0, kAudioDevicePropertyDeviceUID) == args[2] }!
+  var bytes = 0, nils = 0
+  var proc: AudioDeviceIOProcID?
+  AudioDeviceCreateIOProcIDWithBlock(&proc, id, nil) { _, inData, _, _, _ in
+    let l = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData))
+    for b in l { if b.mData == nil { nils += 1 } else { bytes += Int(b.mDataByteSize) } }
+  }
+  AudioDeviceStart(id, proc)
+  while true { usleep(100_000); print("frames \\(bytes) \\(nils)") }
+default: exit(2)
+}
+`;
+let fixtureBuilt = false;
+const work = mkdtempSync(join(tmpdir(), 'av-tap-check-'));
+const fixturePath = join(work, 'fixture');
+function buildFixture() {
+  if (fixtureBuilt) return fixturePath;
+  writeFileSync(join(work, 'fixture.swift'), FIXTURE_SWIFT);
+  execFileSync('swiftc', ['-O', join(work, 'fixture.swift'), '-o', fixturePath,
+    '-framework', 'CoreAudio', '-framework', 'AudioToolbox'], { stdio: 'pipe' });
+  fixtureBuilt = true;
+  return fixturePath;
+}
+const fx = (...args) => execFileSync(buildFixture(), args, { encoding: 'utf8' }).trim();
+const liveTaps = () => {
+  const raw = fx('list');
+  return raw ? JSON.parse(`[${raw}]`) : [];
+};
+const ourTaps = () => liveTaps().filter((n) => n.startsWith(OUR_TAP_PREFIX));
+
+// ── Process wrapper ────────────────────────────────────────────────────────
+const live = new Set();
+function lineBuffer(child) {
+  const out = [];
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const l = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (l) out.push(l);
+    }
+  });
+  return out;
+}
+async function waitFor(pred, ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) { if (pred()) return true; await sleep(25); }
+  return pred();
+}
+function track(child) {
+  live.add(child);
+  child.on('exit', () => live.delete(child));
+  return new Promise((r) => child.on('exit', (code, sig) => r({ code, sig })));
+}
+async function startHelper() {
+  const child = spawn(helperPath, ['run', '--no-mute', '--exclude-prefix', OWN_BUNDLE_PREFIX],
+    { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = track(child);
+  const out = lineBuffer(child);
+  const parse = () => out.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  await waitFor(() => parse().some((m) => m.kind === 'ready' || m.kind === 'error'), READY_TIMEOUT_MS);
+  return { child, exited, messages: parse, ready: parse().find((m) => m.kind === 'ready') };
+}
+function stopHelper(h) {
+  h.child.kill('SIGTERM');
+  return Promise.race([h.exited, sleep(EXIT_TIMEOUT_MS).then(() => 'timeout')]);
+}
+function startReader(aggregateUid) {
+  const child = spawn(buildFixture(), ['read', aggregateUid], { stdio: ['ignore', 'pipe', 'inherit'] });
+  track(child);
+  const out = lineBuffer(child);
+  const latest = () => {
+    const l = out.filter((x) => x.startsWith('frames ')).pop();
+    return l ? l.split(' ').slice(1).map(Number) : [0, 0];
+  };
+  return { child, latest };
+}
+const sweepAll = () => {
+  try { execFileSync(helperPath, ['sweep'], { stdio: 'pipe' }); } catch {}
+};
+
+try {
+  // ── tap-1 ──
+  const exists = existsSync(helperPath);
+  let universal = false;
+  let why = 'build/helpers/avtap not found';
+  if (exists) {
+    const archs = execFileSync('lipo', ['-archs', helperPath], { encoding: 'utf8' }).trim();
+    universal = archs.includes('arm64') && archs.includes('x86_64');
+    why = `lipo reports: ${archs}`;
+  }
+  record('tap-1', exists && universal, why);
+
+  if (!exists) {
+    // Nothing below can run without the helper. They are FAILURES, not skips:
+    // a check that goes quiet when its subject is missing is the one that
+    // reports green on a machine where the feature does not exist.
+    for (const id of Object.keys(NAMES).slice(1)) record(id, false, 'not run: build/helpers/avtap not found');
+  } else {
+    sweepAll();
+    const inputBefore = fx('default-input');
+
+    // ── tap-2, tap-3, tap-4, tap-10: one live helper ──
+    const h = await startHelper();
+    const ready = h.ready;
+    const streams = ready ? Number(fx('streams', ready.aggregateUid)) : -1;
+    record('tap-2', !!ready && !!ready.aggregateUid && ready.inputStreams === 1 && streams === 1,
+      ready ? `helper says ${ready.inputStreams}, device has ${streams}` : JSON.stringify(h.messages()));
+    record('tap-10', fx('default-input') === inputBefore,
+      `default input was ${inputBefore}, now ${fx('default-input')}`);
+
+    // Bytes, not enumeration: this is the assertion that proves audio flows.
+    let bytes = 0, nils = -1;
+    if (ready) {
+      const reader = startReader(ready.aggregateUid);
+      await sleep(READ_WINDOW_MS);
+      [bytes, nils] = reader.latest();
+      reader.child.kill('SIGKILL');
+    }
+    record('tap-3', bytes > 0 && nils === 0, `bytes=${bytes} nilData=${nils}`);
+
+    // Exclusive mode means "everything except the listed processes", so our
+    // own bundle is absent from the capture only if every running process
+    // under our prefix is on the list.
+    const exc = ready ? JSON.parse(fx('excluded', ready.tapName, OWN_BUNDLE_PREFIX)) : null;
+    record('tap-4', !!exc && exc.found && exc.exclusive && exc.running.every((b) => exc.listed.includes(b)),
+      JSON.stringify(exc));
+
+    // ── tap-5: clean teardown ──
+    const exit5 = await stopHelper(h);
+    await sleep(SETTLE_MS);
+    record('tap-5', exit5 !== 'timeout' && ourTaps().length === 0,
+      `exit=${JSON.stringify(exit5)} taps=${JSON.stringify(ourTaps())}`);
+
+    // ── tap-6: SIGKILL leaks, the next create sweeps ──
+    const victim = await startHelper();
+    victim.child.kill('SIGKILL');
+    await victim.exited;
+    await sleep(SETTLE_MS);
+    const leaked = ourTaps();
+    const next = await startHelper();
+    const afterSweep = ourTaps();
+    // Exactly one of ours may remain: the new helper's own.
+    record('tap-6', leaked.length === 1 && afterSweep.length === 1 && afterSweep[0] !== leaked[0],
+      `leaked=${JSON.stringify(leaked)} after=${JSON.stringify(afterSweep)}`);
+
+    // ── tap-8: a running helper's tap is not another helper's stray ──
+    const second = await startHelper();
+    record('tap-8', ourTaps().length === 2, `live taps: ${JSON.stringify(ourTaps())}`);
+    await stopHelper(second);
+
+    // ── tap-7: someone else's tap survives every sweep ──
+    const foreign = spawn(buildFixture(), ['foreign', FOREIGN_TAP_NAME], { stdio: ['ignore', 'pipe', 'inherit'] });
+    track(foreign);
+    const fl = lineBuffer(foreign);
+    await waitFor(() => fl.includes('ready'), READY_TIMEOUT_MS);
+    sweepAll();
+    const third = await startHelper();
+    record('tap-7', liveTaps().includes(FOREIGN_TAP_NAME), `taps: ${JSON.stringify(liveTaps())}`);
+    await stopHelper(third);
+    foreign.kill('SIGTERM');
+    await stopHelper(next);
+
+    // ── tap-9: delivery stops once the helper dies mid-read ──
+    const doomed = await startHelper();
+    let stopMs = Infinity;
+    if (doomed.ready) {
+      const reader = startReader(doomed.ready.aggregateUid);
+      let lastBytes = 0;
+      let lastGrowth = Date.now();
+      const poll = setInterval(() => {
+        const [b] = reader.latest();
+        if (b > lastBytes) { lastBytes = b; lastGrowth = Date.now(); }
+      }, 50);
+      await sleep(READ_WINDOW_MS);
+      const killedAt = Date.now();
+      doomed.child.kill('SIGKILL');
+      await sleep(KILL_STOP_DEADLINE_MS + 500);
+      clearInterval(poll);
+      stopMs = Math.max(0, lastGrowth - killedAt);
+      reader.child.kill('SIGKILL');
+    }
+    record('tap-9', stopMs <= KILL_STOP_DEADLINE_MS, `last frames arrived ${stopMs} ms after the kill`);
+  }
+} finally {
+  // Always put the machine back: ask helpers to stop, then sweep whatever a
+  // SIGKILLed one left behind.
+  for (const c of live) { try { c.kill('SIGTERM'); } catch {} }
+  await sleep(SETTLE_MS);
+  if (existsSync(helperPath)) sweepAll();
+  rmSync(work, { recursive: true, force: true });
+}
+
+const failed = results.filter((r) => !r.pass).length;
+if (failed) {
+  console.error(`\n${failed} tap check(s) failed.`);
+  process.exit(1);
+}
+console.log('\nAll tap checks passed.');
