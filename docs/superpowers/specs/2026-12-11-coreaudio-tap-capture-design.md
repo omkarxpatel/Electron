@@ -444,13 +444,28 @@ cross-version leak sweeping, which is safety layer 1. So: a stable prefix with t
 owning helper's pid, and a sweep that destroys only taps whose prefix matches **and**
 whose owner process is not alive. Both constraints hold.
 
-**The aggregate must not be allowed to become the default input device.** It has to
-be public for Chromium's audio service to read it — the spike proved a private
-aggregate yields silence — and a new public input appearing mid-session can be
-adopted as the system default, silently hijacking whatever another app is recording
-with. Read the default input before creating the aggregate, watch it, and put it back
-if it moves to ours. Same discipline as `deviceVolume.ts`: touch one device, always
-put it back.
+**The aggregate must not become the default input device — detected, not
+prevented (decided 2026-12-11).** It has to be public for Chromium's audio service to
+read it — the spike proved a private aggregate yields silence — and a new public
+input appearing mid-session could in principle be adopted as the system default,
+silently hijacking whatever another app is recording with.
+
+This design first called for watch-and-restore, on the `deviceVolume.ts` discipline:
+touch one device, always put it back. **Measurement retired that.** On macOS 26.4.1
+the new public aggregate was not adopted: the default input stayed
+`MacBook Pro Microphone` across creation, readiness and a full read window.
+Implementing a restore would mean reaching for a device we otherwise never touch, to
+correct something that does not happen.
+
+So the guard is an assertion rather than code. `check:tap`'s `tap-10` samples the
+default input three times — before creation, immediately after the helper reports
+ready, and again after the read window — and fails if any of them moved. If a future
+macOS starts adopting it, the check fails loudly instead of the app quietly hijacking
+someone else's recording.
+
+Note the asymmetry deliberately: `tap-10` *detects* the hijack, it does not *prevent*
+it. That is an accepted trade, taken because the behaviour was measured rather than
+assumed. It is on the hardware walkthrough to re-confirm on any new macOS major.
 
 **Never fall back while a permission prompt is still open.** Tap creation can block on
 a modal TCC prompt. Falling back on a timeout would raise `getDisplayMedia`'s Screen
