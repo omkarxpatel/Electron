@@ -399,6 +399,63 @@ is here because a reviewer or a measurement found that no check could reach it.
 15. `tap-10` depends on macOS **not** adopting our public aggregate as the default
     input. It detects a hijack; it does not prevent one.
 
+### Walkthrough results — measured 2026-12-12 on macOS 26.4.1, Electron 33
+
+Run against the packaged build from `npm run build:unpack`, with Live OFF
+throughout so every tap was created `--no-mute`. Items 1 and 6 to 15 are
+still open.
+
+**2 and 3 — PASS.** `enumerateDevices()` in a hidden Electron window, fresh
+`--user-data-dir`, no media grant, returned real 64-hex `deviceId`s and
+populated labels. Electron does not blank them the way plain Chromium does,
+so the set-difference identification has ids to work with. The `audiooutput`
+`default` entry and `MacBook Pro Speakers (Built-in)` shared a `groupId`, so
+the volume-pin guard is live rather than inert. Note the built-in
+*microphone* carries that same `groupId` — which is exactly what
+`deviceConflict.ts` documents and depends on — but the pin guard filters
+`kind === 'audiooutput'` on both sides, so it is unaffected.
+
+**5 — PASS.** `avtap` ships at `Contents/Resources/helpers/avtap`, mode 755,
+universal (`x86_64 arm64`), and runs from inside the bundle.
+
+**4 — PASS, but not for the reason the design assumed.** A grant allowed on
+one build was still held after replacing the bundle at the same path with a
+differently-versioned build, with no re-prompt and no `replayd` involvement.
+The reason is that the bundle's ad-hoc signature is **broken** —
+`codesign --verify --deep --strict` reports `code has no resources but
+signature indicates they must be present` — so the identity TCC keys on is
+the cdhash of `Contents/MacOS/Electron`, the stock Electron binary.
+`CDHash=233bded3262b0853b5e68fc749e8a4ed9af3f6ed` was unchanged across a
+version bump that changed `Info.plist` and produced a new `app.asar`.
+
+So the grant survives an ordinary update because our updates do not touch
+that binary. **Bumping the Electron version will change that cdhash and
+re-prompt every user**, and that is now the condition to watch — not the
+app's own version. It also means the identity is coarse: any unsigned app
+built on the same Electron binary presents the same cdhash.
+
+**NEW — first run still raises a Screen Recording prompt.** On a profile with
+no prior grants, selecting System Audio raised **two** dialogs, Microphone
+and Screen Recording. `replayd` (ScreenCaptureKit) was touched 14 times
+against `Electron`: the tap path needs Microphone for `getUserMedia` on the
+aggregate, that dialog was still unanswered, the tap path failed, and the
+`displayMedia` fallback fired and asked for Screen Recording. Every later
+capture used the tap alone, with zero `replayd` involvement.
+
+Goal 1 therefore holds from the second run onward but **not on first run**,
+which is the run that forms the user's impression of what this app demands.
+Worth fixing before the default flips to `'auto'`: the fallback should not
+run while the Microphone grant is merely undecided, as distinct from denied.
+
+**TCC attribution is a sharper trap than the constraint at line 106 says.**
+A build launched from a shell inside an IDE is attributed to the IDE:
+`responsible={identifier=com.microsoft.VSCode}`, with the app riding
+VSCode's existing grants and showing no dialog at all. The first run of this
+walkthrough measured nothing for that reason. Launch the packaged app with
+`open -n -a <path>` so launchservices makes it its own responsible process.
+A corollary: every `npm run check:tap` run grants `kTCCServiceAudioCapture`
+to the terminal or IDE that ran it, not to the app.
+
 ---
 
 ## Release
