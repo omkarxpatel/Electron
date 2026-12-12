@@ -533,9 +533,27 @@ were overtaken and released their own taps via `releaseOwnTap()` instead of
 each leaving one behind. Four toggles producing four helpers would have been
 four muted taps on the machine at once.
 
-Still open, because both need a TCC dialog on screen and so cannot run
-unattended: Disconnect and a device pick while the dialog is up, and a deny
-on that dialog.
+**The deny case passes.** With Microphone and AudioCapture revoked and the
+remembered mode forced to `system` so the launch-time prompt below could not
+confuse the trace, clicking System Audio ran the tap path, failed on the
+denied microphone, and **fell back to `displayMedia`** — `replayd` touched
+11 times. Screen Recording was then denied too, and the app surfaced
+*“Permission denied by system”*. **No tap, no aggregate, no strays**: both
+paths failing leaves nothing behind, and the design’s “every failure ends at
+`displayMedia`” holds.
+
+macOS 26 adds a second dialog here that the design never anticipated:
+*“Electron is requesting to bypass the system private window picker and
+directly access your screen and audio.”* It is a broader grant than the old
+Screen Recording permission, and it is another cost the `displayMedia`
+default imposes and the tap path does not.
+
+**Device pick while the dialog is up: NOT EXECUTED.** Driving it over CDP,
+the Device menu opened but rendered no rows while the native dialog held
+focus, so the click found nothing. That may mean the case is unreachable
+through the UI for a person too, but that was not verified and should not
+be assumed. Disconnect could not be tested either: no Disconnect control
+renders while nothing is capturing.
 
 **A note on method.** The remaining UI work was driven over
 `--remote-debugging-port`, clicking real elements by selector and reading
