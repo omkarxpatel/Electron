@@ -426,9 +426,36 @@ capture is supposed to be running" routed into the same re-acquire the device pa
 already uses. A tap-backed capture can re-acquire without a picker, which is what makes
 this worth having at all.
 
-Not yet validated against a genuinely dead tap — only against silence — so
-`check:tap` must assert it by killing the helper mid-read rather than by trusting the
-reasoning above.
+**What it actually detects — measured 2026-12-12, and narrower than first assumed.**
+
+The original plan asserted that frame delivery stops when the tap's owner is killed,
+and sized a 2 s deadline around it. That is false, and the assertion built on it could
+never have passed:
+
+- **A leaked tap keeps capturing.** SIGKILL the helper and the tap survives in
+  `coreaudiod`, still published, still delivering to any reader. Observation windows of
+  2.5 s, 6 s and 20 s all ended with frames still arriving (last growth at 2480, 5998
+  and 19967 ms). It never stops.
+- The old assertion was therefore **unsatisfiable at any bound**, because its
+  observation window was defined as the bound plus a fixed margin — raising the bound
+  raised the window by the same amount. It also directly contradicted `tap-6`, which
+  asserts the leak. Only one of the two could ever have been green.
+- Delivery stops only when the tap is **destroyed**: 35–88 ms after in-process
+  teardown, 136–208 ms after an external sweep (n=8 each).
+
+So the detector's meaning is precise, and not what the first draft implied: **a frame
+stall means the tap is gone, not that the helper died.** A crashed helper goes on
+delivering real audio, correctly, and the user notices nothing — which is why the
+orphan is handled by the stdin-EOF watcher and the next launch's sweep instead, and not
+by this detector at all. Wiring "helper died" to "audio stopped" would be wrong.
+
+`check:tap`'s `tap-9` asserts exactly this triple: frames flow, killing the owner does
+NOT stop them, and destroying the leak does within 750 ms.
+
+One consequence to keep on the hardware walkthrough: `tap-9` and `tap-6` both now
+depend on the platform leaking a tap on owner death. A future macOS that reclaims it —
+a better platform — turns both red together. That is the correct loud signal that an
+assumption under the whole design has changed.
 
 **The `systemCapture` setting is resolved at read time and never persisted by
 default.** Writing `'displayMedia'` eagerly on first run would mean the later flip
