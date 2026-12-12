@@ -30,7 +30,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +43,7 @@ const FOREIGN_TAP_NAME = 'Other App Tap';
 // The helper is told to exclude this prefix so our own playback is never
 // captured back into the aggregate (a feedback loop).
 const OWN_BUNDLE_PREFIX = 'com.omkar.audiovisualizer';
+const STANDIN_BUNDLE_ID = `${OWN_BUNDLE_PREFIX}.checktap`;
 const READY_TIMEOUT_MS = 8_000;
 const READ_WINDOW_MS = 2_000;
 const KILL_STOP_DEADLINE_MS = 2_000;
@@ -133,6 +134,20 @@ case "excluded":
   let listed = (tap?.processes ?? []).map { bundle($0) }
   let running = objects(kAudioHardwarePropertyProcessObjectList).map(bundle).filter { $0.hasPrefix(args[3]) }
   print("{\\"found\\":\\(tap != nil),\\"exclusive\\":\\(tap?.isExclusive ?? false),\\"listed\\":[\\(listed.map(quote).joined(separator: ","))],\\"running\\":[\\(running.map(quote).joined(separator: ","))]}")
+case "client":
+  // A silent audio client, run from inside a stand-in .app so CoreAudio lists
+  // it as a process under our bundle prefix. It writes zeros to the default
+  // output and nothing else.
+  var oa = addr(kAudioHardwarePropertyDefaultOutputDevice); var od = AudioObjectID(0)
+  var osz = UInt32(4)
+  AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &oa, 0, nil, &osz, &od)
+  var oproc: AudioDeviceIOProcID?
+  AudioDeviceCreateIOProcIDWithBlock(&oproc, od, nil) { _, _, _, outData, _ in
+    for b in UnsafeMutableAudioBufferListPointer(outData) { if let p = b.mData { memset(p, 0, Int(b.mDataByteSize)) } }
+  }
+  AudioDeviceStart(od, oproc)
+  print("ready")
+  while true { sleep(1) }
 case "foreign":
   let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
   desc.name = args[2]; desc.isPrivate = false; desc.muteBehavior = .unmuted
@@ -225,6 +240,21 @@ function startReader(aggregateUid) {
   };
   return { child, latest };
 }
+function startStandin() {
+  const dir = join(work, 'Standin.app/Contents');
+  mkdirSync(join(dir, 'MacOS'), { recursive: true });
+  writeFileSync(join(dir, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>${STANDIN_BUNDLE_ID}</string>
+<key>CFBundleExecutable</key><string>standin</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>`);
+  copyFileSync(buildFixture(), join(dir, 'MacOS/standin'));
+  chmodSync(join(dir, 'MacOS/standin'), 0o755);
+  const child = spawn(join(dir, 'MacOS/standin'), ['client'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  track(child);
+  return child;
+}
 const sweepAll = () => {
   try { execFileSync(helperPath, ['sweep'], { stdio: 'pipe' }); } catch {}
 };
@@ -250,14 +280,21 @@ try {
     sweepAll();
     const inputBefore = fx('default-input');
 
+    // Stand-in for our own app: without a running process under the prefix,
+    // an empty exclude list would look identical to a working one (tap-4).
+    const standin = startStandin();
+    const standinUp = await waitFor(() => {
+      try { return JSON.parse(fx('excluded', 'none', OWN_BUNDLE_PREFIX)).running.includes(STANDIN_BUNDLE_ID); }
+      catch { return false; }
+    }, READY_TIMEOUT_MS);
+
     // ── tap-2, tap-3, tap-4, tap-10: one live helper ──
     const h = await startHelper();
     const ready = h.ready;
     const streams = ready ? Number(fx('streams', ready.aggregateUid)) : -1;
     record('tap-2', !!ready && !!ready.aggregateUid && ready.inputStreams === 1 && streams === 1,
       ready ? `helper says ${ready.inputStreams}, device has ${streams}` : JSON.stringify(h.messages()));
-    record('tap-10', fx('default-input') === inputBefore,
-      `default input was ${inputBefore}, now ${fx('default-input')}`);
+    const inputRightAway = fx('default-input');
 
     // Bytes, not enumeration: this is the assertion that proves audio flows.
     let bytes = 0, nils = -1;
@@ -269,18 +306,31 @@ try {
     }
     record('tap-3', bytes > 0 && nils === 0, `bytes=${bytes} nilData=${nils}`);
 
-    // Exclusive mode means "everything except the listed processes", so our
-    // own bundle is absent from the capture only if every running process
-    // under our prefix is on the list.
+    // Sampled twice, and only for a helper that really came up: with no
+    // aggregate there is nothing to adopt, so "unchanged" would be vacuous, and
+    // adoption could land after the first sample rather than at it.
+    const inputLater = fx('default-input');
+    record('tap-10', !!ready && inputRightAway === inputBefore && inputLater === inputBefore,
+      ready ? `default input was ${inputBefore}, then ${inputRightAway}, then ${inputLater}` : 'helper never became ready');
+
+    // Exclusive mode means "everything except the listed processes". The
+    // stand-in client guarantees a process under our prefix is running, so an
+    // empty exclude list (what stereoGlobalTapButExcludeProcesses: [] gives)
+    // cannot satisfy this: the stand-in must be on the list.
     const exc = ready ? JSON.parse(fx('excluded', ready.tapName, OWN_BUNDLE_PREFIX)) : null;
-    record('tap-4', !!exc && exc.found && exc.exclusive && exc.running.every((b) => exc.listed.includes(b)),
-      JSON.stringify(exc));
+    record('tap-4',
+      !!exc && exc.found && exc.exclusive && String(ready.tapName).startsWith(OUR_TAP_PREFIX)
+        && exc.running.includes(STANDIN_BUNDLE_ID) && exc.running.every((b) => exc.listed.includes(b)),
+      `${JSON.stringify(exc)} (stand-in ${standinUp ? 'running' : 'NEVER REGISTERED as an audio process'})`);
 
     // ── tap-5: clean teardown ──
     const exit5 = await stopHelper(h);
     await sleep(SETTLE_MS);
-    record('tap-5', exit5 !== 'timeout' && ourTaps().length === 0,
-      `exit=${JSON.stringify(exit5)} taps=${JSON.stringify(ourTaps())}`);
+    // The aggregate is checked as well as the tap: destroying one does not
+    // destroy the other, and a leaked aggregate lists as a phantom input.
+    const aggStreams = ready ? Number(fx('streams', ready.aggregateUid)) : -1;
+    record('tap-5', !!ready && exit5 !== 'timeout' && ourTaps().length === 0 && aggStreams === -1,
+      `ready=${!!ready} exit=${JSON.stringify(exit5)} taps=${JSON.stringify(ourTaps())} aggregate streams=${aggStreams} (-1 = gone)`);
 
     // ── tap-6: SIGKILL leaks, the next create sweeps ──
     const victim = await startHelper();
@@ -314,6 +364,7 @@ try {
     // ── tap-9: delivery stops once the helper dies mid-read ──
     const doomed = await startHelper();
     let stopMs = Infinity;
+    let flowingBeforeKill = false;
     if (doomed.ready) {
       const reader = startReader(doomed.ready.aggregateUid);
       let lastBytes = 0;
@@ -323,6 +374,9 @@ try {
         if (b > lastBytes) { lastBytes = b; lastGrowth = Date.now(); }
       }, 50);
       await sleep(READ_WINDOW_MS);
+      // Delivery must have been flowing before the kill. A reader that never
+      // got a byte "stops" instantly, which proves nothing about the helper.
+      flowingBeforeKill = lastBytes > 0;
       const killedAt = Date.now();
       doomed.child.kill('SIGKILL');
       await sleep(KILL_STOP_DEADLINE_MS + 500);
@@ -330,7 +384,8 @@ try {
       stopMs = Math.max(0, lastGrowth - killedAt);
       reader.child.kill('SIGKILL');
     }
-    record('tap-9', stopMs <= KILL_STOP_DEADLINE_MS, `last frames arrived ${stopMs} ms after the kill`);
+    record('tap-9', flowingBeforeKill && stopMs <= KILL_STOP_DEADLINE_MS,
+      flowingBeforeKill ? `last frames arrived ${stopMs} ms after the kill` : 'no frames ever arrived before the kill');
   }
 } finally {
   // Always put the machine back: ask helpers to stop, then sweep whatever a
