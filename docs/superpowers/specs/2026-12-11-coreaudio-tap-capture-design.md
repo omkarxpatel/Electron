@@ -405,17 +405,13 @@ Run against the packaged build from `npm run build:unpack`, with Live OFF
 throughout except where a muted tap is the point of the test — items 1, 6
 and 7, each verified as `--mute` on the helper’s argv before proceeding.
 
-**Status: 13 of 15 items settled.** Still open:
+**Status: 14 of 15 items settled.** Still open:
 
 - **7, the dialog halves** — Disconnect and a device pick while the TCC
   dialog is up, and a deny on it. Both need a native dialog on screen, so
   neither can be driven over remote debugging or run unattended.
-- **11 with a muted tap** — SIGKILL of the owner while it holds a `--mute`
-  tap. The unmuted half passed in 1 s, and `check:tap`’s `tap-15` covers a
-  SIGKILLed parent, but neither proves the *mute* is released on that path.
-  Item 1 proves it for SIGTERM only. Deliberately left for a moment when
-  someone is at the machine, because the confirmation is acoustic and the
-  failure is a silent Mac.
+- **7, the device pick while a dialog is up** — could not be executed; see
+  item 7 below.
 - **10** — needs a Mac below 14.2; there is not one here.
 
 **Regression pass, all green, same session:** `check:tap` 16/16, plus
@@ -512,7 +508,23 @@ coexisting with `createMediaStreamSource` on that same track: 950 frames /
 `AnalyserNode` hanging off the source node read peak 0.90873. The second
 sink costs the first nothing.
 
-**11 — PASS, far inside the allowance.** SIGKILL of the main process while
+**11 — PASS, unmuted AND muted. This closes the 2026-09-18 failure.**
+The muted case is the one that mattered and the one nothing automated can
+reach. A tap created `--mute` by the packaged app with Live ON, verified on
+the helper’s argv, holding the machine’s audio; SIGKILL of the main process
+at 14:50:40, so no `before-quit` and no `stopCaptureTapOnQuit()` ran. The
+helper was gone **1 s** later, tap and aggregate both clear, nothing for
+`sweep` to do — and sound returned on its own, confirmed by ear.
+
+That pairing — a muted tap whose owner is SIGKILLed — is precisely what
+silenced this Mac on 2026-09-18, and the only thing standing between it and
+a repeat is the helper’s stdin reaching EOF when the dead parent’s file
+descriptors close. **Do not remove that watcher, and do not remove the
+first SIGTERM in `killStaleInstances()`.** Item 1 proved the mute is
+released on SIGTERM, which runs cleanup; this proves it on the path that
+runs none.
+
+The unmuted half, for the record: SIGKILL of the main process while
 capturing: the helper was gone **1 s** later, not the ~10 s the item allows,
 with 0 taps and 0 aggregates read back. The real `--exclude-prefix
 com.omkar.audiovisualizer` was in play. This is the stdin-EOF watcher doing
