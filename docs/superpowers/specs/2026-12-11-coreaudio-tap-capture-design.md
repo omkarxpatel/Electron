@@ -501,6 +501,30 @@ com.omkar.audiovisualizer` was in play. This is the stdin-EOF watcher doing
 the only job that can save a force-quit, and it is why `killStaleInstances()`
 escalating to SIGKILL is survivable. Run unmuted; the muted case is open.
 
+**7 — PARTIAL PASS. Rapid Live toggles pass; the dialog cases are open.**
+Four Live toggles at 180 ms intervals, driven through the renderer over
+Chromium’s remote-debugging port rather than by hand, so the timing is real
+rather than as fast as a person can click. Exactly **one** helper existed at
+every sample — before, immediately after the four toggles, five seconds
+later, and at rest — swapped once (97360 to 97380), with the final
+`--no-mute` matching the final Live state. Nothing stacked and nothing
+orphaned.
+
+That is the epoch mechanism doing its job: the intermediate acquisitions
+were overtaken and released their own taps via `releaseOwnTap()` instead of
+each leaving one behind. Four toggles producing four helpers would have been
+four muted taps on the machine at once.
+
+Still open, because both need a TCC dialog on screen and so cannot run
+unattended: Disconnect and a device pick while the dialog is up, and a deny
+on that dialog.
+
+**A note on method.** The remaining UI work was driven over
+`--remote-debugging-port`, clicking real elements by selector and reading
+`aria-pressed` back. It is more precise than screen coordinates and needs no
+Accessibility grant. It cannot touch native permission dialogs, which are
+not part of the page — those are exactly the cases left open above.
+
 **8 — PASS, and it measures what the default costs.** A genuinely cold
 profile (fresh `--user-data-dir`, `tccutil reset` of Microphone,
 ScreenCapture and AudioCapture) whose first action is System Audio, on the
