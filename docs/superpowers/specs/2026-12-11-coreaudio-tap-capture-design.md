@@ -1,0 +1,552 @@
+# Driverless system-audio capture with a Core Audio process tap
+
+**Date:** 2026-12-11
+**Status:** Proposed. Not approved, nothing built.
+**Written for:** a builder picking this up cold.
+
+---
+
+## Intent
+
+Replace the *mechanism* behind the app's existing System Audio capture with a Core
+Audio process tap, chosen automatically on the macOS versions that support it, and
+leave both existing capture paths working exactly as they are.
+
+The user-visible change is the absence of things: no Screen Recording prompt, no
+re-prompt on every start, no screen-capture pipeline running to deliver audio.
+There is no new button and no new choice.
+
+## Why now
+
+Audio reaches the app two ways today. Both work. Both have a tax.
+
+| Mode | Mechanism | Install cost | Permission | Known problems |
+|---|---|---|---|---|
+| `'device'` | `getUserMedia({ deviceId })` on BlackHole | user installs BlackHole, re-points system output in System Settings | none | the macOS volume slider can no longer reach the sink, so `deviceVolume.ts` pins it and `useCaptureCompensation` adds back up to 64 dB — a whole family of landmines documented in CLAUDE.md |
+| `'system'` | `getDisplayMedia` + Electron `loopbackWithMute` | none | **Screen Recording, re-asked every time capture starts** | "No input devices" after System Audio → Disconnect (open bug); no recovery path, because re-requesting pops the picker; needs `video: true` purely to get audio, and the video track is immediately thrown away |
+
+A process tap is a third mechanism with the *same semantics* as `'system'` — capture
+everything the OS plays, silence the captured sources, play our processed signal out
+— and it is better on every axis that matters:
+
+- One **System Audio Recording** grant instead of a Screen Recording prompt on every start.
+- No ScreenCaptureKit video pipeline running to deliver audio.
+- Re-acquirable without a picker, so it can use the device-return and stall-recovery
+  machinery that `'system'` mode is currently locked out of.
+- Exact process exclusion, by bundle ID on macOS 26+.
+
+It is already proven in this repository. `tools/coreaudio-tap-spike/` verified, on
+macOS 26.4.1 / Electron 33.4.11:
+
+| Capability | Result |
+|---|---|
+| Tap creation, no driver, no reboot | works |
+| Aggregate visible in Chromium `enumerateDevices()` | yes |
+| Audio through `getUserMedia` | **peak 0.8545** — exact match for the 28000/32768 test tone, so bit-accurate |
+| Mute sources while still capturing (`CATapMuted`) | yes, captures at 0.8545 while silencing output |
+| Exclude a process | yes, excluded process absent at peak 3e-11 |
+| Mute restored on clean teardown | yes |
+
+The spike's own framing question was *"can a tap replace BlackHole through the app's
+existing `getUserMedia({ deviceId })` path, unchanged?"* The answer it recorded is yes.
+
+---
+
+## Goals
+
+1. System Audio capture works on macOS 14.2+ with no Screen Recording permission and
+   no repeat prompts.
+2. The BlackHole path is untouched — not its behaviour, not its code, not its tests.
+3. `getDisplayMedia` remains the working fallback for macOS 11 through 14.1.
+4. The user makes no new choice. Selection is automatic, and failure falls back
+   silently to what works today.
+5. A crash can never leave the machine silent for more than a few seconds, and never
+   past the next login.
+
+## Non-goals
+
+- Removing BlackHole support, or reducing what it can do.
+- Removing the `getDisplayMedia` path.
+- Per-app sound profiles or per-process capture. Taps make these possible; they are a
+  separate project.
+- Any change to the audio graph, EQ, enhancer, effects, visualizer or DJ.
+- Signing or notarizing the app. It stays unsigned, per the standing decision.
+
+## Anti-goals — what makes this a failure even if it ships working
+
+1. **Any path where a crash leaves the user's Mac silent with no self-recovery.**
+   This is the entire risk of the project, and it has already happened once, on
+   2026-09-18, during the spike.
+2. **A capture path that reports healthy and delivers silence.** Two known shapes
+   here: the stream-0 trap and the leaked aggregate. "The device enumerates" and
+   "the track is live" are both things that stay true while nothing is delivered.
+3. **Wrong levels.** If a tap-backed capture is ever classified as a `'device'`
+   loopback, `useCaptureCompensation` adds back up to 64 dB of BlackHole attenuation
+   that never happened. Nothing errors; the visuals, the EQ activity bars, the
+   loudness tap and level matching are simply all wrong.
+4. **Destroying another application's tap.** Zoom, Audio Hijack, Loopback and every
+   screen recorder create taps now.
+
+---
+
+## Constraints
+
+- **macOS 14.2+ for taps.** `package.json` sets `minimumSystemVersion: "11.0"`, so a
+  real share of supported systems cannot use this. A fallback is mandatory, not a
+  nicety.
+- **CoreAudio needs native code.** This is a Swift helper under `build/helpers/`,
+  alongside `avvolume.swift` and `avwindow.swift`, spawned by main. It must be a
+  **universal binary** — `build.mac.target` ships x64 as well as arm64 and
+  extraResources are copied verbatim per arch.
+- **Tap-only aggregate.** Do not wire the output device in as a sub-device to anchor
+  the clock, the way Apple's sample does. That produces two input streams; Chromium
+  reads stream 0 and gets silence forever while handing back a `live`, unmuted track.
+  The spike calls this *"the difference between the approach working and appearing
+  impossible."*
+- **TCC attribution.** A bare CLI has no bundle, so the permission is attributed to
+  the parent process. In a shipped build the parent is the app bundle and this is
+  correct; running the helper from a terminal during development attributes it to the
+  terminal or IDE. Dev-only annoyance, but it will confuse someone.
+- **Process exclusion needs the process to be playing.** `TranslatePIDToProcessObject`
+  returns 0 for a silent process and tap creation fails with `'!obj'`. On macOS 26+
+  use `CATapDescription.bundleIDs` with `processRestoreEnabled` and avoid PIDs.
+- **CoreAudio publishes aggregates asynchronously.** The creating process may not see
+  its own aggregate in an immediate enumeration. Poll.
+- **Another session is active on branch `auto-dj`** in
+  `.claude/worktrees/overnight-learner`. This work must not assume `main` is current.
+
+---
+
+## Approaches
+
+Three were considered. The user asked for whichever is easiest for the user, and
+suggested auto-detection — so the pick below is the author's call, made on that
+steer, not a choice the user made between these.
+
+### A — A fourth source mode, `'tap'`
+
+`SourceMode` becomes `'none' | 'system' | 'device' | 'tap'`. The tap is its own
+first-class source the user can select.
+
+*For:* explicit. Every hook that branches on mode gets a visible new case, so the
+compensation and pinning hazards become compile-time questions rather than silent
+wrong answers. Matches the house convention of discriminated unions by `kind`.
+
+*Against:* a fourth capture concept the user has to understand and choose between,
+when the thing they want is "capture my Mac's sound." Three places branch on mode and
+each needs a new arm. Against the explicit steer toward auto-detection.
+
+### B — The tap becomes a second mechanism behind the existing `'system'` mode — **chosen**
+
+`SourceMode` is unchanged. `'system'` gains an internal mechanism discriminator,
+resolved at runtime: tap on macOS 14.2+, `getDisplayMedia` otherwise or on any
+failure. BlackHole stays `'device'`, untouched.
+
+*For:*
+- No new user-facing concept. One System Audio button, as now.
+- **The two dangerous hooks are already correct for a tap, with no new code.**
+  `useCaptureCompensation` returns 0 unless mode is `'device'` — *"System Audio is
+  captured from the apps themselves, ahead of any device's volume, so there is
+  nothing to add back"* — which is exactly true of a tap. `useSinkVolumePin` likewise
+  only pins for `'device'`, and a tap leaves the default output device alone. Anti-goal
+  3 is structurally avoided rather than defended against.
+- The semantics are identical, not merely similar: `loopbackWithMute` is already
+  "capture everything, silence the captured sources, exclude ourselves." That is a
+  global `.muted` tap excluding our own process, described in Electron's vocabulary.
+- Fallback is natural, because the thing it falls back to is the current implementation.
+
+*Against:* `'system'` means two mechanisms depending on macOS version, so a bug report
+is ambiguous until the mechanism is known. Mitigated by recording the live mechanism
+in state and in the presence log.
+
+### C — Ship the tap, drop `getDisplayMedia`
+
+*For:* one mechanism, no ambiguity.
+
+*Against:* breaks the app outright on macOS 11 through 14.1, against a declared
+`minimumSystemVersion` of 11.0. Rejected.
+
+**Chosen: B**, with A's discipline applied internally — the mechanism is modelled as a
+discriminated union even though it never reaches the UI, so exhaustiveness still
+catches a missing arm.
+
+---
+
+## Design
+
+### Mechanism selection
+
+```ts
+type SystemMechanism =
+  | { kind: 'tap'; aggregateDeviceId: string }
+  | { kind: 'displayMedia' };
+```
+
+Resolved when System Audio is switched on, in this order:
+
+1. Setting `systemCapture` is `'displayMedia'` → `displayMedia`. (Escape hatch; see
+   Release.)
+2. macOS < 14.2 → `displayMedia`.
+3. Ask main to create the tap. Success → `tap`, carrying the aggregate's Chromium
+   device id.
+4. Any failure — permission refused, creation error, aggregate never appears, no
+   audio within the probe window → `displayMedia`, with the reason logged.
+
+Step 4 is the one that matters. A tap that creates successfully and delivers silence
+must be treated as failure, not success. **Verify by counting bytes, never callbacks:**
+IOProcs fire at the correct rate with empty buffers, so "callbacks > 0" proves nothing.
+The spike's `--selftest` reports buffers, bytes, nil-data and samples separately for
+exactly this reason.
+
+### Module layout
+
+| File | Responsibility |
+|---|---|
+| `build/helpers/avtap.swift` | New. Universal binary. Creates and destroys the tap and its tap-only aggregate; holds them for its lifetime; sweeps strays by name before creating; destroys both on SIGTERM. Lifted from `tools/coreaudio-tap-spike/main.swift`, which already does all of this. |
+| `electron/captureTap.ts` | New. Spawns and supervises the helper, exposes create/destroy over IPC, owns the crash record, reports state. Modelled on `electron/captureVolume.ts`. |
+| `build/helpers/avtapwatch.swift` | New. The watchdog. See Safety. |
+| `src/audio/useAudioSource.ts` | `useSystemAudio` resolves a mechanism and, for `tap`, opens the aggregate with the existing `getUserMedia({ deviceId })` call. Everything downstream is unchanged. |
+| `src/types/api.d.ts` | The contract for the new IPC surface. |
+
+Nothing in `src/audio/useCaptureCompensation.ts`, `useSinkVolumePin.ts`,
+`useAudioEngine.ts`, `effectsGraph.ts` or anything under `src/dj/` changes. That is
+the main argument for approach B and should stay true; if a change to one of them
+becomes necessary, that is a signal the mechanism is being misclassified.
+
+### Recovery, which `'system'` does not have today
+
+`useAudioSource` currently says *"Only 'device' mode recovers. Re-requesting a
+'system' capture would pop the picker."* A tap-backed capture has no picker, so it
+**can** recover. Route a tap-backed `'system'` capture through the same stall
+watchdog and device-return machinery `'device'` uses.
+
+This is a real improvement and should be stated as such, not slipped in. It is also
+the most likely resolution of the open *"No input devices after System Audio →
+Disconnect"* bug, since that path stops involving `getDisplayMedia` entirely —
+**a hypothesis to verify, not a promise to make in the changelog.**
+
+### Lifecycle — keep the dangerous window small
+
+The tap exists only while System Audio capture is running. Created when it starts,
+destroyed when it stops, when Live goes off, and on app quit. Not for the app's
+lifetime.
+
+This is the cheapest risk reduction available: exposure drops from "the app is open"
+to "the feature is in use," for no added complexity.
+
+---
+
+## Safety
+
+A tap created `.muted` silences audio at the **process** level, upstream of every
+output device. A leaked one keeps doing that after the creating process is gone.
+Switching to AirPods or built-in speakers does not help; `osascript -e 'get volume
+settings'` reads normal, because the mute is not on the device. It presents as
+hardware failure.
+
+This is not hypothetical. It happened on 2026-09-18, and the cleanup of the day swept
+only aggregate devices and therefore reported *"0 leaked devices, output unmuted"*
+while a muted tap was still live and the machine was still silent. Aggregates and taps
+are separate object types with separate lifetimes; `AudioHardwareDestroyAggregateDevice`
+does not touch taps.
+
+The architecture requires `.muted` — silencing the original is the point — so this
+cannot be designed away. Four layers instead.
+
+**1. Sweep before create.** Enumerate `kAudioHardwarePropertyTapList`, destroy
+anything matching our tap name, then create. Matched **by name**, so other apps' taps
+survive. `destroyLeakedTaps(named:)` in the spike already does precisely this, and
+cross-process destruction is proven — that function's whole purpose is cleaning up
+after a previous, already-dead process. Sweep aggregates by UID too.
+
+**2. A crash record on disk, written before the tap is created.** Same pattern and
+same ordering discipline as `deviceVolume.ts` and `restoreStalePin()`: the record goes
+down *before* the machine is touched, and is swept at next launch. Keep that order.
+
+**3. A launchd watchdog — deferred past v1 (decided 2026-12-11).** Not built in the
+first release. The app is unsigned, so `SMAppService.agent` will not take it and the
+only route is writing a permanent plist into `~/Library/LaunchAgents` — a login item
+with no uninstall path, since this app is removed by dragging it to the Trash. It
+would also ship in a release where the feature is off by default, protecting against
+nothing. Layers 1, 2 and 4, plus a sweep at every app launch, cover every crash case
+except one: the app crashes and the user never reopens it. In v1 the feature is
+off by default with a single user, so that gap is accepted knowingly. The watchdog
+is a precondition for flipping the default on, not for shipping.
+
+The design it would take, when it is built: `avtapwatch`, registered with `RunAtLoad`
+and `KeepAlive` so launchd restarts it rather than us re-inventing a supervisor.
+
+It holds one invariant:
+
+> A tap named ours exists **if and only if** an `avtap` helper process is alive.
+
+It polls every 5 seconds — a property read, negligible cost. If the invariant is
+violated for two consecutive polls (the second poll removes the create/destroy race),
+it sweeps our taps by name and logs it. It never creates a tap, holds no audio state,
+and needs no permission, because destroying a tap requires none; only creating one
+does. **Keeping it stupid is the design.** A watchdog that can fail the way the thing
+it watches fails is not a watchdog.
+
+*Refinement, optional:* it may exit itself once no tap and no helper have been seen
+for several minutes, so it is not permanently resident, and be started again by the
+app. Only if the resident process is judged a problem.
+
+**4. Never SIGKILL anything holding a tap.** SIGTERM so teardown runs.
+`killStaleInstances()` in `main.ts` already SIGTERMs — it must stay that way, and this
+design is a second reason why. Add a comment there naming this, in the house style.
+
+### What recovery covers
+
+| Situation | Covered by |
+|---|---|
+| App or helper crashes, Mac still running | Watchdog, within ~10 s |
+| App crashes and the user never reopens it | Watchdog. **The only layer that reaches this case**, and it is the case where the user has concluded the app broke their Mac |
+| Watchdog itself dies | launchd `KeepAlive`; `RunAtLoad` sweeps at next login |
+| User logs out and back in | `RunAtLoad` sweep |
+| Kernel panic, power loss, hard reboot | Nothing runs, nothing needs to — taps live in `coreaudiod` and die with it |
+| `coreaudiod` restarts on its own | Same |
+
+The one scenario no watchdog can cover is the scenario that resolves itself.
+
+### Cost to be honest about
+
+A LaunchAgent is a login item. On macOS 13+ it appears in System Settings → General →
+Login Items, and the user can switch it off — silently removing the protection. The
+app should therefore not *depend* on the watchdog: layers 1, 2 and 4 must each stand
+on their own.
+
+---
+
+## Verification
+
+**`npm run check:tap`**, built in the shape of `check:sink-volume`, which exists for
+the same reason — it is the only other code in the app that can leave the machine
+worse than it found it.
+
+It must assert:
+
+1. A tap created, read and destroyed cleanly restores the mute state.
+2. **Real samples arrive**, at the expected amplitude, through `getUserMedia` on the
+   aggregate — not that a device enumerates, not that a track is `live`. Both of those
+   lie here. The spike's 28000/32768 tone and its 0.8545 expected peak are the model.
+3. The tap-only aggregate exposes exactly one input stream. This is the stream-0 trap,
+   and it is invisible to every other kind of check.
+4. A helper killed with SIGKILL leaves a tap, and sweep-before-create destroys it on
+   the next run.
+5. The watchdog destroys a stray within its poll window.
+6. A tap belonging to another app — created under a different name by the harness —
+   **survives** every sweep.
+7. Mechanism fallback: with taps forced unavailable, System Audio still works via
+   `getDisplayMedia`.
+
+**It makes sound, and it mutes the machine while it runs.** Document that at the top
+of the script and in CLAUDE.md's verification list, next to the existing warning on
+`check:sink-volume`. Do not run it while anyone is listening.
+
+Also required, per CLAUDE.md: `npm run typecheck`, and `npm run check:loudness-tap` if
+anything in the capture compensation or the graph is touched (it should not be, but
+the check is the proof).
+
+### Hardware walkthrough, before default-on
+
+No automated check covers these:
+
+- Permission prompt appears once and the grant persists across restarts.
+- A Mac below 14.2 falls back and still works.
+- Force-quitting the app mid-capture leaves audio working within ~10 s.
+- Bluetooth output, since the HAL lies about dB there and this path should not care —
+  confirm it genuinely does not.
+
+---
+
+## Release
+
+**Classification: `prompt`.** It needs a new macOS permission, it changes the
+behaviour of something that already works, and it is emphatically something a user
+should be able to skip if it goes wrong. All three independently force `prompt` under
+CLAUDE.md's rules.
+
+**Ship off by default.** A setting — `systemCapture: 'auto' | 'displayMedia'` —
+defaulting to `'displayMedia'` until `check:tap` is green and the hardware walkthrough
+is done. Then flip the default to `'auto'` in a later release and say so in the notes.
+The setting stays afterwards as the escape hatch, since the fallback path has to
+remain maintained anyway.
+
+Do not delete `tools/coreaudio-tap-spike/`. It is the only executable record of what
+was measured, and its README is the source of three constraints above.
+
+---
+
+## What is left to the builder
+
+Settled above: mechanism selection order, module layout, the four safety layers, the
+watchdog invariant, what `check:tap` asserts, classification, and the default-off
+rollout.
+
+Open to the builder's judgement:
+
+- The exact tap name and aggregate UID. They must be distinctive enough that
+  name-matching can never hit another app's tap, and stable across versions so an old
+  version's leak is swept by a new one.
+- Probe duration and sample threshold for "the tap is actually delivering."
+- Where the crash record lives under `userData`, and its format. Follow
+  `deviceVolume.ts`.
+- Whether `captureTap.ts` supervises the helper with a restart policy or simply
+  reports failure and lets the mechanism fall back. Falling back is simpler and is
+  the author's inclination.
+- Whether to take the watchdog's self-exit refinement or leave it resident.
+
+---
+
+## Settled after builder check (2026-12-11) — author's calls
+
+A fresh reviewer read this document cold and returned eight questions. Six are
+settled here. The remaining three are gating unknowns and have their own section
+below.
+
+**Live toggles recreate the tap.** `App.tsx` re-calls `useSystemAudio(playthrough)`
+on every Live transition, and mute is a creation-time property of
+`CATapDescription`. If it proves immutable on a live tap, a toggle destroys and
+recreates tap, aggregate and stream. That costs an audible gap — but today the same
+toggle re-runs `getDisplayMedia` and can raise a Screen Recording prompt, so
+recreation is still strictly better than what ships now. Live OFF stays tap-backed,
+with an unmuted tap, mirroring today's `loopback` vs `loopbackWithMute` split.
+
+**Continuous delivery monitoring is IN scope — reversed 2026-12-11 on measurement.**
+
+This was first scoped out, on the builder check's reasoning that separating a dead tap
+from a quiet passage needs a subsystem of its own. The endurance run shows that is
+backwards. During real silence the aggregate delivered its **full** frame rate with
+`peak` at exactly 0.00000; frame count is independent of what the music is doing.
+So the liveness test is a frames-per-second floor on the IOProc — content-independent,
+a handful of lines, no heuristics and no amplitude threshold to tune.
+
+Implement it as a counter on the capture path, with "no frames for N seconds while the
+capture is supposed to be running" routed into the same re-acquire the device path
+already uses. A tap-backed capture can re-acquire without a picker, which is what makes
+this worth having at all.
+
+Not yet validated against a genuinely dead tap — only against silence — so
+`check:tap` must assert it by killing the helper mid-read rather than by trusting the
+reasoning above.
+
+**The `systemCapture` setting is resolved at read time and never persisted by
+default.** Writing `'displayMedia'` eagerly on first run would mean the later flip
+to `'auto'` reaches nobody, because every existing user holds a stored value. Only
+an explicit user change is persisted. It gets a real control in `SettingsPanel`,
+because the escape hatch has to be reachable *while audio is broken* — a key in
+`av.settings.v3` with no UI is useless to the person it exists for.
+
+**Tap naming: shared prefix plus a liveness check.** A single fixed name makes a
+second instance sweep the first instance's live tap, and CLAUDE.md documents running
+a second copy with `--user-data-dir` as routine. A per-instance name breaks
+cross-version leak sweeping, which is safety layer 1. So: a stable prefix with the
+owning helper's pid, and a sweep that destroys only taps whose prefix matches **and**
+whose owner process is not alive. Both constraints hold.
+
+**The aggregate must not be allowed to become the default input device.** It has to
+be public for Chromium's audio service to read it — the spike proved a private
+aggregate yields silence — and a new public input appearing mid-session can be
+adopted as the system default, silently hijacking whatever another app is recording
+with. Read the default input before creating the aggregate, watch it, and put it back
+if it moves to ours. Same discipline as `deviceVolume.ts`: touch one device, always
+put it back.
+
+**Never fall back while a permission prompt is still open.** Tap creation can block on
+a modal TCC prompt. Falling back on a timeout would raise `getDisplayMedia`'s Screen
+Recording prompt on top of it — two dialogs from one button press, worse than today.
+Distinguish *denied* from *not yet answered*; only the former falls back.
+
+---
+
+## Gating unknowns — measure before planning
+
+These three are not decisions. They are facts nobody has, each cheaply measurable by
+extending `tools/coreaudio-tap-spike/`, and each capable of changing the shape or the
+worth of the project. **No implementation plan should be written before they are
+answered.**
+
+**1. Can we exclude our own playback below macOS 26? — ANSWERED 2026-12-11. Yes.**
+
+Measured with `tools/coreaudio-tap-spike/tapprobe --processes` and `--exclusion PID`
+against the running packaged app on macOS 26.4.1:
+
+| pid | process | bundle id | `isRunningOutput` | `TranslatePIDToProcessObject` |
+|---|---|---|---|---|
+| 87784 | Electron (main) | — | — | **object 0 — no CoreAudio presence at all** |
+| 87852 | Electron Helper | `com.omkar.audiovisualizer.helper` | **no** | **object 155** |
+| 87853 | Electron Helper (Plugin) | `com.omkar.audiovisualizer.helper.Plugin` | no | present in list |
+| 87863 | `avvolume` | *(none — bare CLI)* | no | present in list |
+
+The spike's gotcha was over-general. The precondition for translation is **not**
+"currently playing"; it is "registered with CoreAudio". The renderer helper holds a
+process object while idle and silent, so the ordering problem the builder check raised
+does not exist. **The macOS floor stays 14.2 and the project keeps its shape.**
+
+Two design consequences, both now settled:
+
+- **Exclude by bundle-id prefix, not by pid.** Enumerate
+  `kAudioHardwarePropertyProcessObjectList`, read `kAudioProcessPropertyBundleID` on
+  each, and exclude every object whose bundle id starts with the app's own prefix.
+  That covers the renderer and the plugin helper together, survives a helper restart,
+  needs no pid discovery in main, and works on 14.2 without the macOS 26 `bundleIDs`
+  API. The Electron main process must *not* be the exclusion target — it has no
+  CoreAudio object to exclude.
+- **Create the tap after our AudioContext exists.** What was measured is an
+  idle-but-*registered* helper. A helper that has never touched audio was not tested.
+  The app builds its graph at startup, so the natural order already satisfies this;
+  make it explicit rather than incidental.
+
+`CATapDescription.bundleIDs` and `processRestoreEnabled` both exist on 26.4.1 and
+remain the tidier route where available, but they are now an optimisation, not a
+dependency.
+
+**2. Does the TCC grant survive an update? — CANNOT be answered before implementation.**
+
+A bare CLI has no bundle, so macOS attributes System Audio Recording to the parent
+terminal. No command-line probe can tell us how a grant behaves for the packaged,
+unsigned app whose bundle `updateInstaller.ts` replaces wholesale. This moves from a
+gating unknown to a **release gate**: it must be measured on the first packaged build,
+across one real update cycle, and it blocks flipping the default to `'auto'` — not
+shipping the feature off by default. If the grant does not survive, Goal 1 fails and
+the feature stays opt-in while a different answer is found.
+
+**3. Does the tap-only aggregate survive device churn? — ANSWERED 2026-12-11. Yes,
+for an output-device switch.**
+
+A 90-second `tapprobe --endurance 90` run, with music playing and the output device
+changed partway through:
+
+```
+t=56s  samples=96256  peak=0.60378  streams=1  out=BlackHole 2ch
+t=57s  samples=96256  peak=0.21559  streams=1  out=MacBook Pro Speakers
+t=58s  samples=96256  peak=0.99800  streams=1  out=MacBook Pro Speakers
+...
+total samples=8679424 bytes=34717696 nilData=0
+seconds with no samples at all: 0
+```
+
+Delivery did not falter for a single second across the switch, including a switch
+*away from* BlackHole — so the tap is indifferent to which device, virtual or
+physical, the audio is heading for. `streams=1` held throughout, and `nilData=0`.
+
+Still untested: wake from sleep, and a sample-rate change. Neither blocks the plan;
+both belong in the hardware walkthrough.
+
+**A finding that changes a decision — sample count is content-independent.**
+
+At t=18–22 and t=33–46 the music was silent. The sample count stayed at its full
+~96 kHz-pair rate while `peak` fell to exactly 0.00000. That is the discrimination
+problem the builder check called hard, and it turns out to be easy in the opposite
+direction from the one assumed: **a silent passage still delivers frames; only a dead
+tap delivers none.** Amplitude is useless as a liveness signal and frame count is
+nearly perfect.
+
+See the revision to the continuous-monitoring decision in the settled-calls section.
+
+---
+
+Each gating item was a few hours of spike work against code that already existed, and
+each was cheaper to answer here than to discover mid-implementation. The probe lives
+at `tools/coreaudio-tap-spike/tapprobe.swift`; its `--mutability` mode is written but
+was deliberately not run, because it is the one mode that briefly mutes the machine.
