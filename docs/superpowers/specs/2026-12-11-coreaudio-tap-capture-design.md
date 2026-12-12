@@ -402,8 +402,15 @@ is here because a reviewer or a measurement found that no check could reach it.
 ### Walkthrough results — measured 2026-12-12 on macOS 26.4.1, Electron 33
 
 Run against the packaged build from `npm run build:unpack`, with Live OFF
-throughout so every tap was created `--no-mute`. Items 1 and 6 to 15 are
-still open.
+throughout so every tap was created `--no-mute`, except item 1, which is
+the one test that must create a muted tap. Items 6 to 15 are still open.
+
+**1 — PASS.** A tap created `--mute` by the real packaged helper silenced
+the machine for the ~6 s it was held, and SIGTERM restored sound with no
+intervention. `AV Capture 90417` and its aggregate were both gone when the
+lists were read back from a separate process. This is the property that is
+proven by nothing automated, deliberately, so that `check:tap` can run while
+someone is listening — it has to be re-measured by hand.
 
 **2 and 3 — PASS.** `enumerateDevices()` in a hidden Electron window, fresh
 `--user-data-dir`, no media grant, returned real 64-hex `deviceId`s and
