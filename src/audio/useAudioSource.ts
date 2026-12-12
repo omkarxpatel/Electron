@@ -37,10 +37,15 @@ export type SourceMode = 'none' | 'system' | 'device';
  * silence the captured sources while Live is on, exclude ourselves — so the
  * tap is a second mechanism behind 'system' rather than a fourth SourceMode.
  * That is load-bearing, not tidiness: useCaptureCompensation adds nothing
- * back and useSinkVolumePin pins nothing unless the mode is 'device', and
- * both of those answers are already correct for a tap. A tap-backed capture
- * classified as a device loopback would have up to 64 dB of BlackHole
- * attenuation added back that never happened, and nothing would error.
+ * back unless the mode is 'device', which is already the right answer for a
+ * tap — a tap captures the apps themselves, ahead of any device's volume,
+ * exactly as the getDisplayMedia path does. A tap-backed capture classified
+ * as a device loopback would have up to 64 dB of BlackHole attenuation added
+ * back that never happened, and nothing would error.
+ *
+ * useSinkVolumePin carries NO mode gate — it pins whenever Live is on with
+ * an explicit sink, which is what it already does for today's 'system'
+ * captures, and this mechanism does not change that either way.
  */
 export type SystemMechanism =
   | { kind: 'tap'; aggregateDeviceId: string }
@@ -90,6 +95,19 @@ function describeTapState(state: TapState): string {
   }
 }
 
+/** Ends the open settleTapState() wait, if there is one. Because that wait
+ *  has no timeout by design, a dialog nobody answers would otherwise leave a
+ *  listener and a promise behind for the rest of the session — including
+ *  past the unmount that was supposed to end this capture. */
+let cancelTapWait: (() => void) | null = null;
+
+/** The epoch whose call created the tap main is holding. Main keeps at most
+ *  one helper, so a call that comes back to find itself stale uses this to
+ *  tell its own tap from one a newer call has since made: stopping that one
+ *  would silence the capture that replaced it. Epochs start at 1 and never
+ *  repeat, so a match is proof rather than a coincidence. */
+let tapOwnerEpoch = 0;
+
 /**
  * Wait for the tap to reach a state that decides anything.
  *
@@ -99,45 +117,88 @@ function describeTapState(state: TapState): string {
  * of the one already on screen — two permission dialogs from one button
  * press, which is worse than the behaviour this mechanism exists to remove.
  * So there is deliberately no timeout, and only a terminal state resolves.
+ * Cancelling is not a timeout: it happens when this capture has already been
+ * abandoned, and it resolves to `idle` rather than to a failure.
  */
 async function settleTapState(state: TapState): Promise<TapState> {
   if (state.kind !== 'starting') return state;
   return new Promise<TapState>((resolve) => {
+    // A wait that is still open when a newer one starts is already stale.
+    cancelTapWait?.();
+    const finish = (): void => {
+      off();
+      cancelTapWait = null;
+    };
     const off = window.api.captureTap.onState((next) => {
       if (next.kind === 'starting') return;
-      off();
+      finish();
       resolve(next);
     });
+    cancelTapWait = () => {
+      finish();
+      resolve({ kind: 'idle' });
+    };
   });
+}
+
+/** The audioinput ids Chromium lists right now. Snapshotted before the tap
+ *  is created so the aggregate can be identified by what is NEW afterwards. */
+async function listInputDeviceIds(): Promise<Set<string>> {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return new Set(devices.filter((d) => d.kind === 'audioinput').map((d) => d.deviceId));
+}
+
+/** The CoreAudio name avtap gives the aggregate, rebuilt from the UID — the
+ *  only half of the pair that crosses IPC. */
+function aggregateName(aggregateUid: string): string | null {
+  if (!aggregateUid.startsWith(TAP_AGGREGATE_UID_PREFIX)) return null;
+  const pid = aggregateUid.slice(TAP_AGGREGATE_UID_PREFIX.length);
+  if (!/^\d+$/.test(pid)) return null;
+  return `${TAP_AGGREGATE_NAME_PREFIX} ${pid}`;
+}
+
+/** Chromium decorates the names it is given — "BlackHole 2ch" arrives as
+ *  "Default - BlackHole 2ch (Virtual)" — so this is containment, ONE way,
+ *  and the pid has to end where the name does. "AV Capture 12345" contains
+ *  "AV Capture 123", so either a looser match or the reverse one would let a
+ *  leaked aggregate from pid 123 answer for a live helper at 12345, and that
+ *  pid is the only thing telling the two apart. */
+function labelIsAggregate(label: string, name: string): boolean {
+  const at = label.indexOf(name);
+  return at >= 0 && !/^\d/.test(label.slice(at + name.length));
 }
 
 /**
  * The aggregate's id in Chromium's device list.
  *
- * Matched by NAME, because Chromium's deviceIds are per-origin salted hashes
- * with no route back to a CoreAudio device — the same reason deviceVolume.ts
- * and useCaptureCompensation match on labels. Containment either way, since
- * Chromium decorates what it is given: "BlackHole 2ch" arrives as
- * "Default - BlackHole 2ch (Virtual)".
+ * Identified by SET DIFFERENCE — the audioinput that was not there before
+ * the tap was made. Chromium's deviceIds are per-origin salted hashes with
+ * no route back to a CoreAudio device, so there is nothing to look the UID
+ * up by; and matching on the label instead cannot be relied on, because
+ * labels stay empty until the origin holds a media grant. Requiring one
+ * would turn this mechanism off for everyone who has never given the app a
+ * microphone — after they had already answered the System Audio Recording
+ * prompt, and with the Screen Recording prompt still to come.
  */
-async function findAggregateDeviceId(aggregateUid: string): Promise<string | null> {
-  if (!aggregateUid.startsWith(TAP_AGGREGATE_UID_PREFIX)) return null;
-  const pid = aggregateUid.slice(TAP_AGGREGATE_UID_PREFIX.length);
-  // The pid is the half that keeps this off an older version's leaked
-  // aggregate, which carries the same prefix and may still be listed.
-  if (!/^\d+$/.test(pid)) return null;
-  const name = `${TAP_AGGREGATE_NAME_PREFIX} ${pid}`;
-
+async function findAggregateDeviceId(
+  aggregateUid: string,
+  before: ReadonlySet<string>,
+): Promise<string | null> {
+  const name = aggregateName(aggregateUid);
   const deadline = Date.now() + AGGREGATE_POLL_TIMEOUT_MS;
   for (;;) {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const match = devices.find(
-      (d) =>
-        d.kind === 'audioinput' &&
-        d.label.length > 0 &&
-        (d.label.includes(name) || name.includes(d.label)),
+    const inputs = (await navigator.mediaDevices.enumerateDevices()).filter(
+      (d) => d.kind === 'audioinput',
     );
-    if (match) return match.deviceId;
+    const fresh = inputs.filter((d) => !before.has(d.deviceId));
+    // A label, when there is one, is the better evidence and settles a tie.
+    const named = name === null ? undefined : fresh.find((d) => labelIsAggregate(d.label, name));
+    if (named) return named.deviceId;
+    // Nothing else appeared in between, so the one new input is the one we
+    // asked for. Two at once — someone plugged a mic in — is not guessable,
+    // and guessing wrong opens that microphone, so keep waiting for a label
+    // to tell them apart instead.
+    if (fresh.length === 1) return fresh[0].deviceId;
     if (Date.now() >= deadline) return null;
     await new Promise((resolve) => window.setTimeout(resolve, AGGREGATE_POLL_INTERVAL_MS));
   }
@@ -152,18 +213,17 @@ async function findAggregateDeviceId(aggregateUid: string): Promise<string | nul
  * the fallback on the refusal kind would mean a refusal reported any other
  * way never falls back at all, and System Audio would simply stop working
  * with nothing to explain it.
+ *
+ * It never stops a tap itself. The caller knows whether its epoch still owns
+ * the capture, and a stop issued by a call that has been overtaken would
+ * destroy the tap belonging to the one that overtook it.
  */
 async function resolveSystemMechanism(
   capture: SystemCapture,
   mute: boolean,
+  epoch: number,
 ): Promise<SystemMechanism> {
-  if (capture !== 'auto') {
-    // Not just "don't make one": the setting can change between captures, and
-    // a tap left over from the last one keeps muting the machine while
-    // nothing reads from it.
-    stopTap();
-    return { kind: 'displayMedia' };
-  }
+  if (capture !== 'auto') return { kind: 'displayMedia' };
   // Taps are macOS-only. The 14.2 floor is NOT checked here: Chromium freezes
   // the macOS version it reports to the page, so the renderer cannot read it.
   // The helper knows, and answers `unsupported`, which falls back below.
@@ -176,9 +236,15 @@ async function resolveSystemMechanism(
     // happen here. Today's getDisplayMedia path re-runs (and can re-prompt)
     // on the same toggle, so recreating is not a regression.
     await window.api.captureTap.stop();
+    // Taken after that stop and before the create, so the previous capture's
+    // aggregate is not mistaken for this one's.
+    const before = await listInputDeviceIds();
     const state = await settleTapState(await window.api.captureTap.start({ muted: mute }));
     if (state.kind === 'ready') {
-      const aggregateDeviceId = await findAggregateDeviceId(state.aggregateUid);
+      // Claimed as soon as the tap exists, not once it is usable: a tap this
+      // call made and cannot use is still a tap this call has to hand back.
+      tapOwnerEpoch = epoch;
+      const aggregateDeviceId = await findAggregateDeviceId(state.aggregateUid, before);
       if (aggregateDeviceId !== null) return { kind: 'tap', aggregateDeviceId };
       // A tap nothing can address is the same dead end as no tap at all.
       console.warn(
@@ -192,7 +258,6 @@ async function resolveSystemMechanism(
     // main refused the call.
     console.warn('audioSource: could not ask for a capture tap', err);
   }
-  stopTap();
   return { kind: 'displayMedia' };
 }
 
@@ -341,6 +406,16 @@ export function useAudioSource(systemCapture?: SystemCapture) {
   const systemCaptureRef = useRef(resolveSystemCapture({ systemCapture }));
   systemCaptureRef.current = resolveSystemCapture({ systemCapture });
 
+  /* Which acquisition the app is currently waiting on. Every entry point
+   * bumps it, so a call that comes back to find the world has moved on swaps
+   * nothing and starts nothing. Without it, clicking Disconnect while a tap
+   * start is pending — the button stays enabled while `busy` only disables
+   * the System Audio one — stops the helper, the pending call reads the
+   * `idle` that follows as a failure, and getDisplayMedia raises a Screen
+   * Recording prompt in answer to a click that meant "stop capturing",
+   * before setting the mode back to 'system'. */
+  const epochRef = useRef(0);
+
   // Keep latest stream in a ref so unmount can stop it without effects re-firing.
   const streamRef = useRef<MediaStream | null>(null);
   streamRef.current = state.stream;
@@ -348,6 +423,17 @@ export function useAudioSource(systemCapture?: SystemCapture) {
   useEffect(() => {
     return () => {
       streamRef.current?.getTracks().forEach((t) => t.stop());
+      // The renderer going away does NOT take the tap with it — main's
+      // helper holds it, and stopCaptureTapOnQuit only fires on quit. On a
+      // reload nothing restarts a 'system' capture (useAutoSelectDevices
+      // deliberately does not), so nothing would ever stop it again. The
+      // logo in the top left is a reload button, shipped so people could
+      // recover a stuck UI: without this, reaching for that recovery while
+      // Live is on leaves a muted tap silencing the whole machine until the
+      // app is quit, and it reads as hardware failure.
+      epochRef.current += 1;
+      cancelTapWait?.();
+      stopTap();
     };
   }, []);
 
@@ -374,9 +460,29 @@ export function useAudioSource(systemCapture?: SystemCapture) {
    *              to play normally and we only visualize.
    */
   const useSystemAudio = useCallback(async (mute = false) => {
+    const epoch = ++epochRef.current;
+    /** Whether anything should still act on this call's behalf. */
+    const current = (): boolean => epoch === epochRef.current;
+    /** Hand back a tap this call made, but only while it is still the live
+     *  one: main holds a single helper, so a stale stop would destroy the
+     *  tap of whichever call overtook this one. */
+    const releaseOwnTap = (): void => {
+      if (tapOwnerEpoch === epoch) stopTap();
+    };
+
     setState((s) => ({ ...s, busy: true, error: null }));
     try {
-      const mechanism = await resolveSystemMechanism(systemCaptureRef.current, mute);
+      const mechanism = await resolveSystemMechanism(systemCaptureRef.current, mute, epoch);
+      if (!current()) {
+        releaseOwnTap();
+        return;
+      }
+      // Nothing of ours should be left holding a tap on this path: either
+      // the setting said not to make one, or the one we made is no use, and
+      // a leftover from the previous capture mutes the machine while nothing
+      // reads from it.
+      if (mechanism.kind !== 'tap') stopTap();
+
       let stream: MediaStream | null = null;
       if (mechanism.kind === 'tap') {
         try {
@@ -391,11 +497,21 @@ export function useAudioSource(systemCapture?: SystemCapture) {
         }
       }
       if (stream === null) stream = await openLoopbackStream(mute);
+      if (!current()) {
+        // The capture arrived after the world moved on. Hand it back instead
+        // of swapping it in over whatever replaced it.
+        stream.getTracks().forEach((t) => t.stop());
+        releaseOwnTap();
+        return;
+      }
 
       swap(stream);
       remember('system', null);
       setState((s) => ({ ...s, mode: 'system', deviceId: null, busy: false }));
     } catch (err) {
+      // A newer acquisition owns `busy` and the error slot now, so a stale
+      // failure must not write over them.
+      if (!current()) return;
       const message = err instanceof Error ? err.message : String(err);
       setState((s) => ({ ...s, busy: false, error: message }));
     }
@@ -407,6 +523,9 @@ export function useAudioSource(systemCapture?: SystemCapture) {
    *  the caller instead. */
   const useDevice = useCallback(
     async (deviceId: string): Promise<boolean> => {
+      // Whatever system capture may be in flight is no longer what the app
+      // is doing; see epochRef.
+      epochRef.current += 1;
       setState((s) => ({ ...s, busy: true, error: null }));
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -610,13 +729,21 @@ export function useAudioSource(systemCapture?: SystemCapture) {
   });
 
   const disconnect = useCallback(() => {
+    // Before anything else: a capture still being acquired must not come
+    // back and undo this by swapping its stream in and setting the mode to
+    // 'system'. A pending one also still owns the dialog it may be behind.
+    epochRef.current += 1;
+    cancelTapWait?.();
     swap(null);
     // The tap exists only while a capture does. Disconnecting with one still
     // running leaves a muted tap holding the whole machine silent, with
     // nothing on screen that even claims to be capturing.
     stopTap();
     remember('none', null);
-    setState((s) => ({ ...s, mode: 'none', deviceId: null, error: null }));
+    // `busy` is cleared here because the acquisition that set it is now
+    // stale and will return without touching it, which would otherwise
+    // leave the System Audio button disabled for the rest of the session.
+    setState((s) => ({ ...s, mode: 'none', deviceId: null, error: null, busy: false }));
   }, [swap]);
 
   return {
