@@ -489,6 +489,25 @@ com.omkar.audiovisualizer` was in play. This is the stdin-EOF watcher doing
 the only job that can save a force-quit, and it is why `killStaleInstances()`
 escalating to SIGKILL is survivable. Run unmuted; the muted case is open.
 
+**8 — PASS, and it measures what the default costs.** A genuinely cold
+profile (fresh `--user-data-dir`, `tccutil reset` of Microphone,
+ScreenCapture and AudioCapture) whose first action is System Audio, on the
+**shipped `displayMedia` default**:
+
+1. Microphone dialog.
+2. Screen Recording, in the *"Open System Settings"* form — macOS will not
+   grant ScreenCaptureKit inline, so there is no Allow button to press.
+3. **"Error starting capture"**. The feature does not work until the user
+   leaves the app, finds Privacy & Security, and adds it by hand.
+
+`replayd` was touched 28 times and no tap was made. None of this is caused
+by this work — it is what the `displayMedia` path has always done on a cold
+machine. Set beside the `auto` measurement above, where the same cold start
+cost exactly one Microphone *Allow* and then worked, it is the clearest
+argument for flipping the default: the tap does not make System Audio
+better so much as it makes a first run succeed at all without a detour
+through System Settings.
+
 **TCC attribution is a sharper trap than the constraint at line 106 says.**
 A build launched from a shell inside an IDE is attributed to the IDE:
 `responsible={identifier=com.microsoft.VSCode}`, with the app riding
