@@ -890,12 +890,72 @@ ipcMain.on('sink-volume:get-state', (event) => {
 /**
  * Core Audio tap capture, see electron/captureTap.ts. The helper is only ever
  * stopped with SIGTERM, so its teardown runs.
+ *
+ * The tap is held on behalf of the webContents that asked for it, the same
+ * shape as the learner hold above and for a worse version of the same
+ * reason. A renderer crash or a logo-button reload restarts the page with no
+ * memory of the tap, and a reload runs no React cleanup — so the renderer's
+ * own teardown, which covers unmount, never runs on that path. A tap created
+ * while Live is on is a MUTED tap: it silences the machine upstream of every
+ * output device, survives switching outputs, and would stay that way until
+ * the app quits, reading as hardware failure. Every release funnels through
+ * releaseCaptureTap.
  */
-ipcMain.handle('capture-tap:start', (_event, opts: unknown) => {
+type CaptureTapNavigation = { isMainFrame: boolean; isSameDocument: boolean };
+type CaptureTapHold = {
+  owner: Electron.WebContents;
+  onGone: () => void;
+  onNavigate: (details: CaptureTapNavigation) => void;
+};
+let captureTapHold: CaptureTapHold | null = null;
+
+function releaseCaptureTap(): Promise<void> {
+  const hold = captureTapHold;
+  if (hold !== null) {
+    captureTapHold = null;
+    const { owner } = hold;
+    // A destroyed owner has no listeners to remove; touching it throws.
+    if (!owner.isDestroyed()) {
+      owner.removeListener('destroyed', hold.onGone);
+      owner.removeListener('render-process-gone', hold.onGone);
+      owner.removeListener('did-start-navigation', hold.onNavigate);
+    }
+  }
+  return stopCaptureTap();
+}
+
+async function holdCaptureTapFor(sender: Electron.WebContents): Promise<void> {
+  // The same owner starting again is left alone, so listeners never stack.
+  if (captureTapHold !== null) {
+    if (captureTapHold.owner === sender) return;
+    // Another live page owns it. Stop its tap before taking over, so one
+    // helper is never adopted by a page that did not start it.
+    await releaseCaptureTap();
+  }
+  const onGone = (): void => void releaseCaptureTap();
+  const onNavigate = (details: CaptureTapNavigation): void => {
+    if (details.isMainFrame && !details.isSameDocument) void releaseCaptureTap();
+  };
+  captureTapHold = { owner: sender, onGone, onNavigate };
+  sender.on('destroyed', onGone);
+  sender.on('render-process-gone', onGone);
+  sender.on('did-start-navigation', onNavigate);
+}
+
+ipcMain.handle('capture-tap:start', async (event, opts: unknown) => {
   const muted = (opts as { muted?: unknown } | null)?.muted === true;
+  await holdCaptureTapFor(event.sender);
   return startCaptureTap({ muted });
 });
-ipcMain.handle('capture-tap:stop', () => stopCaptureTap());
+ipcMain.handle('capture-tap:stop', (event) => {
+  // Giving the tap up gives the hold up with it. Otherwise a page that has
+  // stopped capturing would still stop a tap on its next reload — by then
+  // possibly one that something else started.
+  if (captureTapHold !== null && captureTapHold.owner === event.sender) {
+    return releaseCaptureTap();
+  }
+  return stopCaptureTap();
+});
 
 /**
  * How far the slider has turned down the input we record — see

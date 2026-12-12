@@ -178,7 +178,13 @@ export async function startCaptureTap(opts: { muted: boolean }): Promise<TapStat
   // Nothing below awaits before the spawn, so the check stays true.
   while (helper) {
     if (stopRequested && exited) await exited;
-    else return state;
+    // Reported as a failure rather than as this helper's state, and without
+    // touching that state. A caller handed someone else's `starting` or
+    // `ready` would believe it owns the tap, and later hand back a tap that
+    // belongs to whoever did start it — stopping a capture that is live.
+    // The caller falls back instead, which is the honest answer: it has no
+    // tap of its own.
+    else return { kind: 'failed', message: 'another caller already holds the capture tap' };
   }
 
   // Before the helper exists. Without a record on disk there is nothing to

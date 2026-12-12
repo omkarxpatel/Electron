@@ -101,12 +101,25 @@ function describeTapState(state: TapState): string {
  *  past the unmount that was supposed to end this capture. */
 let cancelTapWait: (() => void) | null = null;
 
+/** Acquisition epochs, handed out from here rather than from the hook, so an
+ *  ErrorBoundary remount cannot restart the count at 1 and collide with a
+ *  call still in flight from the instance it replaced. */
+let nextEpoch = 1;
+
 /** The epoch whose call created the tap main is holding. Main keeps at most
  *  one helper, so a call that comes back to find itself stale uses this to
  *  tell its own tap from one a newer call has since made: stopping that one
- *  would silence the capture that replaced it. Epochs start at 1 and never
- *  repeat, so a match is proof rather than a coincidence. */
+ *  would silence the capture that replaced it. Claimed monotonically
+ *  (`claimTap`), because an older call's claim landing late would otherwise
+ *  let it hand back a newer call's live tap. */
 let tapOwnerEpoch = 0;
+
+/** Record that this epoch's call made the tap, unless a newer one already
+ *  has. Ordering is not guaranteed: two calls can settle on the same helper,
+ *  and the slower one is not the owner. */
+function claimTap(epoch: number): void {
+  if (epoch > tapOwnerEpoch) tapOwnerEpoch = epoch;
+}
 
 /**
  * Wait for the tap to reach a state that decides anything.
@@ -194,11 +207,17 @@ async function findAggregateDeviceId(
     // A label, when there is one, is the better evidence and settles a tie.
     const named = name === null ? undefined : fresh.find((d) => labelIsAggregate(d.label, name));
     if (named) return named.deviceId;
-    // Nothing else appeared in between, so the one new input is the one we
-    // asked for. Two at once — someone plugged a mic in — is not guessable,
-    // and guessing wrong opens that microphone, so keep waiting for a label
-    // to tell them apart instead.
-    if (fresh.length === 1) return fresh[0].deviceId;
+    // Only devices that have NOT told us what they are can be ours by
+    // elimination. A fresh input carrying a label that fails the match is
+    // somebody else's — AirPods or a headset connecting while the permission
+    // dialog was on screen, which is a window several seconds wide — and
+    // counting it would hand an `exact` request a microphone. With Live on
+    // that is the room played back out of the speakers.
+    const unnamed = fresh.filter((d) => d.label.length === 0);
+    // Nothing else unidentified appeared in between, so the one new input is
+    // the one we asked for. Two at once is not guessable, so keep polling in
+    // case a label arrives to tell them apart.
+    if (unnamed.length === 1) return unnamed[0].deviceId;
     if (Date.now() >= deadline) return null;
     await new Promise((resolve) => window.setTimeout(resolve, AGGREGATE_POLL_INTERVAL_MS));
   }
@@ -243,7 +262,7 @@ async function resolveSystemMechanism(
     if (state.kind === 'ready') {
       // Claimed as soon as the tap exists, not once it is usable: a tap this
       // call made and cannot use is still a tap this call has to hand back.
-      tapOwnerEpoch = epoch;
+      claimTap(epoch);
       const aggregateDeviceId = await findAggregateDeviceId(state.aggregateUid, before);
       if (aggregateDeviceId !== null) return { kind: 'tap', aggregateDeviceId };
       // A tap nothing can address is the same dead end as no tap at all.
@@ -431,7 +450,7 @@ export function useAudioSource(systemCapture?: SystemCapture) {
       // recover a stuck UI: without this, reaching for that recovery while
       // Live is on leaves a muted tap silencing the whole machine until the
       // app is quit, and it reads as hardware failure.
-      epochRef.current += 1;
+      epochRef.current = nextEpoch++;
       cancelTapWait?.();
       stopTap();
     };
@@ -460,7 +479,7 @@ export function useAudioSource(systemCapture?: SystemCapture) {
    *              to play normally and we only visualize.
    */
   const useSystemAudio = useCallback(async (mute = false) => {
-    const epoch = ++epochRef.current;
+    const epoch = (epochRef.current = nextEpoch++);
     /** Whether anything should still act on this call's behalf. */
     const current = (): boolean => epoch === epochRef.current;
     /** Hand back a tap this call made, but only while it is still the live
@@ -490,10 +509,20 @@ export function useAudioSource(systemCapture?: SystemCapture) {
         } catch (err) {
           // The tap was made and then could not be read from — the same dead
           // end as never making one, so it falls back like every other
-          // failure. The tap itself has to go with it: a muted one left
-          // running keeps the machine silent.
-          stopTap();
+          // failure. OUR tap goes with it, and only ours: destroying the
+          // aggregate is exactly what makes an `exact` request reject, so
+          // the likeliest reason to be here at all is that a newer call has
+          // already replaced the tap with one of its own.
+          releaseOwnTap();
           console.warn('audioSource: opening the tap aggregate failed', err);
+        }
+        if (!current()) {
+          // Falling back from here would raise the Screen Recording prompt
+          // for a capture nobody is waiting for any more — the two-dialog
+          // outcome, reached from the other end.
+          stream?.getTracks().forEach((t) => t.stop());
+          releaseOwnTap();
+          return;
         }
       }
       if (stream === null) stream = await openLoopbackStream(mute);
@@ -525,7 +554,7 @@ export function useAudioSource(systemCapture?: SystemCapture) {
     async (deviceId: string): Promise<boolean> => {
       // Whatever system capture may be in flight is no longer what the app
       // is doing; see epochRef.
-      epochRef.current += 1;
+      epochRef.current = nextEpoch++;
       setState((s) => ({ ...s, busy: true, error: null }));
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -732,7 +761,7 @@ export function useAudioSource(systemCapture?: SystemCapture) {
     // Before anything else: a capture still being acquired must not come
     // back and undo this by swapping its stream in and setting the mode to
     // 'system'. A pending one also still owns the dialog it may be behind.
-    epochRef.current += 1;
+    epochRef.current = nextEpoch++;
     cancelTapWait?.();
     swap(null);
     // The tap exists only while a capture does. Disconnecting with one still
