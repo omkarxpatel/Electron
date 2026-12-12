@@ -444,10 +444,16 @@ built on the same Electron binary presents the same cdhash.
 **NEW — first run still raises a Screen Recording prompt.** On a profile with
 no prior grants, selecting System Audio raised **two** dialogs, Microphone
 and Screen Recording. `replayd` (ScreenCaptureKit) was touched 14 times
-against `Electron`: the tap path needs Microphone for `getUserMedia` on the
-aggregate, that dialog was still unanswered, the tap path failed, and the
-`displayMedia` fallback fired and asked for Screen Recording. Every later
-capture used the tap alone, with zero `replayd` involvement.
+against `Electron`, and every later capture used the tap alone with zero
+`replayd` involvement.
+
+**Why the fallback ran on that first attempt is NOT established.** The tap
+path needs Microphone for `getUserMedia` on the aggregate, so the ordering
+invites the explanation that the tap path failed while that dialog was
+unanswered — but `getUserMedia` normally waits for the dialog rather than
+rejecting, and the session that measured this also had an auto-start capture
+at launch that could account for it on its own. Reproduce on a fresh profile
+with `tccutil reset` and read the order before changing any code.
 
 Goal 1 therefore holds from the second run onward but **not on first run**,
 which is the run that forms the user's impression of what this app demands.
