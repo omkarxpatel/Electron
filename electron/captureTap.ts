@@ -23,7 +23,7 @@
  */
 
 import { app } from 'electron';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import {
   closeSync,
   existsSync,
@@ -74,8 +74,9 @@ interface TapRecord {
 interface HelperLine {
   kind?: string;
   aggregateUid?: string;
+  /** Stable discriminator. The message is prose and is never matched. */
+  code?: string;
   message?: string;
-  permission?: boolean;
 }
 
 let state: TapState = { kind: 'idle' };
@@ -170,9 +171,12 @@ export async function startCaptureTap(opts: { muted: boolean }): Promise<TapStat
     setState({ kind: 'unsupported', reason: 'process taps are macOS only' });
     return state;
   }
-  if (helper) {
-    // A helper that is being stopped has to finish first: two live helpers
-    // would be two taps, and the second one's sweep must not meet the first.
+  // A helper that is being stopped has to finish first: two live helpers
+  // would be two taps. A loop, not an if: two callers can both be waiting on
+  // the same exit, and the one that resumes second must see the first's new
+  // helper and return, not spawn over it and orphan it from supervision.
+  // Nothing below awaits before the spawn, so the check stays true.
+  while (helper) {
     if (stopRequested && exited) await exited;
     else return state;
   }
@@ -209,7 +213,7 @@ export async function startCaptureTap(opts: { muted: boolean }): Promise<TapStat
   const settled = new Promise<void>((resolve) => {
     settle = resolve;
   });
-  exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  exited = new Promise<void>((resolve) => child.once('close', () => resolve()));
 
   if (typeof child.pid === 'number') {
     try {
@@ -250,18 +254,23 @@ export async function startCaptureTap(opts: { muted: boolean }): Promise<TapStat
     settle();
   });
 
-  child.on('exit', (code, signal) => {
+  // 'close', not 'exit': 'exit' can fire before stdout has drained, and the
+  // helper's last line (a permission refusal) would then arrive after the
+  // state had already been decided as a generic failure.
+  child.on('close', (code, signal) => {
     // Exit 0 means the helper read the tap list back and the tap was gone.
     // Anything else, including death by signal, could mean a tap survived,
     // so the record stays for the next launch's sweep.
     if (code === 0) clearRecord();
+    else sweepAfterDeadHelper();
     if (helper !== child) return;
     helper = null;
     if (stopRequested) {
       setState({ kind: 'idle' });
     } else if (state.kind === 'starting' || state.kind === 'ready') {
       // No restart: the renderer owns mechanism selection and falls back.
-      // Audio did not stop when the helper did, so this is only a report.
+      // Audio did not stop when the helper did. The cleanup obligation is
+      // met by sweepAfterDeadHelper() on a non-zero exit, not by this state.
       setState({
         kind: 'failed',
         message: `the capture helper exited unexpectedly (${signal ?? `code ${code}`})`,
@@ -272,6 +281,22 @@ export async function startCaptureTap(opts: { muted: boolean }): Promise<TapStat
 
   await settled;
   return state;
+}
+
+/** The helper died without confirming its teardown, so a tap may be live,
+ *  and in production it is a MUTED one: the machine stays silent until it is
+ *  destroyed. Waiting for the next launch would leave it that way for the
+ *  rest of the session. The owner is dead now, so the helper's dead-pid rule
+ *  will destroy the tap rather than skip it. The record is cleared only if
+ *  the sweep succeeded and no newer helper has taken the record over. */
+function sweepAfterDeadHelper(): void {
+  execFile(helperPath('avtap'), ['sweep'], { timeout: SWEEP_TIMEOUT_MS }, (err) => {
+    if (err) {
+      console.warn('[captureTap] sweep after a dead helper failed; keeping the record:', err.message);
+      return;
+    }
+    if (!helper) clearRecord();
+  });
 }
 
 function handleLine(raw: string): void {
@@ -285,9 +310,9 @@ function handleLine(raw: string): void {
     setState({ kind: 'ready', aggregateUid: line.aggregateUid });
   } else if (line.kind === 'error') {
     const message = typeof line.message === 'string' ? line.message : 'the capture helper reported an error';
-    if (line.permission === true) {
+    if (line.code === 'permission') {
       setState({ kind: 'denied' });
-    } else if (/needs macOS/.test(message)) {
+    } else if (line.code === 'unsupported-os') {
       // Not a permission problem and not a fault: the OS is too old, and the
       // renderer falls back to the path that works everywhere.
       setState({ kind: 'unsupported', reason: message });

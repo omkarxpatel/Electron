@@ -38,10 +38,6 @@ export interface ElectronApi {
     onState(handler: (state: SinkVolumeState) => void): () => void;
   };
   /**
-   * How far the slider has turned down the input we record. Mirrors
-   * CaptureVolumeState in electron/captureVolume.ts.
-   */
-  /**
    * Core Audio process-tap capture. Mirrors TapState in
    * electron/captureTap.ts. `denied` is the user's permission choice and
    * `failed` is a fault; callers branch on the difference.
@@ -51,6 +47,10 @@ export interface ElectronApi {
     stop(): Promise<void>;
     onState(handler: (state: TapState) => void): () => void;
   };
+  /**
+   * How far the slider has turned down the input we record. Mirrors
+   * CaptureVolumeState in electron/captureVolume.ts.
+   */
   captureVolume: {
     /** Takes the enumerateDevices() label; null stops watching. */
     watch(deviceLabel: string | null): Promise<void>;

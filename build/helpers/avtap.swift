@@ -24,7 +24,7 @@
 //   avtap run --mute|--no-mute --exclude-prefix <bundle-id-prefix>
 //       {"kind":"swept","taps":N,"aggregates":N}
 //       {"kind":"ready","aggregateUid":"…","tapName":"…","inputStreams":1}
-//       {"kind":"error","message":"…","osStatus":N|null,"permission":bool}
+//       {"kind":"error","code":"permission|unsupported-os|create-failed","message":"…","osStatus":N|null,"permission":bool}
 //   avtap sweep
 //       {"kind":"swept","taps":N,"aggregates":N}
 //
@@ -226,6 +226,7 @@ func teardown() -> Bool {
 func fail(_ message: String, status: OSStatus? = nil) -> Never {
     teardown()
     emitLine(["kind": "error",
+              "code": looksLikePermissionRefusal(status) ? "permission" : "create-failed",
               "message": status.map { "\(message) — OSStatus \($0)\(fourCC($0))" } ?? message,
               "osStatus": status.map { Int($0) } ?? NSNull(),
               "permission": looksLikePermissionRefusal(status)])
@@ -508,6 +509,7 @@ if #available(macOS 14.2, *) {
     // The caller falls back to the capture path that works everywhere. This is
     // not a permission problem and must not be reported as one.
     emitLine(["kind": "error",
+              "code": "unsupported-os",
               "message": "process taps need macOS 14.2 or newer; this is "
                   + ProcessInfo.processInfo.operatingSystemVersionString,
               "osStatus": NSNull(),
