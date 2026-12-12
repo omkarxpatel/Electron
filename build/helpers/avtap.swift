@@ -27,6 +27,10 @@
 //       {"kind":"error","code":"permission|unsupported-os|create-failed","message":"…","osStatus":N|null,"permission":bool}
 //   avtap sweep
 //       {"kind":"swept","taps":N,"aggregates":N}
+//   avtap destroy "AV Capture <pid>"
+//       {"kind":"swept","taps":N,"aggregates":N}
+//       Destroys that one tap and its aggregate even if <pid> is alive.
+//       Exit 0 even when nothing matched: already gone is the goal state.
 //
 // Human-readable diagnostics go to stderr so stdout stays machine-readable.
 
@@ -372,6 +376,42 @@ func sweepStrayAggregates() -> Int {
     return destroyed
 }
 
+/// Destroy ONE named tap and its aggregate, whether or not the owner pid in
+/// the name is alive. For the caller that holds a crash record from disk:
+/// that record is proof the tap belonged to a run of ours that did not shut
+/// down, which stands in for the liveness proof `sweep` demands. Pids wrap at
+/// 99999, so without this a leaked tap whose pid was reused by any live
+/// process is unsweepable forever, and in production that tap is muted.
+/// Still refuses a name outside our prefix: this must never become a way to
+/// destroy another app's tap.
+@available(macOS 14.2, *)
+func destroyNamed(_ name: String) -> (taps: Int, aggregates: Int) {
+    guard let pid = ownerPid(of: name, after: tapNamePrefix) else {
+        note("refusing to destroy '\(name)' — not one of our tap names")
+        return (0, 0)
+    }
+    var aggregates = 0
+    let uid = "\(aggregateUidPrefix)\(pid)"
+    for id in objectList(kAudioHardwarePropertyDevices)
+    where stringProperty(id, kAudioDevicePropertyDeviceUID) == uid {
+        if AudioHardwareDestroyAggregateDevice(id) == noErr {
+            note("destroyed recorded aggregate '\(uid)'")
+            aggregates += 1
+        }
+    }
+    var taps = 0
+    for id in objectList(kAudioHardwarePropertyTapList) where tapDescription(id)?.name == name {
+        let status = AudioHardwareDestroyProcessTap(id)
+        if status == noErr {
+            note("destroyed recorded tap '\(name)'")
+            taps += 1
+        } else {
+            note("could not destroy recorded tap '\(name)' — OSStatus \(status)\(fourCC(status))")
+        }
+    }
+    return (taps, aggregates)
+}
+
 @available(macOS 14.2, *)
 func sweep() -> (taps: Int, aggregates: Int) {
     // Aggregates first for the same reason teardown does it in that order.
@@ -459,10 +499,16 @@ func run(muted: Bool, excludePrefix: String) -> Never {
         usleep(UInt32(aggregatePollIntervalMs) * 1000)
         streams = inputStreamCount(aggregateId)
     }
-    // Reported rather than enforced, because the caller is the one that can
-    // fall back. Anything other than exactly one stream means the audio is not
-    // where the renderer will look for it.
-    if streams != 1 { note("aggregate '\(aggregateUid)' exposes \(streams) input streams, not 1") }
+    // Enforced here, not reported. Chromium reads stream 0 and nothing else,
+    // so an aggregate with two streams delivers zero-filled frames forever:
+    // the track is live, the frame watchdog sees frames, and with the tap
+    // muted the Mac is silent while the app plays nothing. No downstream check
+    // can see that, and the renderer already falls back on any terminal
+    // failure, so refusing to say `ready` is the whole guard. fail() tears the
+    // tap and aggregate down first.
+    if streams != 1 {
+        fail("aggregate '\(aggregateUid)' exposes \(streams) input streams, not 1; the audio would not be where the renderer reads it")
+    }
 
     emitLine(["kind": "ready",
               "aggregateUid": aggregateUid,
@@ -479,7 +525,7 @@ func run(muted: Bool, excludePrefix: String) -> Never {
 // ── Entry point ──────────────────────────────────────────────────────
 
 let args = Array(CommandLine.arguments.dropFirst())
-let usage = "usage: avtap run --mute|--no-mute --exclude-prefix <bundle-id-prefix> | avtap sweep"
+let usage = "usage: avtap run --mute|--no-mute --exclude-prefix <bundle-id-prefix> | avtap sweep | avtap destroy <tap name>"
 
 // `if` and not `guard`, because top-level code does not narrow availability
 // the way a function body does: every call below has to sit inside the check.
@@ -500,6 +546,12 @@ if #available(macOS 14.2, *) {
     case "sweep":
         let swept = sweep()
         emitLine(["kind": "swept", "taps": swept.taps, "aggregates": swept.aggregates])
+        exit(0)
+
+    case "destroy":
+        guard args.count == 2 else { fail(usage) }
+        let destroyed = destroyNamed(args[1])
+        emitLine(["kind": "swept", "taps": destroyed.taps, "aggregates": destroyed.aggregates])
         exit(0)
 
     default:

@@ -11,6 +11,14 @@
  * switching outputs (2026-09-18). If the machine goes quiet afterwards, run
  * `build/helpers/avtap sweep` before suspecting the hardware.
  *
+ * WHAT IT DOES NOT PROVE: a MUTED tap is never created here. Spec
+ * Verification item 1 ("a tap created, read and destroyed cleanly restores the
+ * mute state") has no assertion, on purpose: a muted tap silences the whole
+ * machine for as long as the check runs, and a bug in the helper makes that
+ * permanent. That is the one property that makes this failure catastrophic,
+ * and nothing automated proves it. It belongs on the hardware walkthrough:
+ * a human creates the real muted tap, quits, and confirms audio returns.
+ *
  * What it guards, and why each failure is silent:
  *   - the aggregate must expose exactly ONE input stream. A second one moves
  *     the audio off stream 0 and the renderer reads silence from it.
@@ -106,6 +114,7 @@ const NAMES = {
   'tap-13': 'SIGQUIT exits 0 and leaves no tap',
   'tap-14': 'stdin closing exits 0 and leaves no tap',
   'tap-15': 'a SIGKILLed parent leaves no helper process and no tap',
+  'tap-16': 'destroy-by-name removes a LIVE owner\'s tap and refuses a foreign name',
 };
 
 console.log('\ncheck:tap creates Core Audio taps and can briefly mute the machine.');
@@ -519,6 +528,29 @@ setInterval(() => {}, 1000);
     // finally block is required to leave it alone. SIGTERM, never SIGKILL —
     // the helper is holding a tap.
     if (orphanPid && !helperGone) { try { process.kill(orphanPid, 'SIGTERM'); } catch {} }
+
+    // ── tap-16: the crash record's by-name destroy ──
+    // The ordinary sweep refuses a tap whose pid is alive, so a leaked tap
+    // whose pid was reused is unsweepable; captureTap.ts destroys the recorded
+    // name instead. This is the helper half: the owner here is ALIVE and the
+    // tap must go anyway, while a name outside our prefix must not.
+    const named = await startHelper();
+    const keeper = spawn(buildFixture(), ['foreign', FOREIGN_TAP_NAME], { stdio: ['ignore', 'pipe', 'inherit'] });
+    track(keeper);
+    const keeperOut = lineBuffer(keeper);
+    await waitFor(() => keeperOut.includes('ready'), READY_TIMEOUT_MS);
+    let destroyedLive = false;
+    if (named.ready) {
+      const liveBefore = ourTaps().includes(named.ready.tapName);
+      execFileSync(helperPath, ['destroy', named.ready.tapName], { stdio: 'pipe' });
+      destroyedLive = liveBefore && !ourTaps().includes(named.ready.tapName);
+    }
+    try { execFileSync(helperPath, ['destroy', FOREIGN_TAP_NAME], { stdio: 'pipe' }); } catch {}
+    const foreignKept = liveTaps().includes(FOREIGN_TAP_NAME);
+    record('tap-16', destroyedLive && foreignKept,
+      `live tap destroyed=${destroyedLive} foreign tap kept=${foreignKept}`);
+    await stopHelper(named);
+    keeper.kill('SIGTERM');
   }
 } finally {
   // Always put the machine back: ask helpers to stop, then sweep whatever a

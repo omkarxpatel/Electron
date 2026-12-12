@@ -128,34 +128,73 @@ function clearRecord(): void {
 
 // ── Startup sweep ────────────────────────────────────────────────────
 
+/** Whether `pid` names a running process. EPERM means it exists and is
+ *  someone else's, which is alive for this purpose. */
+function pidIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /** Destroys taps and aggregates a previous run left behind. Call once at
  *  launch before any window exists; this covers "the app crashed and the user
- *  reopened it". The helper matches by our name AND a dead owner pid, so a
- *  second instance's live tap and other apps' taps survive.
+ *  reopened it".
  *
- *  The record is deleted only when the sweep exits 0. If the helper is
- *  missing or the sweep fails, the record stays and the next launch tries
+ *  Two steps, because the helper's ordinary sweep proves a tap is stray by its
+ *  embedded pid being dead, and macOS pids wrap at 99999. A leaked tap whose
+ *  pid has since been reused by any live process is skipped by that sweep
+ *  forever, and in production the tap is muted: a silent Mac with no automatic
+ *  way out. So the crash record is READ, like restoreStalePin() reads its
+ *  record: when its owner is neither this process nor alive, the recorded tap
+ *  is destroyed by name regardless of the helper pid's liveness. Proof from
+ *  disk that the tap belonged to a run of ours that did not shut down stands
+ *  in for proof that the pid is dead.
+ *
+ *  The trade being made: a second instance under --user-data-dir whose helper
+ *  happened to hold that exact reused pid loses its live tap. That costs a
+ *  developer one restarted capture; not fixing it costs a user a permanently
+ *  silent Mac. The ordinary sweep keeps its liveness rule, so a live sibling's
+ *  tap is still safe from it.
+ *
+ *  The record is deleted only when both steps succeed. If the helper is
+ *  missing or either step fails, the record stays and the next launch tries
  *  again. */
 export function sweepStaleTaps(): void {
   if (process.platform !== 'darwin') return;
-  let stdout: string;
+  const helperBin = helperPath('avtap');
+  const run = (args: string[]): string => execFileSync(helperBin, args, {
+    encoding: 'utf8',
+    timeout: SWEEP_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+
+  let prior: Partial<TapRecord> | null = null;
+  if (existsSync(recordPath())) {
+    try {
+      prior = JSON.parse(readFileSync(recordPath(), 'utf8')) as Partial<TapRecord>;
+    } catch {
+      /* Unreadable record: the ordinary sweep below is all there is to do. */
+    }
+  }
+
   try {
-    stdout = execFileSync(helperPath('avtap'), ['sweep'], {
-      encoding: 'utf8',
-      timeout: SWEEP_TIMEOUT_MS,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    if (
+      prior &&
+      typeof prior.tapName === 'string' &&
+      typeof prior.ownerPid === 'number' &&
+      prior.ownerPid !== process.pid &&
+      !pidIsAlive(prior.ownerPid)
+    ) {
+      console.warn('[captureTap] previous run left a tap record; destroying its tap by name', prior);
+      run(['destroy', prior.tapName]);
+    }
+    run(['sweep']);
   } catch (err) {
     console.warn('[captureTap] startup sweep failed; keeping the crash record:', (err as Error).message);
     return;
-  }
-  if (existsSync(recordPath())) {
-    try {
-      const prior = JSON.parse(readFileSync(recordPath(), 'utf8')) as Partial<TapRecord>;
-      console.warn('[captureTap] previous run left a tap record', prior, 'sweep said', stdout.trim());
-    } catch {
-      /* unreadable record: the sweep ran, which is all it was for */
-    }
   }
   clearRecord();
 }
