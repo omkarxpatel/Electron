@@ -26,7 +26,13 @@ import { useEffect, useState } from 'react';
  * Anything unsure reads as DELIVERING. A false positive tears down a working
  * capture and re-acquires it, which is audible, so the three ways of being
  * unsure all resolve to "fine": no processor in this runtime, a disabled
- * hook, and a check timer that was itself starved (see below).
+ * hook, and a check timer that was itself starved or throttled (see below).
+ * A fourth: a processor that exists but has not yet yielded ONE frame says
+ * nothing about the tap. Judged dead 3 s after every start, a tap would be
+ * destroyed and rebuilt every ~23 s for the rest of the session, because the
+ * next stall always lands before HEALTHY_RESET_MS can reset the ladder. The
+ * watch therefore arms on the first frame, and a tap that never delivers is
+ * left to whatever else notices it.
  */
 
 /** How long the track may go without a frame before the tap counts as gone.
@@ -69,8 +75,9 @@ export function useCaptureDelivery(stream: MediaStream | null, enabled: boolean)
 
     let disposed = false;
     let stalled = false;
-    // The clock starts when counting does, so a tap slow to deliver its first
-    // frame gets the whole window rather than whatever was left of one.
+    // Not armed until a frame has been seen: see the header. This is also why
+    // nothing here depends on how long a fresh aggregate takes to deliver.
+    let sawFrame = false;
     let lastFrameAt = performance.now();
     let lastCheckAt = lastFrameAt;
 
@@ -79,8 +86,12 @@ export function useCaptureDelivery(stream: MediaStream | null, enabled: boolean)
       try {
         for (;;) {
           const { done, value } = await reader.read();
-          if (done || disposed) return;
+          if (done) return;
+          // Closed before the disposed check: every AudioData holds a buffer
+          // until it is closed, and one read can land after teardown.
           value.close();
+          if (disposed) return;
+          sawFrame = true;
           lastFrameAt = performance.now();
           if (stalled) {
             stalled = false;
@@ -98,14 +109,18 @@ export function useCaptureDelivery(stream: MediaStream | null, enabled: boolean)
       const now = performance.now();
       const sinceCheck = now - lastCheckAt;
       lastCheckAt = now;
-      // This timer being late means the renderer was not running — a hidden
-      // window's throttled timers, a stalled main thread, a sleeping Mac —
-      // and the read loop sharing that thread was not either, so the gap
-      // measures the renderer rather than the tap. Start the count over.
-      if (sinceCheck > DELIVERY_STALL_MS / 2) {
+      // A timer that is not on time means the renderer was throttled or not
+      // running — a minimised window's ~1 Hz timers, a stalled main thread, a
+      // sleeping Mac — and nothing says the read loop was throttled in step
+      // with it: a backgrounded page's timers can merely slow while frame
+      // delivery is suspended outright. So only an on-time check is allowed
+      // to judge, and a late one starts the count over. The tolerance is
+      // generous enough for ordinary jank and tighter than any throttle.
+      if (sinceCheck > CHECK_INTERVAL_MS * 1.5) {
         lastFrameAt = now;
         return;
       }
+      if (!sawFrame) return;
       if (!stalled && now - lastFrameAt > DELIVERY_STALL_MS) {
         stalled = true;
         setStalledStream(stream);

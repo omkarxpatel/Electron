@@ -543,6 +543,7 @@ window.__run = async () => {
       }
     }, 20);
 
+    let deliverOnOpen = true;      // false: a processor that exists but never yields
     let tapNo = 0;
     const tapCalls = { start: 0, stop: 0, displayMedia: 0 };
     let tapStartState = null;       // null = ready; else the state to answer with
@@ -567,7 +568,7 @@ window.__run = async () => {
       const stream = await realGum(c);
       // A tap's stream is delivering from the moment it opens.
       const id = c?.audio?.deviceId?.exact;
-      if (id?.startsWith('agg-')) flowing.add(stream.__track);
+      if (id?.startsWith('agg-') && deliverOnOpen) flowing.add(stream.__track);
       return stream;
     };
     md.getDisplayMedia = async () => { tapCalls.displayMedia++; throw new Error('no screen recording in a check'); };
@@ -576,9 +577,9 @@ window.__run = async () => {
       src = useAudioSource('auto');
       return null;
     }
-    const tapped = async () => {
+    const tapped = async (deliver = true) => {
       unmount(); reset(); flowing.clear(); readers.length = 0;
-      tapNo = 0; tapCalls.start = tapCalls.stop = tapCalls.displayMedia = 0; tapStartState = null;
+      tapNo = 0; tapCalls.start = tapCalls.stop = tapCalls.displayMedia = 0; tapStartState = null; deliverOnOpen = deliver;
       listing = [SPEAKERS];
       mount(h(DeliveryProbe));
       await settle();
@@ -612,12 +613,22 @@ window.__run = async () => {
     await sleep(DETECT_MS + 1200);
     check('a refused re-acquire never falls back to getDisplayMedia',
       tapCalls.displayMedia === 0 && src.stream === second, JSON.stringify(tapCalls));
-    check('it keeps retrying on the backoff rather than giving up', tapCalls.start >= 3, JSON.stringify(tapCalls));
+    check('it keeps retrying on the backoff rather than giving up', tapCalls.start >= 3 && tapCalls.start <= 4,
+      JSON.stringify(tapCalls) + ' — a ladder makes 1-2 attempts here; a tight loop makes many');
 
     tapStartState = null;
     await sleep(8500);
     check('and recovers once a tap can be made again', src.stream !== second && src.mode === 'system',
       JSON.stringify(tapCalls));
+
+    // The failure no other case here can reach: the tap opens and the reader
+    // never yields a single frame. With no first-frame guard every start is
+    // judged dead 3 s later, forever.
+    await tapped(false);
+    const neverFirst = src.stream;
+    await sleep(DETECT_MS + 3000);
+    check('a tap whose reader never yields a frame is not judged dead',
+      tapCalls.start === 1 && src.stream === neverFirst, JSON.stringify(tapCalls));
 
     await tapped();
     flowing.delete(src.stream.__track);
