@@ -593,6 +593,37 @@ given that the HAL reports nominal dB on Bluetooth.
 Re-run this on every new macOS major. That is the whole point of items 14
 and 15, and it is cheap now: one command, no clicks, nothing audible.
 
+**PRE-EXISTING DEFECT, found by this walkthrough, not caused by it: the
+Microphone prompt fires at launch before the user clicks anything.**
+
+`useAutoSelectDevices` guards its startup work with
+`hasLabels = inputs.some(d => !!d.label) || outputs.some(...)`, under a
+comment reading *“Without microphone permission, labels are empty — we
+can’t match by name. Skip silently.”* **That premise is false in Electron.**
+Item 2/3 above measured a fresh profile with no media grant returning fully
+populated labels, so `hasLabels` is true with no permission and the guard
+never fires.
+
+With the guard inert and `readLastSourceMode() === ‘none’` — first launch,
+or after an explicit Disconnect — the hook runs `pickBlackHole(inputs)` and
+calls `onUseDevice` on mount. Traced directly by injecting a `getUserMedia`
+recorder with `Page.addScriptToEvaluateOnNewDocument` and reloading with
+`av.audioSource.mode` forced to `none`:
+
+```
+getUserMedia({audio:{deviceId:{exact:"6ef3596f…"},echoCancellation:false,…}})
+```
+
+No click, no System Audio, a Microphone dialog on screen. The same trace
+with mode `system` records only `enumerateDevices` and prompts for nothing,
+which is why this took three attempts to pin down.
+
+This matters to the walkthrough beyond being a bug: it means a Microphone
+dialog seen “after clicking System Audio” on a cold profile may belong to
+this path instead, and an earlier reading of item 8 here did exactly that.
+**Not fixed on this branch** — it predates the tap work and is outside its
+scope.
+
 **TCC attribution is a sharper trap than the constraint at line 106 says.**
 A build launched from a shell inside an IDE is attributed to the IDE:
 `responsible={identifier=com.microsoft.VSCode}`, with the app riding
