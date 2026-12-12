@@ -466,15 +466,27 @@ One real consequence stands: while the shipped default is `displayMedia`,
 every user still gets the Screen Recording prompt. Goal 1 is only delivered
 by flipping the default to `auto`.
 
-**6 — PASS, Live OFF.** Reload via the logo button, mid-capture: exactly one
-helper alive afterwards with its aggregate present, and capture restored by
-itself. That ordering is the proof — had `did-start-navigation` not fired,
-the pre-reload helper would still be alive *alongside* the new one. Forced
-renderer crash (SIGKILL of the `--type=renderer` process): `render-process-
-gone` released the tap in **1 s**, leaving 0 taps and 0 aggregates. Cmd-R
-does nothing in a packaged build — the reload accelerator is a dev-only menu
-item, which is expected, not a fault. **The Live ON (muted) variant is still
-open.**
+**6 — PASS, both Live states.** A logo-button reload mid-capture leaves
+**zero** taps and zero aggregates, measured immediately after the click,
+with Live OFF (unmuted tap) and with Live ON (`--mute`, verified on the
+helper’s argv before reloading). The muted case is the one that matters: the
+mute was released and audio returned on its own after about half a second.
+A forced renderer crash — SIGKILL of the `--type=renderer` process —
+released the tap in **1 s**, likewise leaving nothing behind. Cmd-R does
+nothing in a packaged build; the reload accelerator is a dev-only menu item,
+which is expected.
+
+Capture does **not** resume after a reload, and that is correct rather than
+a defect: nothing restores it on mount. `useSystemAudio` runs only from a
+click or from a Live toggle taken while already capturing, so a reloaded
+page comes back with `mode: ‘none’`. The app shows the source off and, if
+Live was on, leaves Live on with nothing feeding it.
+
+An earlier revision of this file claimed the Live-OFF reload left one helper
+alive and “restored capture by itself”, and read that as the proof the hold
+had fired. Both halves were wrong — there is no restore path in the code,
+and the helper measured then was left over from a click, not a reload. The
+hold’s actual proof is the zero above.
 
 **9 — PASS.** A real `MediaStreamTrackProcessor` on a live aggregate track,
 coexisting with `createMediaStreamSource` on that same track: 950 frames /
