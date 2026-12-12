@@ -3,9 +3,11 @@ import type {
   BackgroundVisuals,
   ResolvedSettings,
   SharedSettings,
+  SystemCapture,
   VisualProfile,
   WaveformStyle,
 } from '../state/settings';
+import { resolveSystemCapture } from '../state/settings';
 import { PALETTES } from '../visualizers/palettes';
 import { TIER_KNOBS, TIER_LABELS, type UseQuality } from '../state/quality';
 import type { UseTrackMemoryReturn } from '../state/trackMemory';
@@ -117,6 +119,43 @@ function BackgroundVisualsRow({
           { id: 'full', label: 'Full' },
           { id: 'reduced', label: 'Reduced' },
           { id: 'pause', label: 'Pause' },
+        ]}
+        onChange={onChange}
+      />
+    </>
+  );
+}
+
+const CAPTURE_HINTS: Record<SystemCapture, string> = {
+  auto: 'Captures system audio directly when it can, and falls back to screen sharing when it cannot. Applies the next time capture starts.',
+  displayMedia: 'Captures system audio through screen sharing, as before. Choose this if audio stopped working. Applies the next time capture starts.',
+};
+
+/**
+ * The way out for someone whose audio has broken: it has to be reachable from
+ * the panel, because a setting only editable in storage helps nobody who is
+ * already stuck.
+ */
+function SystemCaptureRow({
+  value,
+  onChange,
+}: {
+  value: SystemCapture;
+  onChange: (v: SystemCapture) => void;
+}) {
+  return (
+    <>
+      <div className="setting-toggle-row">
+        <span className="setting-toggle-label">
+          <span className="setting-toggle-title">System audio capture</span>
+          <span className="setting-toggle-hint">{CAPTURE_HINTS[value]}</span>
+        </span>
+      </div>
+      <Segmented<SystemCapture>
+        value={value}
+        options={[
+          { id: 'auto', label: 'Auto' },
+          { id: 'displayMedia', label: 'Screen share' },
         ]}
         onChange={onChange}
       />
@@ -466,6 +505,13 @@ export function SettingsPanel({
           <BackgroundVisualsRow
             value={settings.backgroundVisuals}
             onChange={(v) => update('backgroundVisuals', v)}
+          />
+        </Section>
+
+        <Section title="Audio">
+          <SystemCaptureRow
+            value={resolveSystemCapture(settings)}
+            onChange={(v) => update('systemCapture', v)}
           />
         </Section>
 

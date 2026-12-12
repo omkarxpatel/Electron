@@ -52,6 +52,28 @@ function isBackgroundVisuals(v: unknown): v is BackgroundVisuals {
   return typeof v === 'string' && (BACKGROUND_VISUALS as readonly string[]).includes(v);
 }
 
+/** How system audio is captured. 'auto' tries the Core Audio tap and falls
+ *  back to getDisplayMedia; 'displayMedia' never attempts a tap. */
+export const SYSTEM_CAPTURES = ['auto', 'displayMedia'] as const;
+export type SystemCapture = (typeof SYSTEM_CAPTURES)[number];
+
+function isSystemCapture(v: unknown): v is SystemCapture {
+  return typeof v === 'string' && (SYSTEM_CAPTURES as readonly string[]).includes(v);
+}
+
+/**
+ * The capture mode in force. The default lives HERE, at read time, and is
+ * never stored: `systemCapture` is absent from DEFAULT_SETTINGS, so the
+ * persist effect (which writes the whole settings object on first mount)
+ * leaves it out of storage. If the default were written eagerly, every
+ * existing user would hold a stored 'displayMedia' and flipping this default
+ * to 'auto' in a later release would reach nobody, with nothing erroring.
+ * Only a deliberate change in the panel is persisted.
+ */
+export function resolveSystemCapture(s: { systemCapture?: SystemCapture }): SystemCapture {
+  return s.systemCapture ?? 'displayMedia';
+}
+
 function isPaletteId(v: unknown): v is PaletteId {
   return typeof v === 'string' && (PALETTE_IDS as readonly string[]).includes(v);
 }
@@ -137,6 +159,9 @@ export interface SharedSettings {
    *  30 Hz, 'pause' stops them as if the window were covered. A covered,
    *  minimised or other-Space window always pauses; nobody can see it. */
   backgroundVisuals: BackgroundVisuals;
+  /** Optional on purpose: undefined means "the default", resolved by
+   *  resolveSystemCapture(). Never read this field directly. */
+  systemCapture?: SystemCapture;
 }
 
 export interface Settings extends SharedSettings {
@@ -301,6 +326,11 @@ function load(): Settings {
       }
       if (!isBackgroundVisuals(merged.backgroundVisuals)) {
         merged.backgroundVisuals = DEFAULT_SETTINGS.backgroundVisuals;
+      }
+      // Storage outlives the build; an unknown value goes back to "unset"
+      // (not to the default) so a later default flip still reaches it.
+      if (merged.systemCapture !== undefined && !isSystemCapture(merged.systemCapture)) {
+        delete merged.systemCapture;
       }
       merged.immersive = false;
       return merged;
