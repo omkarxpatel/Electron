@@ -1,56 +1,134 @@
 # Electron
 
-> **macOS audio visualizer + system-wide EQ + Spotify control surface.**
+> **An AI DJ, equalizer and visualizer for Spotify, on your Mac.**
 
-[![Latest release](https://img.shields.io/github/v/release/omkarxpatel/Electron?label=latest&color=1DB954)](https://github.com/omkarxpatel/Electron/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/omkarxpatel/Electron?label=latest&color=3cc8f0)](https://github.com/omkarxpatel/Electron/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS-11%2B-555?logo=apple)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-555)](#license)
 
-A local macOS desktop app that combines a **system-wide audio EQ**, a **real-time audio visualizer**, and a **Spotify control surface** in one window.
+Electron picks the next song from your Spotify playlist, mixes into it, and tells you why it chose it. It also runs your Mac's audio through its own equalizer and tunes it to whatever is playing, and draws the music as it goes.
 
-Runs entirely on your Mac — no servers, no telemetry. You bring your own Spotify Client ID; everything else stays on your machine.
+Everything runs on your Mac: no servers, no accounts, no telemetry. You bring your own Spotify Client ID.
 
-> macOS 11 Big Sur or later. Tested on Apple Silicon and Intel.
+<img alt="The expanded DJ view: Rendezvous playing with three by Cult Member up next and a fit score of 64, the AI DJ speaking its line, a live plot of the AI's EQ over the music, and the reasons for the pick on the right" src="docs/media/dj-stage.jpg" />
 
-<img alt="Electron running on a real desktop: the 31-band EQ with AI Enhance holding a recalled curve, its live response over the measured spectrum, the tone knobs and output meter, a playlist with synced lyrics alongside, the particle visualizer across the banner, and the notch HUD up in the menu bar" src="docs/media/hero.png" />
-
-> There is a **[product site](https://omkarxpatel.github.io/Electron/)** too, if you would rather read this with pictures.
+> The **[product site](https://omkarxpatel.github.io/Electron/)** has the same thing with video.
 
 ---
 
 ## Contents
 
+- [What it does](#what-it-does)
+  - [The AI DJ](#the-ai-dj)
+  - [AI Enhance](#ai-enhance)
+  - [Visuals](#visuals)
+  - [The notch panel](#the-notch-panel)
+  - [The rest of a music player](#the-rest-of-a-music-player)
 - [Install](#install)
 - [First-run setup](#first-run-setup)
-  - [macOS permissions](#1-macos-permissions)
-  - [BlackHole 2ch — heavily recommended](#2-blackhole-2ch--heavily-recommended)
-  - [Spotify Client ID](#3-spotify-client-id)
-- [Features](#features)
-- [The Notch HUD](#the-notch-hud)
-- [Mouse / keyboard cheatsheet](#mouse--keyboard-cheatsheet)
+- [Updates](#updates)
 - [Troubleshooting](#troubleshooting)
-  - [Install / launch issues](#install--launch-issues) — "damaged" error, right-click → Open, hidden window
-  - [No audio when Live is on](#i-clicked-live-but-i-dont-hear-any-audio) — diagnostic walkthrough
-  - [Audio is too quiet](#audio-is-playing-but-its-too-quiet) — volume, preamp, output device
-  - [Other](#other) — feedback, Spotify connect, permissions, empty device list
+- [Shortcuts](#shortcuts)
 - [For developers](#for-developers)
-- [Tech stack](#tech-stack)
-- [Known limitations](#known-limitations)
 - [License](#license)
+
+---
+
+## What it does
+
+### The AI DJ
+
+Open the DJ view from the library panel and turn on **Auto DJ**. Point it at a playlist or a folder, and:
+
+- **It picks.** About 20 seconds into each song it ranks what could play next against what's playing: key counts 40%, tempo 40% and energy 20%. It shows its pick with the reasons in plain words: *"Not a clean match, but 11A, same key, and a big step, 18 BPM up."*
+- **It waits for you.** Half a minute before the end it hands the song to Spotify. Until then you can swap it or pick one of the runners-up. It never repeats a song in a session.
+- **It mixes.** Each pair gets the changeover that suits it, or you choose:
+  - **Echo**: the last bar repeats on the beat under the next song, when the tempos are close.
+  - **Filter**: the bass drains out first, so clashing keys never overlap.
+  - **Fade**: one song falls as the next rises.
+  - A straight cut, if you'd rather.
+
+  Turn crossfade off in Spotify first: the DJ does its own.
+- **It talks.** At the changeover the DJ names the next song over the end of the current one, with the music dipped under its voice: *"Next, Rendezvous by RÜFÜS DU SOL: same key, a big step, 18 BPM up."* The voice follows your Mac's volume, and a small robot in the DJ view talks along with it.
+- **It takes direction.** Type "something chill", "pick up the energy" or "keep it in this key". It says what it understood, and when it didn't.
+
+A few more things about how it works:
+
+- **It learns by listening.** Spotify stopped publishing key and tempo in 2024, so the app measures them itself as songs play, and every list says how many of its songs it has heard. **Learn playlists** plays a short, muted slice of each song in the playlists you choose, so the DJ knows them ahead of time. Those plays show up in your Spotify listening history.
+- **Your queue comes first.** Songs you queue go into the app's own **Up Next**, which you can reorder and edit, because Spotify's queue can only be added to. Each song reaches Spotify just before it plays, and skipping keeps to your list. Auto DJ picks again once Up Next is empty.
+- **Expand** the DJ view to fill the window, with the player controls inside it and the visualizer along the bottom. `Esc` brings it back.
+- **What the AI is doing** is drawn live under the two songs: AI Enhance's EQ over the music's spectrum, the stereo width and exciter, and the filter, echo and voice dip during a changeover.
+
+### AI Enhance
+
+<img alt="Electron on a real desktop: the 31-band EQ with AI Enhance holding a recalled curve, its live response over the measured spectrum, the tone knobs and output meter, a playlist with synced lyrics, the particle visualizer and the notch panel in the menu bar" src="docs/media/hero.png" />
+
+With AI Enhance on, the app measures the balance of the song that's playing and moves the EQ toward a target curve, so you don't have to set one for every track.
+
+- **A target to aim for.** Auto picks from what it hears, or you choose Reference, Electronic, Acoustic, Vocal or Rock.
+- **Steady or Live.** Steady settles on a curve over about 20 seconds. Live follows the song section by section (a 1.5-second window).
+- **Track memory.** A song you've heard before is corrected from its first beat. Clear it under Settings, Track memory.
+- **Level-match tracks.** Evens out loudness between songs you've heard, using BS.1770, the standard the streaming services normalise with.
+- **Auto effects.** Lets the enhancer widen narrow mixes and add a bass exciter where a speaker can't reach the low end. The knobs glow when it moves them. Reverb stays manual: nothing measurable says a finished master wants it.
+- **Quiet listening.** Lifts the lows and highs your ears lose at low volume. You switch it on, because playback level can't be measured from the signal.
+- **Band locks.** Lock any band and the AI works around your value.
+- **RAW.** Click the app's name in the top bar to drop the EQ, enhancer and effects out at once and hear the input exactly as it arrives. Click again to bring them back.
+
+The manual tools are all still there:
+
+- A 10, 15 or 31-band EQ at ±12 dB per band, with Flat, Bass, Vocal, Loudness and Rock presets.
+- Multi-band select: click band labels, or drag across them, then move one slider to move them all.
+- Bass, Mid and Treble knobs, a ±12 dB preamp, and L/R balance.
+- Volume to 250%. It's a literal multiplier, so 200% is twice as loud.
+- Stereo width, exciter and reverb.
+- Output meters in dBFS with peak hold. The top segments turn white past 0 dBFS, where macOS starts clipping.
+
+### Visuals
+
+- **15 styles:** Spectrum, Ribbon, Radial, Dots, Mirror, Bars, Line, Filled, Particles, Silk, Scope, Bloom, Ripples, Expanse and Nova.
+- **16 palettes** plus a custom colour, each re-theming the whole interface.
+- **Auto-tint from album art.** The app takes its colours from the current cover, and the album backdrop dissolves from one cover to the next as tracks change.
+- **Full screen.** The visuals get the whole window, with the synced lyrics underneath.
+- **Controls:** glow, motion trail, sensitivity and smoothing.
+
+| | | |
+|---|---|---|
+| <img alt="The bar visualizer in the ember palette" src="docs/media/visualizer-bars.png" /> | <img alt="The radial visualizer in the cyberpunk palette" src="docs/media/visualizer-radial.png" /> | <img alt="The silk visualizer in the ocean palette" src="docs/media/visualizer-silk.png" /> |
+| Bars, ember | Radial, cyberpunk | Silk, ocean |
+
+### The notch panel
+
+<img alt="The notch panel open: album art, track and artist, the current lyric line, a scrubber and transport controls" src="docs/media/notch-expanded.png" />
+
+Move the pointer to your MacBook's notch and a panel drops down with the artwork, the current lyric line, a scrubber and the transport. At rest it shows only a thumbnail and a few level bars either side of the camera. It goes away when nothing is playing. No notch? It sits at the top centre of the screen and sizes itself to your menu bar.
+
+**It hides your Dock icon, and that's not a bug.** With the panel on, the app runs from the menu bar only: no Dock icon and no Cmd+Tab entry. macOS only lets a window float over another app's full-screen space if the app is a background accessory, and giving up the Dock icon is how an app becomes one. Reopen the window from the menu bar icon. Turning the panel off under **Settings → Notch HUD** brings the Dock icon and Cmd+Tab back straight away.
+
+### The rest of a music player
+
+- **Spotify:**
+  - Playlists, saved albums, search, artist and album pages.
+  - Synced lyrics, and your listening stats.
+  - A right-click menu on every song.
+  - Playlist editing, including removing one copy of a song that's in there twice.
+- **Folders.** Spotify's API has no folders, so the app keeps its own. **Import from Spotify** reads the ones you already made from the Spotify desktop app on this Mac.
+- **Any output.** Send the processed sound to any speaker or headphones, whatever the macOS default is.
+  - While Live is on, the app holds that device at full volume so your Mac's volume slider has its whole range. It restores the device's volume when you quit.
+  - When your headphones reconnect, the sound goes back to them.
+- **Battery:**
+  - Rendering stops when the window is covered, on another desktop or minimized. A Performance setting decides what happens while the window is still visible behind another app.
+  - The visualizer runs off the main thread, and the app picks a quality tier for your Mac on first run.
+- **Privacy.** The only network calls are to Spotify and the lyrics sites (lrclib.net and lyrics.ovh). Your sign-in stays on your Mac.
 
 ---
 
 ## Install
 
-1. **Download the latest `.dmg`** from the [Releases page](https://github.com/omkarxpatel/Electron/releases/latest). Pick the file that matches your Mac:
-   - `Electron-x.y.z-arm64.dmg` for Apple Silicon (M1, M2, M3, …)
+1. **Download the latest `.dmg`** from the [Releases page](https://github.com/omkarxpatel/Electron/releases/latest):
+   - `Electron-x.y.z-arm64.dmg` for Apple Silicon (any M-series chip)
    - `Electron-x.y.z-x64.dmg` for Intel Macs
-2. **Open the DMG** and drag `Electron` into your `Applications` folder.
-3. **First launch — "Electron is damaged and can't be opened"** ← **this is expected**, and the message is misleading. The app is unsigned (the Apple Developer Program costs $99/year and this is a free hobby tool), so macOS slaps a quarantine flag on it that the OS interprets as "damaged." Strip the flag and the app launches normally:
-
-   ### The simplest fix (works on all macOS versions)
-
-   **Don't move the `.app` into `/Applications` yet.** Open Terminal and run these three commands one at a time:
+2. **Open the DMG and drag `Electron` into your Downloads folder**, not Applications yet.
+3. **Clear the quarantine flag, then move it.** Otherwise macOS says *"Electron is damaged and can't be opened."* It isn't. The app is unsigned, because Apple's developer program costs $99 a year and this is a free tool. macOS flags anything a browser downloads, and for an unsigned app it calls that flag "damaged". Run:
 
    ```sh
    xattr -cr ~/Downloads/Electron.app
@@ -58,335 +136,180 @@ Runs entirely on your Mac — no servers, no telemetry. You bring your own Spoti
    open /Applications/Electron.app
    ```
 
-   - The first command strips the quarantine flag while the app is still in `~/Downloads` (where Terminal has unrestricted access).
-   - The second command moves it to `/Applications`.
-   - The third launches it. macOS will accept it because the quarantine is already gone.
+That's the whole install. You only do this once: updates install themselves after that.
 
-   ### If you already moved it to /Applications and it's "damaged"
+**Already moved it to Applications?** Then `xattr` fails with `Operation not permitted`, because recent macOS protects `/Applications` from Terminal. Move it out, clear it, and move it back:
 
-   `xattr` directly in `/Applications` will fail with `Operation not permitted` on modern macOS — Apple introduced **App Management** protection that blocks Terminal from modifying apps in `/Applications` by default. Two paths:
+```sh
+mv /Applications/Electron.app ~/Desktop/
+xattr -cr ~/Desktop/Electron.app
+mv ~/Desktop/Electron.app /Applications/
+```
 
-   ```sh
-   # Path A: move it out, fix it, move it back
-   mv "/Applications/Electron.app" ~/Desktop/
-   xattr -cr ~/Desktop/Electron.app
-   mv ~/Desktop/Electron.app /Applications/
-   ```
-
-   ```
-   Path B: grant Terminal App Management permission
-     System Settings → Privacy & Security → App Management → toggle Terminal on
-     Restart Terminal, then:
-     xattr -cr "/Applications/Electron.app"
-   ```
-
-   Path A is one-shot; Path B is permanent (helpful if you anticipate more unsigned-app upgrades).
-
-That's it. No `brew install`, no `npm install`, no Node.
+Or grant Terminal access under **System Settings → Privacy & Security → App Management**, restart Terminal, and run `xattr -cr` in place.
 
 ---
 
 ## First-run setup
 
-The app needs a few permissions and a Spotify Client ID before it's fully wired up.
+The visuals work straight away. The EQ needs BlackHole, and the DJ needs Spotify.
 
-### 1. macOS permissions
+### 1. Microphone permission
 
-On first launch, macOS prompts you for these as you use each feature. Granting them is one click each. If you skip them you can grant later from **System Settings → Privacy & Security**.
+macOS hides the names of audio devices from apps without microphone access, even if you never use a microphone, so the app can't list BlackHole without it. Allow it when asked, or later under **System Settings → Privacy & Security → Microphone**.
 
-- **Microphone** — needed for the app to list your audio input devices (the OS hides device labels from apps that don't have mic access, even if you only plan to use BlackHole).
-- **Screen Recording** — needed *only* if you want to capture system audio without a virtual driver, via the **System Audio** button in the top bar. The actual screen video is discarded immediately; only audio is used.
+### 2. BlackHole 2ch
 
-### 2. BlackHole 2ch — heavily recommended
-
-> **Install this.** It is technically optional, but it is the only routing that makes Live mode work properly. Everything below assumes you have it.
-
-BlackHole is a free virtual audio device that lets the app capture system audio cleanly and route the processed signal back to your speakers/headphones. Without it, "Live mode" can produce a feedback loop because the processed audio gets re-captured by the OS.
-
-Install it via Homebrew if you have it:
+BlackHole is a free virtual audio device. It lets the app take in your Mac's sound and send the processed version to your speakers. Without it the app can only visualize, because playing its output would feed back into its input.
 
 ```sh
 brew install blackhole-2ch
 ```
 
-Or download the `.pkg` directly from [existential.audio/blackhole](https://existential.audio/blackhole/) and run the installer.
+Or use the installer from [existential.audio/blackhole](https://existential.audio/blackhole/).
 
-**Reboot once** after install so macOS picks up the driver. Then open **System Settings → Sound → Output** and choose **BlackHole 2ch**. Your Mac will go silent — that's expected. In the app's top bar, set:
+1. **Restart your Mac once** so it picks up the driver.
+2. Set **System Settings → Sound → Output** to **BlackHole 2ch**. Your Mac goes silent; that's expected.
+3. In the app's top bar:
+   - **Audio source:** BlackHole 2ch. It's picked for you if it's installed.
+   - **Output device:** your real speakers or headphones. Never BlackHole.
 
-- **Audio source:** BlackHole 2ch (the app will auto-pick this if it's installed)
-- **Output device:** your real speakers or headphones (auto-picks an external device if you have one connected, else MacBook speakers)
-
-Now system audio flows through the app and the EQ'd output reaches your real speakers.
-
-**If you skip BlackHole**, the **System Audio** button captures via macOS ScreenCaptureKit instead (requires Screen Recording permission). This is a fallback, not an equivalent: the visualizer works fine, but Live mode is prone to feedback because the OS re-captures the processed output. If you want the EQ and Enhancer to actually affect what you hear, install BlackHole.
+**No BlackHole?** The **System Audio** button in the top bar captures through macOS ScreenCaptureKit instead, after asking for Screen Recording permission. The visuals work, but Live mode tends to feed back. Install BlackHole if you want the EQ and the DJ's mixing to reach your ears.
 
 ### 3. Spotify Client ID
 
-The Spotify integration needs a Client ID. This is free, takes ~2 minutes, and never expires:
+Free, about two minutes, once per Mac. A Spotify **Premium** account is needed for playback control; that's Spotify's rule for its API.
 
-1. Go to [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and sign in with your normal Spotify account.
-2. Click **Create app**, fill in any name and description (these are private to you).
-3. In the new app's **Settings → Edit**, add this Redirect URI **exactly**:
+1. Sign in at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and click **Create app**. Any name and description will do.
+2. Under **Settings → Edit**, add this Redirect URI exactly:
 
    ```
    http://127.0.0.1:8888/callback
    ```
 
-   It must be `127.0.0.1`, not `localhost` — Spotify deprecated localhost in 2024.
-4. Check the **Web API** box.
-5. Save, then copy the **Client ID** from the app overview page.
-6. Paste it into the Electron onboarding screen.
-7. Click **Connect to Spotify** → authorize in your browser → return to the app.
-
-You only do this once per Mac.
+   It must be `127.0.0.1`, not `localhost`: Spotify stopped accepting localhost in 2024.
+3. Tick **Web API**, save, and copy the **Client ID**.
+4. Paste it into the app's onboarding screen, click **Connect to Spotify**, and approve it in your browser.
 
 ---
 
-## Features
+## Updates
 
-**Audio engine**
-- 10 / 15 / 31-band parametric EQ (±12 dB per band) with switchable presets — Flat, Bass, Vocal, Loudness, Rock.
-- Bass / Mid / Treble enhancer shelves + global volume + L/R balance.
-- **Output meters** — per-channel LED ladder in dBFS with peak hold. The top segments turn white past 0 dBFS, which is the point where macOS starts clipping your output.
-- **Scrolling waveform** of the last few seconds, coloured by frequency content: the accent colour on bass-led moments running to white on cymbals and transients.
-- ±12 dB preamp.
-- Bypass + reset for both EQ and enhancer.
-- **AI Enhance** — adapts the EQ in real time to whatever music is playing. Lock any band to keep your manual value fixed.
-- Output device picker — route processed audio to any speaker / headphone independent of macOS default.
+The app checks on launch and every 30 minutes, and installs updates itself.
 
-**Visualization**
-- 13 styles: spectrum, ribbon, radial, dots, mirror, bars, line, filled, particles, silk, Scope, Bloom, Ripples.
-- 16 colour palettes plus a custom picker, all re-theming the whole UI.
-- **Auto-tint from album art** — the palette is sampled from the current cover and crossfades as tracks change. Toggle it in Settings.
-- Glow, motion trail, sensitivity, smoothing.
-- Pan-able EQ response curve — drag to pan horizontally + vertically, double-click to reset.
-- Live FFT energy bars behind each EQ slider, showing current vs. unmodified signal level.
-- 0 dB reference tick on every slider track.
+- **Fixes** download quietly. They're applied when you quit, or once the Mac has been left alone for ten minutes with nothing playing through the app.
+- **Anything that adds or changes a feature** asks first and shows you what's in it: install now, install when you quit, or skip that version. A skipped version stays skipped.
+- **Install updates automatically** in Settings lets those install themselves too, as soon as nothing is playing.
 
-**Audio analytics overlay**
-- LEVEL (1-second moving-average RMS), RMS, PEAK, HOLD, CREST, STEREO (L/R correlation), CENTROID (spectral center in Hz). Tooltip on every value explains what it means.
+Each update is downloaded from the GitHub release, checked against its SHA-512, and swapped in with a rollback if the copy fails. Your settings, EQ curves, song memory and Spotify sign-in live in `~/Library/Application Support/Electron`, separate from the app, so updates keep them.
 
-**Multi-band drag-select**
-- Click a band's frequency label to toggle it into the selection.
-- Drag across labels to range-select.
-- Move any selected band's slider and they all move by the same dB delta.
-- Click outside / `Esc` clears.
-
-**Notch HUD**
-- A music panel that hangs from the MacBook notch and stays on screen while you work in another app.
-- Hover for artwork, title, the current lyric line, a click-to-seek scrubber and transport; click the panel to bring the main window forward.
-- At rest it shows only the album thumbnail and level bars, either side of the camera.
-- Colours follow the album art when auto-tint is on.
-- **Turning it on hides the Dock icon** — see [The Notch HUD](#the-notch-hud) for why.
-
-**Performance**
-- The visualizer runs off the main thread on an `OffscreenCanvas`, so the interface stays responsive while it draws.
-- The app measures the machine on first run and picks a quality tier to match — render scale and an optional frame cap. Weaker Macs get fewer pixels rather than fewer frames, and nothing about the look changes.
-- Rendering stops entirely while the window is hidden.
-
-**Spotify**
-- PKCE OAuth (no client secret needed).
-- Playlist browser + paginated track list + saved-albums view.
-- **Play** on the playlist header starts the playlist — from a random track when the player has shuffle on, rather than always from track 1.
-- The last playlist you opened is reopened on the next launch.
-- Persistent player bar with transport, scrubber, volume.
-- Live lyrics (synced when available, plain otherwise).
-- Right-click any track for add-to-playlist, add-to-queue and copy-link.
-- **Listening stats** — top artists and tracks, genres, release eras, and a mainstream score, with rank movement since last time.
-- Reconnect / sign out from Settings.
-
-**Updates**
-- Checks for a new version on launch, then hourly, and the prompt lists what changed.
-- When one is found it asks first: install now, install when you quit, or skip this version. Nothing downloads until you answer, and a skipped version stays skipped across launches.
-- "Install when you quit" needs nothing further from you — the update is applied the next time you close the app.
-- Because the app is unsigned, the swap can occasionally fail on recent macOS. If that happens the app says so and points you at the release page for a manual download.
-
----
-
-## The Notch HUD
-
-<img alt="The notch panel expanded: album art, track and artist, the current lyric line, a scrubber and transport controls" src="docs/media/notch-expanded.png" />
-
-Move the cursor to the notch and this drops down. Click anywhere on it that isn't a
-control to bring the main window forward; move away and it folds back up. At rest
-only the album thumbnail and a few level bars show, tucked either side of the camera.
-
-No notch on your Mac? It still works — the panel sits at the top centre of the
-display and sizes itself to your menu bar instead.
-
-### It hides your Dock icon, and that is not a bug
-
-With the HUD on, the app runs from the menu bar only: **no Dock icon, and no
-Cmd+Tab entry**.
-
-macOS will only let a window float above *another* app's fullscreen Space if the
-process is registered as a background accessory, and giving up the Dock icon is how
-an app declares that. Keep the Dock icon and the HUD stops existing the moment you
-switch to a fullscreen window — which is most of when you would want it.
-
-Use the **menu-bar icon** to reopen the main window. Turning the HUD off under
-**Settings → Notch HUD** restores the Dock icon and Cmd+Tab immediately.
-
-## Mouse / keyboard cheatsheet
-
-| Action | Result |
-|---|---|
-| `Space` | Play / pause |
-| `←` / `→` | Previous / next track |
-| Right-click a track | Add to playlist, add to queue, copy link |
-| Drag the EQ response curve | Pan the visible frequency / dB window |
-| Double-click the curve | Reset pan |
-| Click a band's freq label (e.g. "1k") | Toggle into multi-select |
-| Drag across band labels | Range-select bands |
-| Drag any selected band's slider | All selected bands move by the same dB delta |
-| Drag an unselected band's slider | Normal single-band adjust |
-| Drag enhancer knobs vertically | Adjust value |
-| Shift + drag knob | Fine adjust |
-| Double-click a knob | Reset to default |
-| `Esc` | Clear band selection |
-| `Cmd+Shift+P` | Toggle the in-app perf overlay |
+To uninstall, drag the app to the Trash. To remove your settings too, run `rm -rf ~/Library/Application\ Support/Electron`. BlackHole is separate: `brew uninstall blackhole-2ch`, then set your Mac's output back to your speakers.
 
 ---
 
 ## Troubleshooting
 
-### Install / launch issues
+### Live is on but there's no sound
 
-**"Electron is damaged and can't be opened"**
-Misleading message — the app isn't damaged, it's unsigned. macOS slaps a quarantine flag on anything downloaded by a browser, and recent macOS versions reject unsigned apps with that flag much more aggressively than they used to. The fix is documented in the [Install](#install) section above. Short version: run `xattr -cr` against the app *while it's in your `~/Downloads`*, then move it to `/Applications`.
+Work down this list in order.
 
-**"Operation not permitted" when I try `xattr` on an app in /Applications**
-Apple added **App Management** protection on recent macOS — Terminal can't modify apps in `/Applications` without explicit permission. Two ways out:
-- Move the app to your Desktop or Downloads, run `xattr -cr` there, move it back. The flag clear travels with the file.
-- Grant Terminal App Management permission: **System Settings → Privacy & Security → App Management** → toggle Terminal on, restart Terminal, then re-run `xattr -cr`.
+1. **Is anything playing?** Turn Live off. If you hear the music normally, audio is reaching macOS.
+2. **Your Mac's output.** If the app's source is BlackHole, macOS output *must* be BlackHole 2ch. Silent speakers are expected.
+3. **The app's Output device** must be a real output: AirPods, headphones, MacBook speakers. Never BlackHole. Avoid "System default" here: if macOS is on BlackHole, so is that.
+4. **Is Live actually on?** Without it the app only visualizes, and your audio plays wherever macOS sends it.
+5. **Still nothing?** Hover the logo at the top left and click it to reload the app. Your settings, sign-in and input device come back with it. On System Audio, press System Audio again afterwards.
 
-**Right-click → Open does nothing on macOS 15+**
-The old workaround stopped working on newer macOS. Use the `xattr` command above instead.
+The app reconnects by itself when a device leaves and comes back, and retries an input that stops responding after sitting idle. Its message says when it is doing so.
 
-**App opens but window is hidden / nothing visible**
-The app launched in the background. Click its icon in the Dock, or press `Cmd+Tab` to bring it forward.
+### It's quieter than playing normally
 
----
+At 100% the app's chain matches direct playback, and your Mac's volume slider is your volume.
 
-### "I clicked Live but I don't hear any audio"
+- While Live is on, the app holds your output device at full volume, so the slider has its whole range.
+- The app's **Volume** knob goes to 250% and is a literal multiplier. The **Preamp** adds up to 12 dB before the EQ.
+- Loud modern masters clip past about 150%. That's the digital ceiling, not a fault. Quiet classical, podcasts and older recordings take 200% happily.
 
-Walk through these in order — most "no sound" cases are one of the first three.
+### Other problems
 
-**1. Is something actually playing?**
-Spotify (or any audio source) needs to be playing on your Mac. Confirm by toggling **Live OFF** — if you can hear the source through your speakers normally, audio is reaching macOS at least.
+**A loud whine or echo.** The output and input are the same device. With BlackHole as the source, the output must be your real speakers or headphones. The app greys out pairs that would feed back.
 
-**2. macOS output device — what is the system playing through?**
-Click the volume icon in the menu bar. The selected output (highlighted) is where macOS sends audio.
+**The DJ calls a song "unmeasured", or has few songs to choose from.** It only ranks songs it has heard. Play the playlist through once with AI Enhance on, or use **Learn playlists**.
 
-- If you're using **BlackHole as input** for the app: macOS output **must be BlackHole 2ch** so the app can capture the signal. (Your real speakers go silent — that's expected.)
-- If you're using **System Audio** mode (top-bar button): macOS output can be your real speakers, headphones, etc.
+**"Electron is damaged and can't be opened."** Expected on first launch: see [Install](#install). Right-click → Open no longer works around this on macOS 15 and later.
 
-**3. App's "Output device" dropdown — where does the processed signal go?**
-Top bar, second-to-last dropdown. The processed audio routes here.
+**My Dock icon disappeared.** The notch panel is on. See [The notch panel](#the-notch-panel).
 
-- Set this to a **real output** (AirPods, headphones, MacBook speakers — NOT BlackHole, or you'll create a silent feedback loop).
-- "System default" follows macOS's output — if macOS is set to BlackHole, "System default" also goes to BlackHole, which is silent. Pick a real device explicitly.
+**Spotify won't connect.**
+- The Redirect URI must be exactly `http://127.0.0.1:8888/callback`.
+- Port 8888 must be free.
+- If the browser opens but never comes back to the app, the URI is wrong: compare it character by character.
 
-**4. Is "Live" actually ON?**
-The Live indicator in the top right needs the orange dot lit. Without it, the app is in "visualize only" mode — no output through the app's chain, system audio plays directly through wherever macOS is routing it.
+**The device list is empty, or System Audio does nothing.** macOS is waiting on a permission without saying so: Microphone for the device list, Screen Recording for System Audio. Enable `Electron` under **System Settings → Privacy & Security**, then try again.
 
-**5. Did you connect AirPods / Bluetooth headphones AFTER launching the app?**
-Known caveat: the output picker doesn't auto-re-route when a new device connects mid-session. Open the **Output device** dropdown and pick the AirPods manually.
+**The window opened but I can't see it.** Use the menu bar icon, or Cmd+Tab. With the notch panel on there is no Cmd+Tab entry, so the menu bar icon is the way in.
 
-**6. Audio worked, then stopped after switching sources**
-The audio context can get stuck on a stale device handle. Source picker → Disconnect → reconnect. If that doesn't help, quit and relaunch the app.
+Still stuck? [Open an issue](https://github.com/omkarxpatel/Electron/issues) with your macOS version, your Mac's chip, and what you expected to happen.
 
 ---
 
-### Audio is playing but it's too quiet
+## Shortcuts
 
-The app's chain is unity-gain at default settings; the volume knob (in the Enhancer panel) is a literal multiplier on top of that. 0..250%.
-
-- **100%** = same loudness as direct macOS playback.
-- **200%+** = noticeably louder for quietly-mastered content (classical, podcasts, older recordings). For modern hip-hop / pop already mastered near 0 dBFS, peaks will clip past ~150% — that's the digital ceiling, not a bug.
-- The **Preamp** slider (vertical, left of the EQ bands) adds another ±12 dB before EQ.
-- The **Bass / Mid / Treble** knobs add ±12 dB each at their respective shelf frequencies.
-
-If audio still feels quieter than direct playback at 100%, check:
-- macOS app-level volume (System Settings → Sound → some macOS versions expose a per-app mixer).
-- The output device's own volume (AirPods have hardware volume; some Bluetooth speakers have an internal level).
-
----
-
-### Other
-
-**Live mode feedback (loud whining / echo)**
-The output device and input source are routed through the same path. If your input is BlackHole, your output must NOT be BlackHole. Set the **Output device** dropdown to a real device.
-
-**My Dock icon disappeared**
-The Notch HUD is on. macOS requires background-accessory status for a window to float
-over fullscreen apps, and that means no Dock icon and no Cmd+Tab entry. Reopen the
-window from the **menu-bar icon**; turn off **Settings → Notch HUD** to get the Dock
-icon back. See [The Notch HUD](#the-notch-hud).
-
-**Spotify won't connect**
-- Redirect URI in your Spotify dashboard must be exactly `http://127.0.0.1:8888/callback`. Not `localhost` — Spotify deprecated localhost in 2024.
-- Port 8888 must be free. Quit any other dev server using it temporarily.
-- If the browser tab opens but never returns to the app, the redirect URI is probably wrong. Double-check it character-by-character.
-
-**Nothing happens when I click "System Audio"**
-macOS is asking for Screen Recording permission silently. Open **System Settings → Privacy & Security → Screen Recording**, enable `Electron`, then click System Audio again.
-
-**Input device dropdown is empty**
-macOS hides device labels from apps without microphone permission, even if you only plan to use BlackHole. Click "Grant microphone access" in the source dropdown when prompted, or go to **System Settings → Privacy & Security → Microphone** and enable the app.
+| Action | Result |
+|---|---|
+| `Space` | Play / pause |
+| `←` / `→` | Previous / next song. Back restarts the song if you're a few seconds in; press it twice to go back. |
+| `Esc` | Shrink the expanded DJ view, or clear an EQ band selection |
+| `Cmd+Shift+P` | Performance overlay |
+| Click a band's frequency label | Add it to a multi-band selection |
+| Drag across band labels | Range-select bands |
+| Drag a selected band | Move every selected band by the same amount |
+| Drag the EQ response curve | Pan the frequency / dB window; double-click to reset |
+| Drag a knob vertically | Adjust it; Shift for fine control, double-click to reset |
+| Right-click a song | Add to a playlist or the queue, go to its album or artist, copy its link |
 
 ---
 
 ## For developers
 
-If you want to run from source instead of the DMG:
-
 ```sh
 git clone https://github.com/omkarxpatel/Electron.git
 cd Electron
 npm install
-npm run dev
+npm run dev            # Vite + Electron with hot reload
+npm run build          # DMG into release/
+npm run build:unpack   # unpacked .app, faster to iterate on
 ```
 
-Builds:
+An app you build yourself isn't quarantined, so there's no `xattr` step.
 
-```sh
-npm run build          # Local DMG into release/
-npm run build:unpack   # Unpacked .app (faster iteration)
-npm run icon:gen       # Regenerate build/icon.icns from build/icon.svg
-```
+**Stack:**
+- Electron 33, React 19, TypeScript 5.7 (strict) and Vite 6.
+- The Web Audio API for the signal chain: biquad EQ, enhancer shelves, effects, limiter, and worklets for BS.1770 loudness and onset detection.
+- The Spotify Web API with PKCE OAuth.
+- Two small Swift helpers in `build/helpers/` for what only Core Audio and CGWindowList can do: setting the volume of a device that isn't the default, and telling whether the window is covered.
+- No state library: hook-based stores under `src/state/`, persisted to `localStorage`.
 
-Tag-driven releases: push a tag matching `v*` and the GitHub Actions workflow builds DMG + zip for arm64 and x64, then uploads them to the GitHub Release.
+**There is no unit-test suite.** `npm run typecheck` must be clean. Targeted checks guard the parts where a bug is silent:
 
-```sh
-npm version patch        # or minor / major
-git push --follow-tags
-```
+| Script | Guards |
+|---|---|
+| `check:enhancer` | AI Enhance's target curves and filter solver, the BS.1770 meter, key and tempo detection, DJ scoring and Auto DJ timing |
+| `check:loudness-tap` | Measurements actually arrive through the real worklets, and the Mac-volume compensation lands on what's measured, never on what you hear |
+| `check:quality` | Frame-rate caps and quality-tier detection |
+| `check:devices` | Devices leaving and coming back |
+| `check:presence` | Whether the window counts as seen |
+| `check:contrast` | WCAG contrast of album-derived accents |
+| `check:notch` | The notch panel's show and hide logic |
+| `check:folders` | Reading Spotify's local folder cache |
+| `check:sink-volume` | Raising the output device's volume and putting it back. **Audible**: it holds your default output at 100% while it runs |
 
----
-
-## Tech stack
-
-- **Electron 33** (Chromium 130, Node 20)
-- **Vite 6** + `vite-plugin-electron/simple`
-- **React 19** + **TypeScript 5.7** strict
-- **Web Audio API** — BiquadFilter, GainNode, StereoPannerNode, AnalyserNode, ChannelSplitter, DynamicsCompressor
-- **Spotify Web API** + PKCE OAuth
-- **macOS ScreenCaptureKit** via Electron's `setDisplayMediaRequestHandler` with `audio: 'loopback'`
-- **lrclib.net + lyrics.ovh** for synced & plain-text lyrics
-
-No external state library — React hooks + `localStorage` for persistence.
-
----
-
-## Known limitations
-
-- **macOS only.** The audio-capture chain uses Electron + ScreenCaptureKit, which isn't available cross-platform without a different code path.
-- **Unsigned `.app`.** Gatekeeper will warn on first launch; right-click → Open works around it. The Apple Developer Program ($99/year) would make this seamless but isn't worth it for a free hobby tool.
-- **Live + same output as input = feedback risk.** Pick a different output than the device feeding the app's input.
+**Releases** are tag-driven:
+1. Bump `version` in `package.json`.
+2. Add a `CHANGELOG.md` section headed `## x.y.z (silent)` for fixes, or `## x.y.z (prompt)` for anything a user should be asked about.
+3. Push a `vx.y.z` tag. GitHub Actions builds arm64 and x64, uploads them, and runs `scripts/verify-release.mjs` against the published release.
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE) if present, or assume MIT terms.
+MIT. See [LICENSE](LICENSE).

@@ -3,443 +3,530 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Electron — audio visualizer, system-wide EQ & Spotify control for macOS</title>
-<meta name="description" content="A free macOS app combining a 31-band system-wide EQ, a real-time audio visualizer, a Spotify control surface and a notch HUD. Runs entirely on your Mac — no servers, no telemetry.">
+<title>Electron: an AI DJ, equalizer and visualizer for Spotify on macOS</title>
+<meta name="description" content="Electron is a free Mac app that picks the next song from your Spotify playlist, mixes into it and tells you why, tunes a system-wide EQ to each song, and draws the music as it plays. Runs on your Mac, no servers.">
+<meta name="theme-color" content="#0f1720">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Unbounded:wght@500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="site.css">
-<meta property="og:title" content="Electron — audio visualizer, system-wide EQ & Spotify control for macOS">
-<meta property="og:description" content="31-band system-wide EQ, 13 real-time visualizers, Spotify control surface and a notch HUD. Free, local, no telemetry.">
+<meta property="og:title" content="Electron: an AI DJ, equalizer and visualizer for Spotify on macOS">
+<meta property="og:description" content="Picks the next song, mixes into it and tells you why. Tunes the EQ to each song. Free, local, macOS.">
 <meta property="og:type" content="website">
-<meta property="og:image" content="media/hero.png">
+<meta property="og:image" content="media/hero.jpg">
 </head>
 <body>
 
-<nav class="nav">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="bot-shell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f6f8" />
+      <stop offset="1" stop-color="#a9b2bd" />
+    </linearGradient>
+    <linearGradient id="bot-glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b2433" />
+      <stop offset="1" stop-color="#04060a" />
+    </linearGradient>
+    <!-- The app's own DJ (src/components/DjAvatar.tsx), redrawn once and
+         stamped wherever the page needs it. -->
+    <symbol id="bot" viewBox="0 0 120 140">
+      <line x1="60" y1="30" x2="60" y2="17" stroke="#a9b2bd" stroke-width="3" stroke-linecap="round" />
+      <circle cx="60" cy="13" r="4.5" fill="#3cc8f0" />
+      <path d="M15 66A45 45 0 0 1 105 66" fill="none" stroke="#2a3340" stroke-width="7" stroke-linecap="round" />
+      <rect x="20" y="30" width="80" height="70" rx="27" fill="url(#bot-shell)" />
+      <rect x="29" y="41" width="62" height="45" rx="16" fill="url(#bot-glass)" />
+      <path d="M36 48Q46 43.5 60 44" stroke="#fff" stroke-opacity="0.28" stroke-width="3" fill="none" stroke-linecap="round" />
+      <rect x="42" y="53" width="11" height="15" rx="5.5" fill="#3cc8f0" />
+      <rect x="67" y="53" width="11" height="15" rx="5.5" fill="#3cc8f0" />
+      <rect x="8" y="54" width="16" height="28" rx="7" fill="#2a3340" />
+      <rect x="96" y="54" width="16" height="28" rx="7" fill="#2a3340" />
+      <rect x="13" y="61" width="4" height="14" rx="2" fill="#3cc8f0" fill-opacity="0.75" />
+      <rect x="103" y="61" width="4" height="14" rx="2" fill="#3cc8f0" fill-opacity="0.75" />
+      <rect x="16" y="108" width="20" height="16" rx="8" fill="url(#bot-shell)" />
+      <rect x="18" y="119" width="16" height="3" rx="1.5" fill="#3cc8f0" fill-opacity="0.75" />
+      <rect x="84" y="108" width="20" height="16" rx="8" fill="url(#bot-shell)" />
+      <rect x="86" y="119" width="16" height="3" rx="1.5" fill="#3cc8f0" fill-opacity="0.75" />
+    </symbol>
+  </defs>
+</svg>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<nav class="nav" aria-label="Site">
   <div class="nav-inner">
-    <a class="nav-brand" href="#top">Electron</a>
+    <a class="brand" href="#top">
+      <svg class="brand-bot" aria-hidden="true"><use href="#bot" /></svg>
+      Electron
+    </a>
     <div class="nav-links">
-      <a href="#features">Features</a>
+      <a href="#dj">The DJ</a>
+      <a href="#sound">Sound</a>
+      <a href="#visuals">Visuals</a>
       <a href="#install">Install</a>
-      <a href="#setup">Setup</a>
-      <a href="#visualizers">Visuals</a>
-      <a href="#notch">Notch HUD</a>
-      <a href="#updates">Updates</a>
       <a href="#help">Help</a>
     </div>
+    <a class="btn btn-small" href="https://github.com/omkarxpatel/Electron/releases/latest">Download</a>
   </div>
 </nav>
 
-<div class="wrap" id="top">
+<main id="main">
 
-  <header class="hero">
-    <h1>Your Mac's audio,<br>rebuilt.</h1>
-    <p class="tag">A system-wide 31-band EQ, a real-time visualizer, a Spotify control surface and a notch HUD — in one window that runs entirely on your machine.</p>
-    <div class="pills">
-      <span class="pill">macOS 11+</span>
-      <span class="pill">Apple Silicon &amp; Intel</span>
-      <span class="pill">Free &amp; MIT licensed</span>
-      <span class="pill">No servers, no telemetry</span>
+<!-- ── Hero ─────────────────────────────────────────────────────────── -->
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="speaker">
+      <!-- The mouth is drawn here rather than in the symbol so the page can
+           animate it while the line below is "spoken". -->
+      <svg class="bot bot-hero" viewBox="0 0 120 140" role="img" aria-label="The AI DJ">
+        <ellipse cx="60" cy="134" rx="30" ry="4" fill="#000" opacity="0.3" />
+        <use href="#bot" />
+        <g class="bot-mouth">
+          <rect x="48" y="73" width="3" height="7" rx="1.5" />
+          <rect x="53" y="73" width="3" height="7" rx="1.5" />
+          <rect x="58" y="73" width="3" height="7" rx="1.5" />
+          <rect x="63" y="73" width="3" height="7" rx="1.5" />
+          <rect x="68" y="73" width="3" height="7" rx="1.5" />
+        </g>
+      </svg>
+      <blockquote class="said">
+        <p id="said-line">“Next, Rendezvous by RÜFÜS&nbsp;DU&nbsp;SOL: same key, a big step, 18&nbsp;BPM&nbsp;up.”</p>
+      </blockquote>
     </div>
-    <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/omkarxpatel/Electron/releases/latest">Download for macOS</a>
-      <a class="btn btn-ghost" href="https://github.com/omkarxpatel/Electron">View on GitHub</a>
+
+    <div class="hero-body">
+      <div class="hero-intro">
+        <h1>An AI DJ, equalizer and visualizer for Spotify, on your Mac.</h1>
+        <p class="lede">That line is the DJ talking, between two songs in a real mix. Electron picks the next song from your playlist, mixes into it, and tells you why it chose it. It also tunes a system-wide EQ to whatever is playing, and draws the music as it goes.</p>
+        <div class="cta">
+          <a class="btn" href="https://github.com/omkarxpatel/Electron/releases/latest">Download for macOS</a>
+          <a class="btn btn-ghost" href="#install">How to install</a>
+        </div>
+        <p class="hero-note">Free and MIT licensed. macOS 11 or later, on Apple Silicon (<code>arm64</code>) or Intel (<code>x64</code>). The app is unsigned, so read <a href="#install">the install steps</a> first: macOS needs one extra command.</p>
+      </div>
+
+      <figure class="screen">
+        <img src="media/hero.jpg" width="2000" height="1299"
+             alt="Electron on a real desktop: the 31-band EQ with AI Enhance holding a recalled curve over the measured spectrum, the tone knobs and output meter, a playlist with synced lyrics, the particle visualizer along the bottom, and the notch panel up in the menu bar.">
+        <figcaption>The main window, in a real listening session: the EQ, a playlist and its lyrics, the visualizer, and the notch panel up top.</figcaption>
+      </figure>
     </div>
-    <p class="hero-note">Grab the <code>arm64</code> build for Apple Silicon, <code>x64</code> for Intel. Read <a href="#install">the install steps</a> first — the app is unsigned, and macOS needs one extra command.</p>
-    <img class="shot" src="media/hero.png" alt="Electron running on a real desktop: the 31-band EQ with AI Enhance holding a recalled curve, its live response over the measured spectrum, the tone knobs and output meter, a playlist with synced lyrics alongside, the particle visualizer across the banner, and the notch HUD up in the menu bar.">
-  </header>
+  </div>
+</header>
 
-  <!-- ── Features ──────────────────────────────────────────────────── -->
-  <section id="features">
-    <h2>What it does</h2>
-    <p class="lede">Four tools that happen to share a window, because they all want the same audio stream.</p>
-
-    <div class="grid">
-
-      <div class="card">
-        <h3>Audio engine</h3>
-        <ul>
-          <li><strong>10 / 15 / 31-band EQ</strong> at ±12&nbsp;dB per band, with Flat, Bass, Vocal, Loudness and Rock presets.</li>
-          <li><strong>AI Enhance</strong> adapts the curve in real time to whatever is playing. Lock any band to keep your own value.</li>
-          <li>Bass / Mid / Treble shelves, ±12&nbsp;dB preamp, volume and L/R balance.</li>
-          <li><strong>Output meters</strong> in dBFS with peak hold — the top segments turn white past 0&nbsp;dBFS, where macOS starts clipping.</li>
-          <li>Route processed audio to any output, independent of the macOS default.</li>
-        </ul>
+<!-- ── The DJ ───────────────────────────────────────────────────────── -->
+<section class="band" id="dj">
+  <div class="wrap">
+    <div class="split">
+      <div class="prose">
+        <h2>It picks the next song, and says why</h2>
+        <p>Turn on <strong>Auto DJ</strong> and point it at a playlist or a folder. About 20 seconds into each song it ranks what could play next against what is playing now, and shows you its pick with the reasons in plain words.</p>
+        <p>Half a minute before the end it hands that song to Spotify. Until then you can swap it, or pick one of the runners-up yourself. It never repeats a song in the same session.</p>
       </div>
-
-      <div class="card">
-        <h3>Visualizer</h3>
-        <ul>
-          <li><strong>13 styles</strong> — Spectrum, Ribbon, Radial, Dots, Mirror, Bars, Line, Filled, Particles, Silk, Scope, Bloom, Ripples.</li>
-          <li><strong>16 palettes</strong> plus a custom picker, each re-theming the whole interface.</li>
-          <li><strong>Auto-tint from album art</strong> — colours are sampled from the current cover and crossfade between tracks.</li>
-          <li>Glow, motion trail, sensitivity and smoothing controls.</li>
-          <li>Live FFT energy behind every EQ slider: current signal against unmodified.</li>
-        </ul>
-      </div>
-
-      <div class="card">
-        <h3>Notch HUD <span class="new">New</span></h3>
-        <ul>
-          <li>A music panel that <strong>hangs from your MacBook's notch</strong> and stays on screen while you work in another app.</li>
-          <li>Hover to reveal artwork, title, the current lyric line, a scrubber and full transport.</li>
-          <li>Idle, it shows just the album thumbnail and level bars, tucked either side of the camera.</li>
-          <li>Colours follow the album art when auto-tint is on.</li>
-          <li><a href="#notch">One trade-off to know about →</a></li>
-        </ul>
-      </div>
-
-      <div class="card">
-        <h3>Spotify</h3>
-        <ul>
-          <li>Playlists, saved albums, search and a paginated track list.</li>
-          <li><strong>Synced lyrics</strong> where available, plain text otherwise.</li>
-          <li>Right-click any track to add it to a playlist, queue it, or copy its link.</li>
-          <li>Persistent player bar — transport, scrubber, volume. <code>Space</code> plays and pauses, <code>←</code>&nbsp;/&nbsp;<code>→</code> change track.</li>
-          <li><strong>Listening stats</strong> — top artists and tracks, genres, release eras, and how mainstream your taste runs.</li>
-          <li>Reopens the last playlist you had open.</li>
-        </ul>
-      </div>
-
-      <div class="card">
-        <h3>Performance</h3>
-        <ul>
-          <li>The visualizer runs <strong>off the main thread</strong> on its own canvas, so the interface stays responsive.</li>
-          <li>The app <strong>measures your Mac on first run</strong> and picks a quality tier to match it.</li>
-          <li>Weaker machines get a lower render scale and a frame cap rather than a slideshow; nothing about the look changes.</li>
-          <li>Rendering pauses entirely while the window is hidden.</li>
-        </ul>
-      </div>
-
-      <div class="card">
-        <h3>Privacy &amp; updates</h3>
-        <ul>
-          <li><strong>Nothing leaves your Mac</strong> except Spotify API calls and lyric lookups.</li>
-          <li>No accounts, no analytics, no crash reporting.</li>
-          <li>You supply your own Spotify Client ID; tokens stay local.</li>
-          <li>Updates <strong>ask before doing anything</strong> — install now, install on quit, or skip the version for good.</li>
-        </ul>
-      </div>
-
+      <figure class="screen screen-video">
+        <div class="media">
+          <video autoplay loop muted playsinline preload="metadata" poster="media/dj-mix-poster.jpg"
+                 aria-label="The DJ view during a changeover: the DJ speaks, fades out was it even real? by Nvrtheless and brings in Rendezvous.">
+            <source src="media/dj-mix.mp4" type="video/mp4">
+          </video>
+          <button class="vid-toggle" type="button">Pause</button>
+        </div>
+        <figcaption>The changeover the line at the top came from, muted here. The DJ picked the song, chose a fade, and said why.</figcaption>
+      </figure>
     </div>
-  </section>
 
-  <!-- ── Visualizers ───────────────────────────────────────────────── -->
-  <section id="visualizers">
-    <h2>Thirteen ways to watch it</h2>
-    <p class="lede">Every style reacts to whatever your Mac is playing. Visuals-only mode hides the rest of the interface and gives the whole window over to it.</p>
+    <div class="score" role="img" aria-label="How a pick is scored: key 40 percent, tempo 40 percent, energy 20 percent.">
+      <div class="score-part" style="--w:40">
+        <span class="score-bar"></span>
+        <b>Key, 40%</b>
+        <span>The same key, or a neighbour on the Camelot wheel, sounds right next to it.</span>
+      </div>
+      <div class="score-part" style="--w:40">
+        <span class="score-bar"></span>
+        <b>Tempo, 40%</b>
+        <span>How far the BPM has to move to get there.</span>
+      </div>
+      <div class="score-part" style="--w:20">
+        <span class="score-bar"></span>
+        <b>Energy, 20%</b>
+        <span>Whether it comes in about as loud.</span>
+      </div>
+    </div>
 
-    <video class="media clip" autoplay loop muted playsinline
-           poster="media/visuals-only.png" aria-label="The particle visualizer reacting to music in visuals-only mode.">
-      <source src="media/visuals-only-clip.webm" type="video/webm">
-    </video>
-    <p style="color:var(--dim);font-size:13.5px;margin-bottom:30px">Particles, aurora palette, visuals-only mode.</p>
+    <h3 class="sub">Then it mixes into it</h3>
+    <p class="prose-narrow">Each pair gets the changeover that suits it, or you can choose one yourself, or a straight cut. Turn crossfade off in Spotify first, since the DJ does its own.</p>
+
+    <div class="mixes">
+      <figure class="mix">
+        <svg viewBox="0 0 240 104" aria-hidden="true">
+          <line class="axis" x1="8" y1="92" x2="232" y2="92" />
+          <path class="out" d="M8 24H112" />
+          <rect class="tap" x="122" y="28" width="12" height="64" rx="2" style="--o:.7" />
+          <rect class="tap" x="148" y="44" width="12" height="48" rx="2" style="--o:.5" />
+          <rect class="tap" x="174" y="58" width="12" height="34" rx="2" style="--o:.35" />
+          <rect class="tap" x="200" y="70" width="12" height="22" rx="2" style="--o:.22" />
+          <path class="in" d="M104 92C140 92 150 30 232 26" />
+        </svg>
+        <figcaption><b>Echo</b> The last bar repeats on the beat, fading, while the next song comes up underneath. Used when the two tempos are close.</figcaption>
+      </figure>
+      <figure class="mix">
+        <svg viewBox="0 0 240 104" aria-hidden="true">
+          <line class="axis" x1="8" y1="92" x2="232" y2="92" />
+          <rect class="out-fill" x="8" y="20" width="160" height="34" rx="3" />
+          <rect class="out-fill" x="8" y="58" width="92" height="30" rx="3" />
+          <line class="wall" x1="104" y1="56" x2="104" y2="92" />
+          <text x="12" y="44">highs</text>
+          <text x="12" y="78">bass</text>
+          <path class="in" d="M132 92C160 92 170 30 232 26" />
+        </svg>
+        <figcaption><b>Filter</b> The bass drains out of the old song first, so two clashing keys never sit on top of each other.</figcaption>
+      </figure>
+      <figure class="mix">
+        <svg viewBox="0 0 240 104" aria-hidden="true">
+          <line class="axis" x1="8" y1="92" x2="232" y2="92" />
+          <path class="out" d="M8 24H70C120 24 150 92 210 92" />
+          <path class="in" d="M30 92C90 92 120 24 170 24H232" />
+        </svg>
+        <figcaption><b>Fade</b> One song falls as the next one rises.</figcaption>
+      </figure>
+    </div>
+
+    <figure class="screen screen-wide">
+      <img src="media/dj-stage.jpg" width="1600" height="1005" loading="lazy"
+           alt="The expanded DJ view, tinted blue by the album: Rendezvous playing with three by Cult Member up next and a fit score of 64, the AI DJ speaking its line, a live plot of the AI's EQ over the music, and the reasons on the right: one step round the wheel, four BPM down, handing over with an echo on the beat.">
+      <figcaption>The DJ view expanded to fill the window, a song later, about to echo out. Its colours come from the album.</figcaption>
+    </figure>
+
+    <dl class="facts">
+      <div>
+        <dt>It talks at the changeover</dt>
+        <dd>The DJ names the next song over the end of the one that's finishing, with the music dipped under its voice. The voice follows your Mac's volume, so it never shouts over a quiet song.</dd>
+      </div>
+      <div>
+        <dt>Steer it in your own words</dt>
+        <dd>Type "something chill", "pick up the energy" or "keep it in this key". It tells you what it understood, and says so when it didn't.</dd>
+      </div>
+      <div>
+        <dt>It learns by listening</dt>
+        <dd>Spotify stopped publishing key and tempo in 2024, so Electron measures them itself as songs play. Every list says how many of its songs have been heard, so a short list explains itself.</dd>
+      </div>
+      <div>
+        <dt>Learn a playlist overnight</dt>
+        <dd>Press Learn playlists and it plays a short slice of each song, muted, so the DJ knows them before you do. Those plays show up in your Spotify history.</dd>
+      </div>
+      <div>
+        <dt>Your queue comes first</dt>
+        <dd>Songs you queue go into the app's own Up Next, which you can reorder and edit, because Spotify's queue can't be. Each one reaches Spotify just before it plays, and a skip keeps to it.</dd>
+      </div>
+      <div>
+        <dt>Give it the whole window</dt>
+        <dd>Press Expand and the DJ view fills the window, with the player controls inside it and the visualizer along the bottom. Esc brings it back.</dd>
+      </div>
+    </dl>
+  </div>
+</section>
+
+<!-- ── Sound ────────────────────────────────────────────────────────── -->
+<section class="band band-alt" id="sound">
+  <div class="wrap">
+    <div class="split split-flip">
+      <figure class="screen">
+        <img src="media/dj-ai.jpg" width="1148" height="644" loading="lazy"
+             alt="The AI at work: EQ band stems standing over the music's moving spectrum, with stereo width at 130 percent, the exciter, echo and level meters below.">
+      </figure>
+      <div class="prose">
+        <h2>AI Enhance tunes the EQ to the song</h2>
+        <p>Electron runs your Mac's audio through its own equalizer. With AI Enhance on, it measures the balance of the song that's playing and moves the EQ toward a target curve, so you don't have to set one for every track.</p>
+        <p class="legend"><span class="dot dot-boost"></span> a boost <span class="dot dot-cut"></span> a cut, drawn over the music they're shaping, the same as in the app.</p>
+      </div>
+    </div>
+
+    <dl class="facts">
+      <div>
+        <dt>A target to aim for</dt>
+        <dd>Auto picks from what it hears. Or choose one: Reference, Electronic, Acoustic, Vocal or Rock.</dd>
+      </div>
+      <div>
+        <dt>Steady or Live</dt>
+        <dd>Steady settles on a curve over about 20 seconds. Live follows the song section by section, which is more fun to watch and easier to hear moving.</dd>
+      </div>
+      <div>
+        <dt>It remembers songs</dt>
+        <dd>A song you've played before is corrected from its first beat. Level matching evens out loudness between songs, using the same standard the streaming services do.</dd>
+      </div>
+      <div>
+        <dt>Auto effects</dt>
+        <dd>Lets it widen the stereo image on narrow mixes and add a bass exciter where a speaker can't reach the low end. The knobs glow when it moves them. Reverb stays yours.</dd>
+      </div>
+      <div>
+        <dt>Quiet listening</dt>
+        <dd>Lifts the lows and highs your ears lose at low volume. You switch it on, because no app can tell how loud your room is.</dd>
+      </div>
+      <div>
+        <dt>Hear the difference</dt>
+        <dd>Click the app's name to drop the EQ, enhancer and effects out at once and hear the audio exactly as it arrives. Click again to bring them back.</dd>
+      </div>
+    </dl>
+
+    <p class="prose-narrow aside">Prefer to do it yourself? There's a 10, 15 or 31-band EQ at ±12&nbsp;dB a band, presets, Bass / Mid / Treble, a preamp, volume to 250% (a literal multiplier), output meters that turn white where macOS starts clipping, and band locks that keep your values while the AI works around them.</p>
+  </div>
+</section>
+
+<!-- ── Visuals ──────────────────────────────────────────────────────── -->
+<section class="band" id="visuals">
+  <div class="wrap">
+    <div class="prose">
+      <h2>Fifteen visualizers, coloured by the album</h2>
+      <p>Every style reacts to whatever your Mac is playing, and the whole app takes its colours from the cover of the current song, fading to the next one as tracks change. Go full screen and the visuals get the window to themselves, with the lyrics underneath.</p>
+    </div>
+
+    <figure class="screen screen-wide screen-video">
+      <div class="media">
+        <video loop muted playsinline preload="none" poster="media/app-tour-poster.jpg"
+               aria-label="A tour of the app: the main screen, switching playlists, full-screen visuals, then the EQ, enhancer and effects.">
+          <source src="media/app-tour.mp4" type="video/mp4">
+        </video>
+        <button class="vid-toggle" type="button">Play</button>
+      </div>
+      <figcaption>A 45-second tour: the main screen, switching playlists, full-screen visuals, then the EQ and effects.</figcaption>
+    </figure>
 
     <div class="gallery">
       <figure>
-        <img class="media" src="media/visualizer-bars.png" alt="The bar visualizer in the ember palette.">
-        <figcaption><b>Bars</b> · ember</figcaption>
+        <img class="shot" src="media/visualizer-bars.png" loading="lazy" alt="The bar visualizer in the ember palette.">
+        <figcaption>Bars, in ember</figcaption>
       </figure>
       <figure>
-        <img class="media" src="media/visualizer-radial.png" alt="The radial visualizer in the cyberpunk palette.">
-        <figcaption><b>Radial</b> · cyberpunk</figcaption>
+        <img class="shot" src="media/visualizer-radial.png" loading="lazy" alt="The radial visualizer in the cyberpunk palette.">
+        <figcaption>Radial, in cyberpunk</figcaption>
       </figure>
       <figure>
-        <img class="media" src="media/visualizer-silk.png" alt="The silk visualizer in the ocean palette.">
-        <figcaption><b>Silk</b> · ocean</figcaption>
+        <img class="shot" src="media/visualizer-silk.png" loading="lazy" alt="The silk visualizer in the ocean palette.">
+        <figcaption>Silk, in ocean</figcaption>
       </figure>
     </div>
-    <p style="color:var(--dim);font-size:13.5px;margin:0">Also: Spectrum, Ribbon, Dots, Mirror, Line, Filled, Scope, Bloom and Ripples — across 16 palettes, or one you pick yourself.</p>
-  </section>
+    <p class="prose-narrow aside">The full set: Spectrum, Ribbon, Radial, Dots, Mirror, Bars, Line, Filled, Particles, Silk, Scope, Bloom, Ripples, Expanse and Nova, in 16 palettes or one you pick. Glow, trail, sensitivity and smoothing are yours to set.</p>
 
-  <!-- ── Install ───────────────────────────────────────────────────── -->
-  <section id="install">
+    <div class="split notch" id="notch">
+      <div class="prose">
+        <h3 class="sub">Controls in the notch</h3>
+        <p>Move the pointer to your MacBook's notch and a panel drops down with the artwork, the current lyric line, a scrubber and the transport. At rest it's only a thumbnail and a few level bars either side of the camera, and it goes away when nothing is playing. No notch? It sits at the top of the screen instead.</p>
+        <p class="note">With the notch panel on, the app has no Dock icon or Cmd+Tab entry. macOS only lets a window float over another app's full-screen space if the app gives those up. Reopen the window from the menu bar icon, or turn the panel off in Settings to get them back.</p>
+      </div>
+      <div class="notch-shots">
+        <img src="media/notch-expanded.png" loading="lazy" alt="The notch panel open: album art, track and artist, the current lyric line, a scrubber and transport controls.">
+        <img class="notch-idle" src="media/notch-idle.png" loading="lazy" alt="The notch at rest: a small album thumbnail left of the camera and level bars to the right.">
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ── Everything else ──────────────────────────────────────────────── -->
+<section class="band band-alt" id="more">
+  <div class="wrap">
+    <h2>And the rest of a music player</h2>
+    <dl class="facts facts-three">
+      <div>
+        <dt>Spotify, all of it</dt>
+        <dd>Playlists, saved albums, search, artist and album pages, synced lyrics, your listening stats, and a right-click menu on every song. Edit playlists, including taking out one copy of a song that's in there twice.</dd>
+      </div>
+      <div>
+        <dt>Folders</dt>
+        <dd>Spotify's API has no folders, so Electron keeps its own, and can import the ones you already made in the Spotify desktop app.</dd>
+      </div>
+      <div>
+        <dt>Any output</dt>
+        <dd>Send the processed sound to any speaker or headphones. While Live is on the app holds that device at full volume so your Mac's volume slider has its whole range, and puts it back when you quit.</dd>
+      </div>
+      <div>
+        <dt>It keeps up with your devices</dt>
+        <dd>When your AirPods come back, the sound goes back to them. An input that goes quiet after a while is reopened by itself.</dd>
+      </div>
+      <div>
+        <dt>Easy on the battery</dt>
+        <dd>The visuals stop drawing when the window is covered, on another desktop or minimized. The app measures your Mac on first run and picks a quality level to match.</dd>
+      </div>
+      <div>
+        <dt>Nothing leaves your Mac</dt>
+        <dd>No servers, accounts, analytics or crash reports. You use your own Spotify Client ID and your sign-in stays on your machine. The only calls out are to Spotify and the lyrics sites.</dd>
+      </div>
+    </dl>
+  </div>
+</section>
+
+<!-- ── Install ──────────────────────────────────────────────────────── -->
+<section class="band" id="install">
+  <div class="wrap wrap-text">
     <h2>Install</h2>
-    <p class="lede">No Homebrew, no Node, no build step. One download and one Terminal command.</p>
+    <p class="lede">One download and one Terminal command. No Homebrew, Node or build step.</p>
 
     <ol class="steps">
       <li>
-        <strong>Download the DMG</strong>
-        Grab it from the <a href="https://github.com/omkarxpatel/Electron/releases/latest">latest release</a> and pick the file matching your Mac:
-        <ul>
-          <li><code>Electron-x.y.z-arm64.dmg</code> — Apple Silicon (M1, M2, M3, M4, M5…)</li>
-          <li><code>Electron-x.y.z-x64.dmg</code> — Intel Macs</li>
-        </ul>
-        <p style="margin:10px 0 0">Not sure which you have? Open the Apple menu → <strong>About&nbsp;This&nbsp;Mac</strong>. Anything listing an "Apple M" chip is arm64.</p>
+        <h3>Download the DMG</h3>
+        <p>From the <a href="https://github.com/omkarxpatel/Electron/releases/latest">latest release</a>, take the file that matches your Mac: <code>Electron-x.y.z-arm64.dmg</code> for Apple Silicon (any M-series chip), or <code>Electron-x.y.z-x64.dmg</code> for Intel. Not sure? Apple menu, then About This Mac: an "Apple M" chip means arm64.</p>
       </li>
-
       <li>
-        <strong>Open the DMG and drag the app out</strong>
-        Drag <code>Electron</code> to your <strong>Downloads</strong> folder for now — <em>not</em> Applications yet. The next step is much easier from Downloads.
+        <h3>Drag the app to Downloads</h3>
+        <p>Open the DMG and drag <code>Electron</code> into your <strong>Downloads</strong> folder, not Applications yet. The next step only works from there.</p>
       </li>
-
       <li>
-        <strong>Clear the quarantine flag, then move it</strong>
-        <p>macOS will otherwise say <em>"Electron is damaged and can't be opened."</em> It isn't damaged — see below. Run these three lines in Terminal:</p>
+        <h3>Clear the quarantine flag, then move it</h3>
+        <p>Otherwise macOS says <em>"Electron is damaged and can't be opened."</em> It isn't. Run these three lines in Terminal:</p>
         <div class="code">
           <button class="copy" type="button">Copy</button>
 <pre><code>xattr -cr ~/Downloads/Electron.app
 mv ~/Downloads/Electron.app /Applications/
 open /Applications/Electron.app</code></pre>
         </div>
-        <p>That's the whole install.</p>
       </li>
     </ol>
 
-    <div class="note warn">
-      <span class="lbl">Why does it say "damaged"?</span>
-      <p>The app is <strong>unsigned</strong>. Signing requires the Apple Developer Program at $99/year, which is hard to justify for a free tool. macOS attaches a quarantine flag to anything a browser downloads, and for unsigned apps it reports that as "damaged" rather than anything more useful.</p>
-      <p style="margin-bottom:0"><code>xattr -cr</code> removes the flag. Nothing else about the app changes, and you only do it once per install. If you'd rather not run the command, you can build from source instead — <a href="#source">see below</a>.</p>
+    <div class="note">
+      <h3>Why "damaged"?</h3>
+      <p>The app is unsigned: signing needs Apple's $99-a-year developer program, which is hard to justify for a free tool. macOS flags anything a browser downloads, and for an unsigned app it calls that flag "damaged". <code>xattr -cr</code> clears it. You do this once; updates after that install themselves. If you'd rather not, <a href="#source">build it from source</a>.</p>
     </div>
 
     <div class="note">
-      <span class="lbl">Already dragged it to Applications?</span>
-      <p>Then <code>xattr</code> will fail with <code>Operation not permitted</code> — recent macOS blocks Terminal from touching apps in <code>/Applications</code>. Move it out, fix it, move it back:</p>
+      <h3>Already in Applications?</h3>
+      <p>Then <code>xattr</code> fails with <code>Operation not permitted</code>, because recent macOS protects that folder from Terminal. Move it out, clear it, move it back:</p>
       <div class="code">
         <button class="copy" type="button">Copy</button>
 <pre><code>mv /Applications/Electron.app ~/Desktop/
 xattr -cr ~/Desktop/Electron.app
 mv ~/Desktop/Electron.app /Applications/</code></pre>
       </div>
-      <p style="margin-bottom:0">Alternatively, grant Terminal permanent access under <strong>System Settings → Privacy &amp; Security → App Management</strong>, restart Terminal, and run <code>xattr -cr</code> in place.</p>
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- ── Setup ─────────────────────────────────────────────────────── -->
-  <section id="setup">
+<!-- ── Setup ────────────────────────────────────────────────────────── -->
+<section class="band band-alt" id="setup">
+  <div class="wrap wrap-text">
     <h2>First-run setup</h2>
-    <p class="lede">Three things to wire up. The visualizer works immediately; the EQ and Spotify need a moment.</p>
+    <p class="lede">The visuals work straight away. The EQ needs BlackHole, and the DJ needs Spotify.</p>
 
-    <h3>1. macOS permissions</h3>
-    <p>macOS asks as you reach each feature — one click each. You can also grant them later under <strong>System Settings → Privacy &amp; Security</strong>.</p>
-    <ul>
-      <li><strong>Microphone</strong> — required to <em>list</em> your audio devices at all. macOS hides device names from apps without it, even if you never use a microphone.</li>
-      <li><strong>Screen Recording</strong> — only if you use the <strong>System Audio</strong> button to capture without a virtual driver. The video is discarded immediately; only the audio is used.</li>
-    </ul>
-
-    <h3>2. BlackHole 2ch — strongly recommended</h3>
-    <div class="note warn">
-      <span class="lbl">Install this one.</span>
-      <p style="margin-bottom:0">It's technically optional, but it's the only routing that makes Live mode work properly. Without it the processed audio gets re-captured by the OS and can feed back on itself.</p>
-    </div>
-    <p>BlackHole is a free virtual audio device. It lets the app capture system audio cleanly and send the processed signal back out to your speakers.</p>
-    <div class="code">
-      <button class="copy" type="button">Copy</button>
-<pre><code>brew install blackhole-2ch</code></pre>
-    </div>
-    <p>No Homebrew? Download the installer from <a href="https://existential.audio/blackhole/">existential.audio/blackhole</a>. <strong>Reboot once</strong> afterwards so macOS registers the driver.</p>
-    <p>Then set <strong>System Settings → Sound → Output</strong> to <strong>BlackHole 2ch</strong>. Your Mac goes silent — that's expected and correct. In the app's top bar:</p>
-    <ul>
-      <li><strong>Audio source</strong> → BlackHole 2ch <span style="color:var(--dim)">(auto-selected if installed)</span></li>
-      <li><strong>Output device</strong> → your real speakers or headphones</li>
-    </ul>
-    <p>Sound now flows through the app and the EQ'd result reaches your ears.</p>
-
-    <div class="note warn">
-      <span class="lbl">Never set both to BlackHole</span>
-      <p style="margin-bottom:0">If the output device is also BlackHole, the signal loops back into itself. You'll get silence or a loud whine. The output must be a <em>real</em> device.</p>
-    </div>
-
-    <h3>3. Spotify Client ID</h3>
-    <p>Free, about two minutes, and it never expires. You do this once per Mac.</p>
-    <ol>
-      <li>Open <a href="https://developer.spotify.com/dashboard">developer.spotify.com/dashboard</a> and sign in with your normal Spotify account.</li>
-      <li>Click <strong>Create app</strong>. Any name and description will do — they're private to you.</li>
-      <li>Under <strong>Settings → Edit</strong>, add this Redirect URI <em>exactly</em>:
-        <div class="code" style="margin-top:10px">
-          <button class="copy" type="button">Copy</button>
-<pre><code>http://127.0.0.1:8888/callback</code></pre>
-        </div>
-        It must be <code>127.0.0.1</code>, not <code>localhost</code> — Spotify dropped localhost in 2024.
+    <ol class="steps">
+      <li>
+        <h3>Allow the microphone</h3>
+        <p>macOS hides the names of audio devices from apps without microphone access, even if you never use a microphone, so the app can't list BlackHole without it. Allow it when asked, or later under System Settings, Privacy &amp; Security, Microphone.</p>
       </li>
-      <li>Tick the <strong>Web API</strong> box and save.</li>
-      <li>Copy the <strong>Client ID</strong> and paste it into the app's onboarding screen.</li>
-      <li>Click <strong>Connect to Spotify</strong>, authorise in your browser, and you're back.</li>
+      <li>
+        <h3>Install BlackHole 2ch</h3>
+        <p>A free virtual audio device that lets the app take in your Mac's sound and send the processed version to your speakers. Without it the app can only visualize: playing its output would feed back into its input.</p>
+        <div class="code">
+          <button class="copy" type="button">Copy</button>
+<pre><code>brew install blackhole-2ch</code></pre>
+        </div>
+        <p>No Homebrew? Use the installer from <a href="https://existential.audio/blackhole/">existential.audio/blackhole</a>. Restart your Mac once, then set <strong>System Settings, Sound, Output</strong> to BlackHole 2ch. Your Mac goes silent, which is right. In the app's top bar, the source is BlackHole (picked for you) and the output is your real speakers or headphones. Never set both to BlackHole.</p>
+      </li>
+      <li>
+        <h3>Connect Spotify</h3>
+        <p>Free, about two minutes, once per Mac. A Premium account is needed for playback control; that's Spotify's rule.</p>
+        <ol class="substeps">
+          <li>Sign in at <a href="https://developer.spotify.com/dashboard">developer.spotify.com/dashboard</a> and click <strong>Create app</strong>. Any name will do.</li>
+          <li>Add this Redirect URI exactly. It must be <code>127.0.0.1</code>, not <code>localhost</code>:
+            <div class="code">
+              <button class="copy" type="button">Copy</button>
+<pre><code>http://127.0.0.1:8888/callback</code></pre>
+            </div>
+          </li>
+          <li>Tick <strong>Web API</strong>, save, and paste the <strong>Client ID</strong> into the app.</li>
+          <li>Click <strong>Connect to Spotify</strong> and approve it in your browser.</li>
+        </ol>
+      </li>
     </ol>
-    <p style="color:var(--muted)">A Spotify <strong>Premium</strong> account is needed for playback control — that's Spotify's own restriction on their API, not this app's.</p>
-  </section>
+    <p class="aside">No BlackHole? The <strong>System Audio</strong> button in the top bar captures through macOS instead, after asking for Screen Recording permission. It's fine for the visuals, but Live mode tends to feed back.</p>
+  </div>
+</section>
 
-  <!-- ── Notch ─────────────────────────────────────────────────────── -->
-  <section id="notch">
-    <h2>The Notch HUD</h2>
-    <p class="lede">Music controls that live in the notch, so you can change track without leaving what you're doing.</p>
-
-    <div class="notch-shot">
-      <img src="media/notch-expanded.png" alt="The notch panel expanded, showing album art, track and artist, the current lyric line, a scrubber and transport controls.">
-    </div>
-
-    <p>Move your cursor to the notch and a panel drops down with the album art, track and artist, the current lyric line, a scrubber you can click to seek, and transport controls. Click anywhere on it that isn't a button to bring the main window forward. Move away and it folds back up into the notch.</p>
-    <p>Idle, it shows only the album thumbnail and a few level bars, positioned either side of the camera so the notch itself hides the rest:</p>
-
-    <div class="notch-shot">
-      <img src="media/notch-idle.png" alt="The notch at rest: a small album thumbnail on the left of the camera and animated level bars on the right.">
-    </div>
-
-    <div class="note warn">
-      <span class="lbl">It hides your Dock icon — and that's not a bug</span>
-      <p>With the HUD on, the app runs from the menu bar only: <strong>no Dock icon, and no Cmd+Tab entry</strong>.</p>
-      <p>macOS will only let a window float above <em>another</em> app's fullscreen Space if the app is registered as a background accessory, and giving up the Dock icon is how an app declares that. Keep the Dock icon and the HUD simply stops existing the moment you switch to a fullscreen window — which is most of when you'd want it.</p>
-      <p style="margin-bottom:0">Use the <strong>menu bar icon</strong> to reopen the main window. Turning the HUD off under <strong>Settings → Notch HUD</strong> restores the Dock icon and Cmd+Tab immediately.</p>
-    </div>
-
-    <p>No notch on your Mac? The panel still works — it sits at the top centre of the display and sizes itself to your menu bar instead.</p>
-  </section>
-
-  <!-- ── Updates ───────────────────────────────────────────────────── -->
-  <section id="updates">
-    <h2>Staying updated</h2>
-    <p class="lede">The app updates itself, and asks first every time.</p>
-
-    <p>It checks on launch and then hourly. When there's a new version you get three choices, and <strong>nothing downloads until you pick one</strong>:</p>
-    <div class="tablewrap">
-      <table>
-        <thead><tr><th>Choice</th><th>What happens</th></tr></thead>
-        <tbody>
-          <tr><td><strong>Install now</strong></td><td>Downloads, verifies, swaps the app and relaunches it.</td></tr>
-          <tr><td><strong>Install on quit</strong></td><td>Downloads now, applies next time you close the app. Nothing more for you to do.</td></tr>
-          <tr><td><strong>Skip this version</strong></td><td>Stays skipped across relaunches. You'll be asked again at the next release.</td></tr>
-        </tbody>
-      </table>
-    </div>
-
-    <h3>If an update fails</h3>
-    <p>Because the app is unsigned, the swap can occasionally be refused by macOS. The app tells you when this happens and links to the release page. A failed update is always rolled back — you'll never be left without a working app.</p>
-    <p>To update by hand, download the new DMG and repeat the <a href="#install">install steps</a>. Your settings, EQ curves and Spotify sign-in are kept: they live in <code>~/Library/Application&nbsp;Support/Electron</code>, separate from the app itself.</p>
-
-    <h3>Uninstalling</h3>
-    <p>Drag the app to the Trash. To remove your settings too:</p>
+<!-- ── Updates ──────────────────────────────────────────────────────── -->
+<section class="band" id="updates">
+  <div class="wrap wrap-text">
+    <h2>Updates</h2>
+    <p>The app checks on launch and every half hour, and installs updates itself, with a rollback if anything goes wrong. Fixes download quietly and go in when you quit, or once you've been away for ten minutes with nothing playing. Anything that adds or changes a feature asks first and shows you what's in it: install now, when you quit, or skip that version.</p>
+    <p>Your settings, EQ curves, song memory and Spotify sign-in live in <code>~/Library/Application&nbsp;Support/Electron</code>, separate from the app, so updates and reinstalls keep them. To uninstall, drag the app to the Trash; to forget everything too:</p>
     <div class="code">
       <button class="copy" type="button">Copy</button>
 <pre><code>rm -rf ~/Library/Application\ Support/Electron</code></pre>
     </div>
-    <p>BlackHole is a separate install — remove it with <code>brew uninstall blackhole-2ch</code>, or its own uninstaller. Remember to set <strong>System Settings → Sound → Output</strong> back to your speakers.</p>
-  </section>
+    <p>BlackHole is separate: <code>brew uninstall blackhole-2ch</code>, then set your Mac's output back to your speakers.</p>
+  </div>
+</section>
 
-  <!-- ── Help ──────────────────────────────────────────────────────── -->
-  <section id="help">
-    <h2>Troubleshooting</h2>
-    <p class="lede">Nearly every report is one of the first three.</p>
+<!-- ── Help ─────────────────────────────────────────────────────────── -->
+<section class="band band-alt" id="help">
+  <div class="wrap wrap-text">
+    <h2>If something's wrong</h2>
 
     <details>
-      <summary>I turned Live on but there's no sound</summary>
-      <div class="details-body">
-        <p>Work down this list in order.</p>
-        <ol>
-          <li><strong>Is anything playing?</strong> Toggle Live off. If you hear your music normally, audio is reaching macOS.</li>
-          <li><strong>Check the macOS output device.</strong> If the app's source is BlackHole, macOS output <em>must</em> be BlackHole 2ch. Your speakers going silent is correct.</li>
-          <li><strong>Check the app's Output device.</strong> It must be a real speaker or headphone — never BlackHole. Avoid "System default" here: if macOS is set to BlackHole, so is that.</li>
-          <li><strong>Is Live actually on?</strong> The orange dot, top right, needs to be lit. Otherwise the app is only visualising.</li>
-          <li><strong>Connected AirPods after launching?</strong> The picker doesn't re-route automatically. Choose them manually.</li>
-          <li><strong>Worked, then stopped?</strong> Disconnect and reconnect in the source picker. If that fails, relaunch.</li>
-        </ol>
-      </div>
+      <summary>Live is on but there's no sound</summary>
+      <ol>
+        <li><strong>Is anything playing?</strong> Turn Live off. If you hear the music, it's reaching your Mac.</li>
+        <li><strong>Your Mac's output</strong> must be BlackHole 2ch when the app's source is BlackHole. Silent speakers are expected.</li>
+        <li><strong>The app's output</strong> must be a real speaker or headphones, never BlackHole. Avoid "System default" there: if your Mac is on BlackHole, so is that.</li>
+        <li><strong>Still nothing?</strong> Hover the logo at the top left and click to reload the app. Your settings come back with it.</li>
+      </ol>
     </details>
 
     <details>
-      <summary>A loud whine or echo when Live is on</summary>
-      <div class="details-body">
-        <p>Classic feedback loop: the output and the input are the same device. If your source is BlackHole, set <strong>Output device</strong> to real speakers or headphones.</p>
-      </div>
+      <summary>A loud whine or echo</summary>
+      <p>A feedback loop: the output and the input are the same device. With BlackHole as the source, set the output to your real speakers or headphones. The app greys out pairs that would do this.</p>
     </details>
 
     <details>
       <summary>It's quieter than playing normally</summary>
-      <div class="details-body">
-        <p>The chain is unity-gain by default, so 100% volume should match direct playback exactly. To go louder:</p>
-        <ul>
-          <li><strong>Volume</strong> (Enhancer panel) runs to 250%, and is a literal multiplier — 200% really is twice as loud.</li>
-          <li><strong>Preamp</strong> adds ±12&nbsp;dB before the EQ.</li>
-          <li><strong>Bass / Mid / Treble</strong> add ±12&nbsp;dB each at their shelves.</li>
-        </ul>
-        <p style="margin-bottom:0">Modern pop and hip-hop is already mastered near 0&nbsp;dBFS and will clip past roughly 150%. That's the digital ceiling, not a fault. Quiet classical, podcasts and older recordings take 200%+ happily.</p>
-      </div>
+      <p>At 100% the app matches direct playback. Your Mac's volume slider is your volume, and it has its full range while Live is on. For more, the app's volume goes to 250% and the preamp adds up to 12&nbsp;dB. Loud modern masters will clip past about 150%; that's the digital ceiling, not a fault.</p>
+    </details>
+
+    <details>
+      <summary>The DJ calls a song "unmeasured", or has few songs to choose from</summary>
+      <p>It only ranks songs it has heard, because Spotify no longer publishes key or tempo. Play the playlist through once with AI Enhance on, or use <strong>Learn playlists</strong> to have it listen to them, muted, while you're away.</p>
     </details>
 
     <details>
       <summary>"Electron is damaged and can't be opened"</summary>
-      <div class="details-body">
-        <p>Expected on first launch, and misleading — the app is unsigned, not damaged. Run <code>xattr -cr</code> on it <em>while it's still in Downloads</em>, then move it to Applications. Full commands are in <a href="#install">Install</a>.</p>
-        <p style="margin-bottom:0">Right-click → Open no longer works on macOS 15 and later. Use the command.</p>
-      </div>
-    </details>
-
-    <details>
-      <summary>"Operation not permitted" when running xattr</summary>
-      <div class="details-body">
-        <p>The app is already in <code>/Applications</code>, which recent macOS protects from Terminal. Move it to the Desktop, run <code>xattr -cr</code> there, move it back — the cleared flag travels with the file. Commands are in <a href="#install">Install</a>.</p>
-      </div>
+      <p>Expected on first launch: the app is unsigned, not damaged. Run <code>xattr -cr</code> on it while it's still in Downloads, then move it. Right-click, Open no longer gets around this on macOS 15 and later. The commands are under <a href="#install">Install</a>.</p>
     </details>
 
     <details>
       <summary>My Dock icon disappeared</summary>
-      <div class="details-body">
-        <p>The Notch HUD is on. macOS requires background-accessory status for a window to float over fullscreen apps, and that means no Dock icon and no Cmd+Tab entry.</p>
-        <p style="margin-bottom:0">Reopen the window from the <strong>menu bar icon</strong>. To get the Dock icon back, turn off <strong>Settings → Notch HUD</strong>. <a href="#notch">More detail →</a></p>
-      </div>
+      <p>The notch panel is on. Reopen the window from the menu bar icon, and turn the panel off in Settings to get the Dock icon and Cmd+Tab back. <a href="#notch">Why it works this way</a>.</p>
     </details>
 
     <details>
       <summary>Spotify won't connect</summary>
-      <div class="details-body">
-        <ul>
-          <li>The Redirect URI must be exactly <code>http://127.0.0.1:8888/callback</code> — not <code>localhost</code>.</li>
-          <li>Port 8888 must be free. Quit anything else using it.</li>
-          <li>If the browser opens but never comes back, the Redirect URI is wrong. Compare it character by character.</li>
-        </ul>
-      </div>
+      <p>The Redirect URI must be exactly <code>http://127.0.0.1:8888/callback</code>, and port 8888 must be free. If the browser opens but never comes back to the app, the URI is wrong: compare it character by character.</p>
     </details>
 
     <details>
-      <summary>The audio device list is empty</summary>
-      <div class="details-body">
-        <p style="margin-bottom:0">macOS hides device names from apps without microphone permission, even when you only intend to use BlackHole. Allow it when prompted, or under <strong>System Settings → Privacy &amp; Security → Microphone</strong>.</p>
-      </div>
+      <summary>The device list is empty, or System Audio does nothing</summary>
+      <p>Both are a permission macOS is waiting on without saying so: Microphone for the device list, Screen Recording for System Audio. Turn on <code>Electron</code> under System Settings, Privacy &amp; Security, then try again.</p>
     </details>
 
-    <details>
-      <summary>The "System Audio" button does nothing</summary>
-      <div class="details-body">
-        <p style="margin-bottom:0">macOS is waiting on Screen Recording permission without saying so. Enable <code>Electron</code> under <strong>System Settings → Privacy &amp; Security → Screen Recording</strong>, then try again.</p>
-      </div>
-    </details>
+    <p>Still stuck? <a href="https://github.com/omkarxpatel/Electron/issues">Open an issue on GitHub</a> with your macOS version, your Mac's chip, and what you expected to happen.</p>
 
-    <details>
-      <summary>The window opened but I can't see it</summary>
-      <div class="details-body">
-        <p style="margin-bottom:0">It launched in the background. Use the menu bar icon, or <code>Cmd+Tab</code>. With the Notch HUD on there's no Dock icon or Cmd+Tab entry, so the menu bar icon is the way in.</p>
-      </div>
-    </details>
-
-    <h3>Still stuck?</h3>
-    <p><a href="https://github.com/omkarxpatel/Electron/issues">Open an issue on GitHub</a> with your macOS version, your Mac's chip, and what you expected to happen.</p>
-  </section>
-
-  <!-- ── Shortcuts ─────────────────────────────────────────────────── -->
-  <section id="shortcuts">
-    <h2>Shortcuts</h2>
+    <h3 class="sub" id="shortcuts">Shortcuts</h3>
     <div class="tablewrap">
       <table>
-        <thead><tr><th>Action</th><th>Result</th></tr></thead>
         <tbody>
-          <tr><td><code>Space</code></td><td>Play / pause</td></tr>
-          <tr><td><code>←</code> / <code>→</code></td><td>Previous / next track</td></tr>
-          <tr><td><code>Esc</code></td><td>Clear the EQ band selection</td></tr>
-          <tr><td><code>Cmd+Shift+P</code></td><td>Toggle the performance overlay</td></tr>
-          <tr><td>Click a band's frequency label</td><td>Add it to a multi-band selection</td></tr>
-          <tr><td>Drag across band labels</td><td>Range-select bands</td></tr>
-          <tr><td>Drag a selected band</td><td>Move every selected band by the same amount</td></tr>
-          <tr><td>Drag the response curve</td><td>Pan the frequency / dB window</td></tr>
-          <tr><td>Double-click the curve</td><td>Reset the pan</td></tr>
-          <tr><td>Shift + drag a knob</td><td>Fine adjustment</td></tr>
-          <tr><td>Double-click a knob</td><td>Reset to default</td></tr>
-          <tr><td>Right-click a track</td><td>Add to playlist, queue, or copy link</td></tr>
+          <tr><th scope="row"><kbd>Space</kbd></th><td>Play or pause</td></tr>
+          <tr><th scope="row"><kbd>←</kbd> <kbd>→</kbd></th><td>Previous or next song. Back restarts the song if you're a few seconds in; press twice to go back.</td></tr>
+          <tr><th scope="row"><kbd>Esc</kbd></th><td>Shrink the expanded DJ view, or clear an EQ band selection</td></tr>
+          <tr><th scope="row"><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>P</kbd></th><td>Performance overlay</td></tr>
+          <tr><th scope="row">Click band labels</th><td>Select several EQ bands, then drag one to move them all together</td></tr>
+          <tr><th scope="row">Drag the EQ curve</th><td>Pan it; double-click to reset</td></tr>
+          <tr><th scope="row">Shift-drag a knob</th><td>Fine adjustment; double-click resets it</td></tr>
+          <tr><th scope="row">Right-click a song</th><td>Add to a playlist or the queue, go to its album or artist, copy its link</td></tr>
         </tbody>
       </table>
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- ── Source ────────────────────────────────────────────────────── -->
-  <section id="source">
-    <h2>Build from source</h2>
-    <p class="lede">An app you compile yourself isn't quarantined, so no <code>xattr</code> step.</p>
+<!-- ── Source ───────────────────────────────────────────────────────── -->
+<section class="band" id="source">
+  <div class="wrap wrap-text">
+    <h2>Build it yourself</h2>
+    <p>An app you build yourself isn't quarantined, so there's no <code>xattr</code> step.</p>
     <div class="code">
       <button class="copy" type="button">Copy</button>
 <pre><code>git clone https://github.com/omkarxpatel/Electron.git
@@ -448,16 +535,17 @@ npm install
 npm run dev            <span class="cmt"># run it</span>
 npm run build          <span class="cmt"># or build a DMG into release/</span></code></pre>
     </div>
-    <p>Built on Electron 33, React 19, TypeScript and Vite, with the Web Audio API doing the signal work. macOS only — the capture chain uses ScreenCaptureKit and Core Audio, which have no portable equivalent.</p>
-    <p style="margin-bottom:0">MIT licensed. Issues and pull requests welcome on <a href="https://github.com/omkarxpatel/Electron">GitHub</a>.</p>
-  </section>
+    <p>Electron 33, React 19, TypeScript and Vite, with the Web Audio API doing the signal work and two small Swift helpers for what only Core Audio can do. macOS only. Issues and pull requests are welcome on <a href="https://github.com/omkarxpatel/Electron">GitHub</a>.</p>
+  </div>
+</section>
 
-</div>
+</main>
 
-<footer>
+<footer class="footer">
   <div class="wrap">
-    <p>Electron — a free, local audio tool for macOS. MIT licensed.</p>
-    <p style="margin-bottom:0"><a href="https://github.com/omkarxpatel/Electron">GitHub</a> · <a href="https://github.com/omkarxpatel/Electron/releases/latest">Releases</a> · <a href="https://github.com/omkarxpatel/Electron/issues">Report an issue</a></p>
+    <svg class="footer-bot" aria-hidden="true"><use href="#bot" /></svg>
+    <p>Electron is free and MIT licensed. It isn't made by or affiliated with Spotify.</p>
+    <p><a href="https://github.com/omkarxpatel/Electron">GitHub</a> <a href="https://github.com/omkarxpatel/Electron/releases/latest">Releases</a> <a href="https://github.com/omkarxpatel/Electron/blob/main/CHANGELOG.md">What's new</a> <a href="https://github.com/omkarxpatel/Electron/issues">Report an issue</a></p>
   </div>
 </footer>
 
