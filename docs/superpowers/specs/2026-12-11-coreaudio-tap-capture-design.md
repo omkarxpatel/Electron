@@ -349,13 +349,55 @@ the check is the proof).
 
 ### Hardware walkthrough, before default-on
 
-No automated check covers these:
+Nothing automated covers any of these. The list grew as the work went on; each line
+is here because a reviewer or a measurement found that no check could reach it.
 
-- Permission prompt appears once and the grant persists across restarts.
-- A Mac below 14.2 falls back and still works.
-- Force-quitting the app mid-capture leaves audio working within ~10 s.
-- Bluetooth output, since the HAL lies about dB there and this path should not care —
-  confirm it genuinely does not.
+**Blocking — these can silently disable the feature or make it harmful:**
+
+1. **A muted tap's mute is restored on clean teardown.** `check:tap` drives every
+   helper with `--no-mute`, deliberately, so it can run while people are listening.
+   That means the single property which makes this failure catastrophic is proven by
+   nothing automated. Create a muted tap, SIGTERM it, confirm sound returns.
+2. **`enumerateDevices()` returns real `deviceId`s before any media grant.** If it
+   returns blank ids the way plain Chromium can, the set-difference identification is
+   degenerate and the tap silently never engages.
+3. **`groupId` is shared between the `'default'` entry and the device's own id.** The
+   volume-pin guard matches on it; if Chromium does not share it, the guard is
+   **silently inert** and a tap-backed Live session pins the user's default output to
+   100%. Note this is the opposite of "nothing gets worse" — the guard failing open
+   leaves the bug live in the common case.
+4. **The TCC grant survives an update.** The app is unsigned and `updateInstaller.ts`
+   replaces the whole bundle. If the grant is keyed to something that changes per
+   build, users are re-prompted every update — worse than the Screen Recording
+   behaviour this replaces, and Goal 1 fails outright.
+5. **A packaged build actually ships `build/helpers/avtap`** and it is executable at
+   `Contents/Resources/helpers/avtap`. The `extraResources` filter is an explicit
+   list; being absent from it is silent.
+
+**Behavioural — correctness under real use:**
+
+6. Reload mid-capture with Live on (the logo button, Cmd-R, and a forced renderer
+   crash), then read the tap list back. This is the main-side hold's only real proof.
+7. Live toggled twice quickly; Disconnect and a device pick while the TCC dialog is
+   on screen; a deny on that dialog.
+8. A fresh `--user-data-dir` with no prior microphone grant, whose first action is
+   System Audio.
+9. A real `MediaStreamTrackProcessor` on a live aggregate track — including whether it
+   coexists with the graph's `createMediaStreamSource` on the same track, since it adds
+   a second sink.
+10. A Mac below 14.2 falls back and still works.
+11. Force-quitting the app mid-capture leaves audio working within ~10 s.
+12. Wake from sleep, and a sample-rate change, with a tap running.
+13. Bluetooth output, since the HAL lies about dB there and this path should not care —
+    confirm it genuinely does not.
+
+**Assumption to re-confirm on every new macOS major:**
+
+14. `tap-6` and `tap-9` both depend on the platform **leaking** a tap when its owner
+    dies. A future macOS that reclaims it — a better platform — turns both red
+    together. That is the correct loud signal, not a flake.
+15. `tap-10` depends on macOS **not** adopting our public aggregate as the default
+    input. It detects a hijack; it does not prevent one.
 
 ---
 
