@@ -42,6 +42,11 @@ const PREDICT_EVERY_MS = 20_000;
 /** Wait after a song starts before reading what follows it, so the read is of
  *  the new song's queue rather than the old one's. */
 const PREDICT_SETTLE_MS = 1_200;
+/** A read that still describes the song before this one is taken again,
+ *  fresh, after this long. */
+const PREDICT_RETRY_MS = 1_000;
+/** Reads allowed to disagree about what is playing before one is used. */
+const PREDICT_TRIES = 4;
 
 export function useUpNextHandoff(playback: SpotifyPlaybackState | null): void {
   const items = useUpNext();
@@ -131,20 +136,35 @@ export function useUpNextHandoff(playback: SpotifyPlaybackState | null): void {
   useEffect(() => {
     if (!watching || !trackId) return;
     let cancelled = false;
-    const read = async () => {
+    let retry: number | undefined;
+    const read = async (triesLeft: number) => {
       try {
         const q = await getQueue();
-        if (!cancelled) predictedRef.current = { forTrackId: trackId, nextId: q?.queue?.[0]?.id ?? null };
+        if (cancelled) return;
+        // The read can predate this song: getQueue hands back a response up
+        // to 3 s old, and Spotify's queue trails a change by about a second.
+        // Recorded on 1.5.14: the read 1.2 s into a song the app had just
+        // skipped onto came from before the switch, so it named that same
+        // song as next. The listener's skip off it then matched nothing, the
+        // playlist's song played, and no fresh read was due for 20 s. Taken
+        // anyway once the tries run out, which is no worse than before.
+        if (q?.currently_playing?.id !== trackId && triesLeft > 1) {
+          invalidateQueueCache();
+          retry = window.setTimeout(() => void read(triesLeft - 1), PREDICT_RETRY_MS);
+          return;
+        }
+        predictedRef.current = { forTrackId: trackId, nextId: q?.queue?.[0]?.id ?? null };
       } catch {
         // A missed read just means the next skip is left alone.
       }
     };
-    const first = window.setTimeout(read, PREDICT_SETTLE_MS);
-    const every = window.setInterval(read, PREDICT_EVERY_MS);
+    const first = window.setTimeout(() => void read(PREDICT_TRIES), PREDICT_SETTLE_MS);
+    const every = window.setInterval(() => void read(PREDICT_TRIES), PREDICT_EVERY_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(first);
       window.clearInterval(every);
+      window.clearTimeout(retry);
     };
   }, [watching, trackId]);
 }

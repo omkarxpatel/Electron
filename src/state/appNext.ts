@@ -106,7 +106,7 @@ const QUEUED_WAIT_MS = 3_000;
 const QUEUED_POLL_MS = 250;
 
 /**
- * Wait until Spotify's queue lists `trackId`, before skipping onto it.
+ * Wait until `trackId` is first in Spotify's queue, before skipping onto it.
  *
  * Spotify does not promise to run player commands in the order they were
  * sent. A skip sent straight after the queue request could run first: it
@@ -114,6 +114,11 @@ const QUEUED_POLL_MS = 250;
  * a song later, which reads as the app ignoring its own queue. Resolves either
  * way once the wait runs out — the queue read is not trusted enough to hold
  * a skip back for longer than that.
+ *
+ * First, not merely listed: the read also lists the playlist's upcoming songs,
+ * and a song queued from the playlist that is playing is usually among them
+ * already. Recorded on 1.5.14, that matched on the first read and the skip
+ * went out without waiting at all.
  */
 export async function untilQueued(trackId: string): Promise<void> {
   const deadline = Date.now() + QUEUED_WAIT_MS;
@@ -122,7 +127,7 @@ export async function untilQueued(trackId: string): Promise<void> {
     invalidateQueueCache();
     try {
       const q = await getQueue();
-      if (q?.queue?.some((t) => t?.id === trackId)) return;
+      if (q?.queue?.[0]?.id === trackId) return;
     } catch {
       // A failed read is no reason to hold the skip back.
       return;
