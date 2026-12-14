@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { addToQueue, getQueue, invalidateQueueCache, next as skipToNext } from './api';
 import { getUpNext, restoreUpNextHead, takeUpNextHead, useUpNext } from '../state/upNext';
-import { clearHandedOff, consumeIfPlaying, hasAppNext, markHandedOff, queueAppNext, wasHandedOff } from '../state/appNext';
+import { clearHandedOff, consumeIfPlaying, hasAppNext, markHandedOff, queueAppNext, untilQueued, wasHandedOff } from '../state/appNext';
 import { skipLandedOnSpotifyNext } from '../dj/autoDj';
 import type { SpotifyPlaybackState } from './types';
 
@@ -111,11 +111,13 @@ export function useUpNextHandoff(playback: SpotifyPlaybackState | null): void {
     if (consumeIfPlaying(last.trackId, trackId, getUpNext()[0]?.track.id ?? null)) return;
     void (async () => {
       try {
-        if (await queueAppNext(last.trackId)) {
+        const queued = await queueAppNext(last.trackId);
+        if (queued) {
           // Set before the skip, and left set if it fails: our song is then
           // already in Spotify's queue behind this one, and a later skip onto
           // it must not be taken for the listener's either.
           ownSkipFromRef.current = trackId;
+          await untilQueued(queued);
           await skipToNext();
           invalidateQueueCache();
         }

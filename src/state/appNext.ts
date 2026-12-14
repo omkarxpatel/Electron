@@ -1,4 +1,4 @@
-import { addToQueue } from '../spotify/api';
+import { addToQueue, getQueue, invalidateQueueCache } from '../spotify/api';
 import type { SpotifyTrack } from '../spotify/types';
 import { restoreUpNextHead, takeUpNextHead, upNextCount } from './upNext';
 
@@ -69,17 +69,18 @@ export function hasAppNext(trackId: string): boolean {
 
 /**
  * Hand the app's next song after `trackId` to Spotify now, ahead of a skip.
- * Resolves true if something was queued, so the caller knows a skip will
- * land on it. A failed Up Next hand-off goes back to the front of the list.
+ * Resolves the id of the song queued, or null if there was none, so the
+ * caller knows what a skip should land on. A failed Up Next hand-off goes
+ * back to the front of the list.
  */
-export async function queueAppNext(trackId: string): Promise<boolean> {
-  if (wasHandedOff(trackId)) return false;
+export async function queueAppNext(trackId: string): Promise<string | null> {
+  if (wasHandedOff(trackId)) return null;
   const head = takeUpNextHead();
   if (head) {
     markHandedOff(trackId);
     try {
       await addToQueue(head.track.uri);
-      return true;
+      return head.track.id;
     } catch (err) {
       restoreUpNextHead(head);
       handedOffFor = null;
@@ -87,16 +88,47 @@ export async function queueAppNext(trackId: string): Promise<boolean> {
     }
   }
   const pick = pending?.forTrackId === trackId ? pending : null;
-  if (!pick) return false;
+  if (!pick) return null;
   pending = null;
   markHandedOff(trackId);
   try {
     await addToQueue(pick.track.uri);
-    return true;
+    return pick.track.id;
   } catch (err) {
     pending = pick;
     handedOffFor = null;
     throw err;
+  }
+}
+
+/** How long a skip waits for Spotify to list the song it was just handed. */
+const QUEUED_WAIT_MS = 3_000;
+const QUEUED_POLL_MS = 250;
+
+/**
+ * Wait until Spotify's queue lists `trackId`, before skipping onto it.
+ *
+ * Spotify does not promise to run player commands in the order they were
+ * sent. A skip sent straight after the queue request could run first: it
+ * played the playlist's next song, and the one the listener queued turned up
+ * a song later, which reads as the app ignoring its own queue. Resolves either
+ * way once the wait runs out — the queue read is not trusted enough to hold
+ * a skip back for longer than that.
+ */
+export async function untilQueued(trackId: string): Promise<void> {
+  const deadline = Date.now() + QUEUED_WAIT_MS;
+  for (;;) {
+    // Fresh each time: the cached read is up to 3 s old, from before the add.
+    invalidateQueueCache();
+    try {
+      const q = await getQueue();
+      if (q?.queue?.some((t) => t?.id === trackId)) return;
+    } catch {
+      // A failed read is no reason to hold the skip back.
+      return;
+    }
+    if (Date.now() + QUEUED_POLL_MS >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, QUEUED_POLL_MS));
   }
 }
 

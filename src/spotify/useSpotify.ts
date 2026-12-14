@@ -10,7 +10,7 @@ import {
   clearLastPlaylistId,
 } from './storage';
 import { clearIndex } from './playlistIndex';
-import { queueAppNext } from '../state/appNext';
+import { hasAppNext, queueAppNext, untilQueued } from '../state/appNext';
 import { useVisibility } from '../hooks/useVisibility';
 import type {
   SpotifyDevice,
@@ -885,9 +885,11 @@ export function useSpotify() {
       // next song over it. Hand it over first and the skip lands on it.
       const playingId = stateRef.current.playback?.item?.id;
       if (playingId) {
-        await queueAppNext(playingId).catch((err: unknown) => {
+        const queued = await queueAppNext(playingId).catch((err: unknown) => {
           console.error('next: could not hand the app queue to Spotify first', err);
+          return null;
         });
+        if (queued) await untilQueued(queued);
       }
       await withDeviceFallback((deviceId) => api.next(deviceId));
     } catch (err) {
@@ -1138,9 +1140,19 @@ export function useSpotify() {
       return duration - (progress.ms + (Date.now() - progress.at));
     };
 
+    /* A skip made in Spotify, with the media keys or on AirPods is seen only
+     * at the next poll, and until then the playlist's song plays over the one
+     * the listener queued here (src/spotify/useUpNextHandoff.ts). Hidden, that
+     * was up to 10 s of the wrong song, and hidden is when the media keys get
+     * used. So while the app has a song waiting it polls as if visible. */
+    const appSongWaiting = (): boolean => {
+      const playingId = stateRef.current.playback?.item?.id;
+      return progressRef.current.playing && !!playingId && hasAppNext(playingId);
+    };
+
     const schedule = () => {
       if (cancelled) return;
-      const base = isActive
+      const base = isActive || appSongWaiting()
         ? POLL_INTERVAL_ACTIVE
         : Math.min(
             POLL_INTERVAL_HIDDEN,
