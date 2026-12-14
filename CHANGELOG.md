@@ -8,6 +8,11 @@ concrete — a few lines, no internals. `scripts/release-notes.mjs` extracts
 them; the release workflow fails early if the version being tagged has no
 section here.
 
+## 1.5.15 (prompt)
+
+- The pointer now waits three seconds before hiding over the visuals, instead of vanishing the moment it arrives, and any movement brings it straight back.
+- Fixed the pointer staying invisible after you swiped away to another window while it sat over the visuals. It stayed hidden over whatever you landed on until you came back and moved it off. It is now restored whenever the window loses focus or the pointer leaves it.
+
 ## 1.5.14 (prompt)
 
 - The mouse pointer now disappears while it is over the visuals, and comes back as soon as you move off them. It works the same in visuals-only mode, where the visuals fill the window, and in the normal layout, where they are the strip above the player.

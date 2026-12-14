@@ -157,13 +157,23 @@
   -webkit-backdrop-filter: blur(24px) saturate(1.15);
   border-top: 1px solid rgba(255, 255, 255, 0.05);
   overflow: hidden;
-  /* Nothing in here is clickable — the banner wraps only the visualizer
-     canvas, which has no pointer handlers — so a pointer parked over the
-     visuals is just something sitting on top of them. Hiding it costs
-     nothing and the cursor returns the moment it leaves. Covers immersive
-     too: that mode expands THIS element rather than rendering another one.
-     The Settings/Exit chips and the lyrics are siblings of .viz-banner, not
-     children, so they keep their own cursor. */
+}
+
+/* A pointer parked over the visuals is just something sitting on top of them,
+   so it hides once it has held still — see CURSOR_IDLE_MS in
+   VisualizerBanner.tsx, which owns when this class is on. Safe to hide across
+   the whole panel because nothing inside it is interactive: the banner wraps
+   only the visualizer canvas, which has no pointer handlers. The Settings and
+   Exit chips and the lyrics are siblings of .viz-banner, not children, so they
+   keep their own cursor. Covers visuals-only mode too, which expands THIS
+   element rather than rendering another one.
+
+   This was `cursor: none` on .viz-banner itself in v1.5.14. A plain CSS rule
+   has no way to know the pointer has gone: swiping to another window with
+   three fingers left it invisible over whatever the user landed on, because
+   nothing fired to take the rule back off. The class is driven by events now,
+   and every way of losing the pointer removes it. */
+.viz-banner.is-cursor-idle {
   cursor: none;
 }
 
