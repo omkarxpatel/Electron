@@ -8,6 +8,10 @@ concrete — a few lines, no internals. `scripts/release-notes.mjs` extracts
 them; the release workflow fails early if the version being tagged has no
 section here.
 
+## 1.5.14 (prompt)
+
+- The mouse pointer now disappears while it is over the visuals, and comes back as soon as you move off them. It works the same in visuals-only mode, where the visuals fill the window, and in the normal layout, where they are the strip above the player.
+
 ## 1.5.13 (prompt)
 
 - Skipping with your Mac's media keys, in Spotify or on AirPods now lands on the song you queued. Spotify sometimes carried out the app's skip before it had taken your song, so the playlist's next song played and yours turned up one song later. The app now waits until Spotify has your song before skipping onto it. While you have a song waiting it also notices a skip within a couple of seconds with the window hidden, instead of up to ten.
