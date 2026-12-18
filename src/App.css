@@ -161,19 +161,23 @@
 
 /* A pointer parked over the visuals is just something sitting on top of them,
    so it hides once it has held still — see CURSOR_IDLE_MS in
-   VisualizerBanner.tsx, which owns when this class is on. Safe to hide across
-   the whole panel because nothing inside it is interactive: the banner wraps
-   only the visualizer canvas, which has no pointer handlers. The Settings and
-   Exit chips and the lyrics are siblings of .viz-banner, not children, so they
-   keep their own cursor. Covers visuals-only mode too, which expands THIS
-   element rather than rendering another one.
+   VisualizerBanner.tsx, which owns when this attribute is on. Safe to hide
+   across the whole panel because nothing inside it is interactive: the banner
+   wraps only the visualizer canvas, which has no pointer handlers. The lyrics
+   are a sibling of .viz-banner, not a child, so they keep their own cursor.
+   Covers visuals-only mode too, which expands THIS element rather than
+   rendering another one.
 
    This was `cursor: none` on .viz-banner itself in v1.5.14. A plain CSS rule
    has no way to know the pointer has gone: swiping to another window with
    three fingers left it invisible over whatever the user landed on, because
-   nothing fired to take the rule back off. The class is driven by events now,
-   and every way of losing the pointer removes it. */
-.viz-banner.is-cursor-idle {
+   nothing fired to take the rule back off. The flag is driven by events now,
+   and every way of losing the pointer removes it.
+
+   It sits on .app rather than on .viz-banner because the immersive chips hide
+   on the same signal and are siblings of the banner — see .immersive-controls
+   below. */
+.app[data-cursor-idle='true'] .viz-banner {
   cursor: none;
 }
 
@@ -6560,6 +6564,17 @@
    chips are too faint to aim at otherwise. */
 .app[data-immersive='true']:hover .immersive-controls {
   opacity: 1;
+}
+
+/* ...and go again with the pointer. A still pointer over the visuals is not
+   someone reaching for a control, and the chips are the only chrome left on a
+   full-screen stage. Must come after the :hover rule and carry a second
+   attribute to match its specificity: the pointer is still hovering while it
+   is hidden, so :hover is true the whole time this is. pointer-events stops
+   an invisible chip swallowing the click that was meant for the visuals. */
+.app[data-immersive='true'][data-cursor-idle='true'] .immersive-controls {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .immersive-chip {

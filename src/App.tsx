@@ -473,6 +473,13 @@ function AppContent() {
     return () => window.removeEventListener('keydown', onKey);
   }, [settings.immersive, panelOpen, update]);
 
+  /* Whether the pointer has sat still over the visuals long enough to hide.
+   * VisualizerBanner owns when this flips — it owns the pointer events — but
+   * the flag lives up here because it hides two things that are siblings of
+   * the banner rather than children: the pointer over the visuals, and the
+   * immersive Settings/Exit chips. See .app[data-cursor-idle] in App.css. */
+  const [cursorIdle, setCursorIdle] = useState(false);
+
   const handleEnterImmersive = useCallback((): void => {
     update('immersive', true);
   }, [update]);
@@ -541,6 +548,7 @@ function AppContent() {
       data-viz-strip={showVizStrip ? 'true' : 'false'}
       data-dj-stage={djStage ? 'true' : 'false'}
       data-chrome-peek={chromePeek ? 'true' : 'false'}
+      data-cursor-idle={cursorIdle ? 'true' : 'false'}
       data-visuals={!isActive ? 'paused' : reducedInBackground ? 'reduced' : 'full'}
       style={themeStyle}
     >
@@ -647,6 +655,7 @@ function AppContent() {
           active={isActive}
           paletteOverride={albumPalette}
           quality={visualizerKnobs}
+          onCursorIdleChange={setCursorIdle}
         />
         </SectionBoundary>
       )}
