@@ -1998,6 +1998,16 @@
   gap: 8px;
 }
 
+/* The account buttons under the Add to queue setting. With no break they sat
+   flush against its segmented control, and sharing its border and radius the
+   two read as one four-button block. The rule is the one stacked setting
+   rows already use (.setting-toggle-row + .setting-toggle-row). */
+.segmented + .settings-spotify-row {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
 .settings-spotify-btn {
   flex: 1;
   padding: 8px 10px;

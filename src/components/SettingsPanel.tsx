@@ -165,8 +165,8 @@ function SystemCaptureRow({
 }
 
 const QUEUE_MODE_HINTS: Record<QueueMode, string> = {
-  instant: "Songs go straight into Spotify's queue, so skipping always lands on them. Spotify gives no way to reorder or remove them once there.",
-  handoff: 'Songs wait in Up Next, where you can drag and remove them, and go to Spotify about 30 seconds before they play. A skip before then is caught and redirected, which can misfire.',
+  instant: "Straight into Spotify's queue, so a skip always lands on them. This app can't reorder or remove them there.",
+  handoff: 'Held in Up Next, where you can drag or remove them, until 30 s before they play. Early skips can misfire.',
 };
 
 /** Reads and writes its own store rather than `settings`: the track menu and
