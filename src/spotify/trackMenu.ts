@@ -1,7 +1,8 @@
 import type { ContextMenuItem } from '../components/ContextMenu';
 import type { SpotifyPlaylist, SpotifyTrack } from './types';
-import { canEditPlaylist, isMissingScopeError } from './api';
+import { addToQueue, canEditPlaylist, isMissingScopeError } from './api';
 import { enqueueUpNext } from '../state/upNext';
+import { getQueueMode, noteSentToSpotify } from '../state/queueMode';
 import {
   ensureIndexed,
   isIndexing,
@@ -238,15 +239,33 @@ export function buildTrackMenuItems(opts: TrackMenuOptions): ContextMenuItem[] {
   }
 
   items.push({
-    // Into the app's own Up Next, not straight into Spotify's queue. Spotify
-    // has no way to take a song back out of its queue, so going there first
-    // would make this the last decision you got to make about the song. It
-    // is handed over about half a minute before it plays -- see
-    // src/state/upNext.ts. Nothing to fail here, so nothing to report.
+    // Where it goes is the listener's setting (src/state/queueMode.ts).
+    // Straight to Spotify by default, so Spotify handles every skip itself;
+    // or into the app's Up Next, handed over about half a minute before it
+    // plays (src/state/upNext.ts), which keeps the list editable.
     label: 'Add to queue',
     onClick: () => {
-      enqueueUpNext(track);
-      showNotice('Added to Up Next');
+      if (getQueueMode() === 'handoff') {
+        enqueueUpNext(track);
+        showNotice('Added to Up Next');
+        return;
+      }
+      addToQueue(track.uri).then(
+        () => {
+          noteSentToSpotify(track.id);
+          showNotice('Added to queue');
+        },
+        (err: unknown) => {
+          console.error('Add to queue failed:', err);
+          // No active device reads as a 404, and is the one cause worth
+          // naming: starting playback anywhere fixes it.
+          showNotice(
+            String(err).includes('404')
+              ? 'No active Spotify device — start playback first'
+              : 'Spotify rejected that — nothing was queued',
+          );
+        },
+      );
     },
   });
 

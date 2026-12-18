@@ -1,6 +1,7 @@
 import { addToQueue, getQueue, invalidateQueueCache } from '../spotify/api';
 import type { SpotifyTrack } from '../spotify/types';
 import { restoreUpNextHead, takeUpNextHead, upNextCount } from './upNext';
+import { getQueueMode } from './queueMode';
 
 /**
  * The song the app means to play next, and handing it to Spotify early when
@@ -61,10 +62,20 @@ export function wasHandedOff(trackId: string): boolean {
   return handedOffFor === trackId;
 }
 
-/** Whether a skip from `trackId` has anything of the app's to play. */
+/** Auto DJ's pick for `trackId`, if a skip should jump to it. Only in the
+ *  'handoff' queue mode: with songs going straight to Spotify, a skip plays
+ *  whatever Spotify has next and the app does not re-route it, which is the
+ *  whole point of that mode (src/state/queueMode.ts). */
+function pickFor(trackId: string): PendingPick | null {
+  return getQueueMode() === 'handoff' && pending?.forTrackId === trackId ? pending : null;
+}
+
+/** Whether a skip from `trackId` has anything of the app's to play. Up Next
+ *  counts in either mode: songs left in it when the mode is switched are
+ *  still handed over as before. */
 export function hasAppNext(trackId: string): boolean {
   if (wasHandedOff(trackId)) return false;
-  return upNextCount() > 0 || pending?.forTrackId === trackId;
+  return upNextCount() > 0 || pickFor(trackId) !== null;
 }
 
 /**
@@ -87,7 +98,7 @@ export async function queueAppNext(trackId: string): Promise<string | null> {
       throw err;
     }
   }
-  const pick = pending?.forTrackId === trackId ? pending : null;
+  const pick = pickFor(trackId);
   if (!pick) return null;
   pending = null;
   markHandedOff(trackId);

@@ -3,6 +3,7 @@ import { addToQueue, getQueue, invalidateQueueCache, next as skipToNext } from '
 import { getUpNext, restoreUpNextHead, takeUpNextHead, useUpNext } from '../state/upNext';
 import { clearHandedOff, consumeIfPlaying, hasAppNext, markHandedOff, queueAppNext, untilQueued, wasHandedOff } from '../state/appNext';
 import { skipLandedOnSpotifyNext } from '../dj/autoDj';
+import { noteNowPlaying, pruneWaiting, waitingCount } from '../state/queueMode';
 import type { SpotifyPlaybackState } from './types';
 
 /**
@@ -131,6 +132,38 @@ export function useUpNextHandoff(playback: SpotifyPlaybackState | null): void {
       }
     })();
   }, [trackId, durationMs, progressMs]);
+
+  // ── Songs sent straight to Spotify, as they play ──
+  // Auto DJ waits while any are still to come (src/state/queueMode.ts).
+  // Here because this hook already sees every song change.
+  const linkedId = playback?.item?.linked_from?.id ?? null;
+  useEffect(() => {
+    if (!trackId) return;
+    noteNowPlaying(linkedId ? [trackId, linkedId] : [trackId]);
+    if (waitingCount() === 0) return;
+    let cancelled = false;
+    const t = window.setTimeout(async () => {
+      try {
+        const q = await getQueue();
+        // Only a read of this song's queue can say what has left it; one from
+        // before the change (see the prediction below) would drop the song
+        // that just moved up.
+        if (cancelled || q?.currently_playing?.id !== trackId) return;
+        const listed = new Set<string>();
+        for (const t of q.queue ?? []) {
+          if (t?.id) listed.add(t.id);
+          if (t?.linked_from?.id) listed.add(t.linked_from.id);
+        }
+        pruneWaiting(listed);
+      } catch {
+        // Pruned on the next song instead.
+      }
+    }, PREDICT_SETTLE_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [trackId, linkedId]);
 
   // ── What Spotify would play next ──
   useEffect(() => {

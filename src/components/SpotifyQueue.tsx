@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getQueue, invalidateQueueCache, QUEUE_CHANGED_EVENT, wasUserQueued } from '../spotify/api';
 import { moveInUpNext, removeFromUpNext, useUpNext } from '../state/upNext';
+import { useQueueMode } from '../state/queueMode';
 import type { SpotifyTrack } from '../spotify/types';
 import { formatDuration } from '../shared/format';
 import { smallestImage } from '../shared/image';
@@ -26,6 +27,10 @@ export function SpotifyQueue({ onPlay, currentlyPlayingId, refreshKey }: Props) 
   // has its own controls rather than menu items.
   const trackMenu = useTrackMenu();
   const upNextOurs = useUpNext();
+  // With songs going straight to Spotify nothing lands in Up Next, and an
+  // empty section promising that it will is wrong. Still shown while songs
+  // left in it from the other mode are being handed over.
+  const showUpNext = useQueueMode() === 'handoff' || upNextOurs.length > 0;
   // Drag state, as in SpotifyTrackList: the indices travel in component
   // state because the drag payload is only there to satisfy Firefox.
   const [dragFrom, setDragFrom] = useState<number | null>(null);
@@ -120,65 +125,67 @@ export function SpotifyQueue({ onPlay, currentlyPlayingId, refreshKey }: Props) 
       {/* The app's own list, and the only part of this page that can be
           edited. Everything here is still ours: it goes to Spotify one song
           at a time, about half a minute before it is needed. */}
-      <section className="sp-queue-section">
-        <h3 className="sp-queue-heading">
-          Up Next{' '}
-          {upNextOurs.length > 0 ? <span className="sp-queue-count">({upNextOurs.length})</span> : null}
-        </h3>
-        {upNextOurs.length === 0 ? (
-          <div className="sp-empty-sub">Nothing waiting. Queue a song and it lands here first.</div>
-        ) : (
-          <ul className="sp-queue-list">
-            {upNextOurs.map((item, index) => (
-              <li
-                key={item.id}
-                className="sp-queue-item"
-                draggable
-                data-dragging={dragFrom === index ? 'true' : undefined}
-                data-drop-target={dragOver === index && dragFrom !== index ? 'true' : undefined}
-                onDragStart={(e) => {
-                  // Firefox refuses to start a drag with no payload. The
-                  // index travels in state, so the contents do not matter.
-                  e.dataTransfer.setData('text/plain', String(index));
-                  e.dataTransfer.effectAllowed = 'move';
-                  setDragFrom(index);
-                }}
-                onDragOver={(e) => {
-                  // Without preventDefault the row is treated as an invalid
-                  // drop target and onDrop never fires.
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  setDragOver(index);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  handleDrop(index);
-                }}
-                onDragEnd={endDrag}
-              >
-                <span className="sp-queue-grip" aria-hidden="true">
-                  ⠿
-                </span>
-                <QueueRow
-                  track={item.track}
-                  highlight={false}
-                  onClick={() => onPlay(item.track)}
-                  onContextMenu={(e) => trackMenu.open(item.track, e)}
-                />
-                <button
-                  type="button"
-                  className="sp-queue-remove"
-                  onClick={() => removeFromUpNext(item.id)}
-                  aria-label={`Remove ${item.track.name} from Up Next`}
-                  title="Remove from Up Next"
+      {showUpNext && (
+        <section className="sp-queue-section">
+          <h3 className="sp-queue-heading">
+            Up Next{' '}
+            {upNextOurs.length > 0 ? <span className="sp-queue-count">({upNextOurs.length})</span> : null}
+          </h3>
+          {upNextOurs.length === 0 ? (
+            <div className="sp-empty-sub">Nothing waiting. Queue a song and it lands here first.</div>
+          ) : (
+            <ul className="sp-queue-list">
+              {upNextOurs.map((item, index) => (
+                <li
+                  key={item.id}
+                  className="sp-queue-item"
+                  draggable
+                  data-dragging={dragFrom === index ? 'true' : undefined}
+                  data-drop-target={dragOver === index && dragFrom !== index ? 'true' : undefined}
+                  onDragStart={(e) => {
+                    // Firefox refuses to start a drag with no payload. The
+                    // index travels in state, so the contents do not matter.
+                    e.dataTransfer.setData('text/plain', String(index));
+                    e.dataTransfer.effectAllowed = 'move';
+                    setDragFrom(index);
+                  }}
+                  onDragOver={(e) => {
+                    // Without preventDefault the row is treated as an invalid
+                    // drop target and onDrop never fires.
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    setDragOver(index);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    handleDrop(index);
+                  }}
+                  onDragEnd={endDrag}
                 >
-                  ×
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+                  <span className="sp-queue-grip" aria-hidden="true">
+                    ⠿
+                  </span>
+                  <QueueRow
+                    track={item.track}
+                    highlight={false}
+                    onClick={() => onPlay(item.track)}
+                    onContextMenu={(e) => trackMenu.open(item.track, e)}
+                  />
+                  <button
+                    type="button"
+                    className="sp-queue-remove"
+                    onClick={() => removeFromUpNext(item.id)}
+                    aria-label={`Remove ${item.track.name} from Up Next`}
+                    title="Remove from Up Next"
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {/* Spotify's own queue. Read-only by its API, not by choice: there is
           no remove, no reorder and no clear, so a song that has reached here

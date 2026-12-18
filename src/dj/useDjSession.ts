@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { addToQueue } from '../spotify/api';
 import { upNextCount } from '../state/upNext';
+import { waitingCount } from '../state/queueMode';
 import { clearPendingPick, setPendingPick } from '../state/appNext';
 import type { SpotifyPlaybackState, SpotifyPlaylist, SpotifyTrack } from '../spotify/types';
 import { usePlaylistFolders } from '../state/playlistFolders';
@@ -639,6 +640,13 @@ export function useDjSession(options: {
         // of, and there is no way to take it back.
         if (upNextCount() > 0) {
           setPlan({ ...p, status: { kind: 'blocked', reason: 'Your Up Next plays first. Auto DJ picks again after it.' } });
+          retryAtRef.current = Number.POSITIVE_INFINITY;
+          return;
+        }
+        // The same for songs sent straight to Spotify (src/state/queueMode.ts),
+        // which are already in its queue and would play before the pick.
+        if (waitingCount() > 0) {
+          setPlan({ ...p, status: { kind: 'blocked', reason: 'Songs you queued play first. Auto DJ picks again after them.' } });
           retryAtRef.current = Number.POSITIVE_INFINITY;
           return;
         }

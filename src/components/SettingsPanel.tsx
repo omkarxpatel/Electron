@@ -8,6 +8,7 @@ import type {
   WaveformStyle,
 } from '../state/settings';
 import { resolveSystemCapture } from '../state/settings';
+import { setQueueMode, useQueueMode, type QueueMode } from '../state/queueMode';
 import { PALETTES } from '../visualizers/palettes';
 import { TIER_KNOBS, TIER_LABELS, type UseQuality } from '../state/quality';
 import type { UseTrackMemoryReturn } from '../state/trackMemory';
@@ -158,6 +159,35 @@ function SystemCaptureRow({
           { id: 'displayMedia', label: 'Screen share' },
         ]}
         onChange={onChange}
+      />
+    </>
+  );
+}
+
+const QUEUE_MODE_HINTS: Record<QueueMode, string> = {
+  instant: "Songs go straight into Spotify's queue, so skipping always lands on them. Spotify gives no way to reorder or remove them once there.",
+  handoff: 'Songs wait in Up Next, where you can drag and remove them, and go to Spotify about 30 seconds before they play. A skip before then is caught and redirected, which can misfire.',
+};
+
+/** Reads and writes its own store rather than `settings`: the track menu and
+ *  Auto DJ read the mode outside React (src/state/queueMode.ts). */
+function QueueModeRow() {
+  const mode = useQueueMode();
+  return (
+    <>
+      <div className="setting-toggle-row">
+        <span className="setting-toggle-label">
+          <span className="setting-toggle-title">Add to queue</span>
+          <span className="setting-toggle-hint">{QUEUE_MODE_HINTS[mode]}</span>
+        </span>
+      </div>
+      <Segmented<QueueMode>
+        value={mode}
+        options={[
+          { id: 'instant', label: 'Right away' },
+          { id: 'handoff', label: 'Last 30 s' },
+        ]}
+        onChange={setQueueMode}
       />
     </>
   );
@@ -520,6 +550,7 @@ export function SettingsPanel({
         </Section>
 
         <Section title="Spotify">
+          <QueueModeRow />
           <div className="settings-spotify-row">
             <button
               type="button"
