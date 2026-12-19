@@ -55,6 +55,12 @@ const GR_ATTACK = 0.5;
 const GR_RELEASE = 0.88;
 /** Full-scale for the GR meter. Past this the limiter is being abused. */
 const GR_FULL_SCALE_DB = 12;
+/** Where the Limit meter's faint "how close" fill starts. The limiter only
+ *  grabs peaks above -1 dBFS, so its gain reduction alone read 0 dB nearly
+ *  all the time and the slot looked dead. Peaks are measured after the Mac's
+ *  volume (the limiter sees them there), so the floor sits low enough that
+ *  half volume, about -32 dB, still lands a third of the way up. */
+const LIMIT_FLOOR_DBFS = -48;
 /** Below this summed energy we call it silence — correlation is undefined
  *  on a dead signal and would otherwise flail between ±1 on dither. */
 const SILENCE_FLOOR = 1e-3;
@@ -163,6 +169,7 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
   const corrValueRef = useRef<HTMLSpanElement>(null);
   const grFillRef = useRef<HTMLSpanElement>(null);
   const grValueRef = useRef<HTMLSpanElement>(null);
+  const nearFillRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -170,8 +177,13 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
 
     const bufL = analyserL ? new Uint8Array(analyserL.fftSize) : null;
     const bufR = analyserR ? new Uint8Array(analyserR.fftSize) : null;
+    // Float copies for the peak: byte data bottoms out at one step of 1/128,
+    // about -42 dBFS, which is above LIMIT_FLOOR_DBFS.
+    const peakBufL = analyserL ? new Float32Array(analyserL.fftSize) : null;
+    const peakBufR = analyserR ? new Float32Array(analyserR.fftSize) : null;
     let corrSmoothed = 0;
     let grSmoothed = 0;
+    let peakSmoothedDb = LIMIT_FLOOR_DBFS;
     let last = 0;
     let raf = 0;
 
@@ -218,6 +230,23 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
         const coeff = gr > grSmoothed ? GR_ATTACK : GR_RELEASE;
         grSmoothed = grSmoothed * coeff + gr * (1 - coeff);
         writeGainReduction(grFillRef.current, grValueRef.current, grSmoothed);
+
+        /* ── How close peaks come to the limiter ── analyserL/R hang off
+           the limiter's output, so this is the level it is actually acting
+           on. Same ballistics as the GR fill, so the two layers move as one. */
+        if (peakBufL && peakBufR && analyserL && analyserR) {
+          analyserL.getFloatTimeDomainData(peakBufL);
+          analyserR.getFloatTimeDomainData(peakBufR);
+          let peak = 0;
+          for (let i = 0; i < peakBufL.length; i++) {
+            peak = Math.max(peak, Math.abs(peakBufL[i]), Math.abs(peakBufR[i]));
+          }
+          const peakDb = peak > 0 ? Math.max(LIMIT_FLOOR_DBFS, 20 * Math.log10(peak)) : LIMIT_FLOOR_DBFS;
+          const peakCoeff = peakDb > peakSmoothedDb ? GR_ATTACK : GR_RELEASE;
+          peakSmoothedDb = peakSmoothedDb * peakCoeff + peakDb * (1 - peakCoeff);
+          const span = limiter.threshold.value - LIMIT_FLOOR_DBFS;
+          writeLimitNearness(nearFillRef.current, (peakSmoothedDb - LIMIT_FLOOR_DBFS) / span);
+        }
       }
     };
 
@@ -283,8 +312,9 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
               label="Limit"
               live={!!limiter}
               fillRef={grFillRef}
+              nearRef={nearFillRef}
               valueRef={grValueRef}
-              title="How hard the peak limiter is working. The exciter and reverb both add energy — this is where that shows up."
+              title="Faint fill: how close the loudest peaks come to the limiter. Full means they are touching it, and it sits lower with the Mac's volume down, because the music reaches the limiter after that volume. Solid fill and number: how hard the limiter is pulling peaks down. The exciter and reverb both add energy — this is where that shows up."
             />
             <ReadoutSlot
               label="Reverb"
@@ -459,6 +489,12 @@ function writeGainReduction(
   if (value) value.textContent = db < 0.1 ? '0 dB' : `-${db.toFixed(1)} dB`;
 }
 
+/** Paint the faint layer under the GR fill: 0 at LIMIT_FLOOR_DBFS, 1 with
+ *  peaks at the limiter's threshold. */
+function writeLimitNearness(fill: HTMLSpanElement | null, frac: number): void {
+  if (fill) fill.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+}
+
 function formatSigned(v: number): string {
   const s = v.toFixed(2);
   return v > 0 ? `+${s}` : s;
@@ -471,6 +507,7 @@ function MeterSlot({
   live,
   bipolar,
   fillRef,
+  nearRef,
   valueRef,
   title,
 }: {
@@ -479,6 +516,8 @@ function MeterSlot({
   live: boolean;
   bipolar?: boolean;
   fillRef: React.RefObject<HTMLSpanElement | null>;
+  /** Optional faint layer drawn under the main fill. */
+  nearRef?: React.RefObject<HTMLSpanElement | null>;
   valueRef: React.RefObject<HTMLSpanElement | null>;
   title: string;
 }) {
@@ -486,6 +525,7 @@ function MeterSlot({
     <span className="fx-slot" data-active={live} data-meter="true" title={title}>
       <span className="fx-slot-name">{label}</span>
       <span className="fx-slot-track" data-bipolar={bipolar ? 'true' : 'false'}>
+        {nearRef && <span className="fx-slot-fill fx-slot-fill-live fx-slot-fill-near" ref={nearRef} />}
         <span className="fx-slot-fill fx-slot-fill-live" ref={fillRef} />
       </span>
       <span className="fx-slot-value" ref={valueRef}>

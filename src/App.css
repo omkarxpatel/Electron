@@ -4817,6 +4817,14 @@
   transition: none;
 }
 
+/* Limit's "how close" layer. Faint and unlit, so the solid fill on top still
+   reads as the limiter actually working. */
+.fx-slot-fill-near {
+  width: 0;
+  opacity: 0.3;
+  box-shadow: none;
+}
+
 /* Out-of-phase, or the limiter working hard. Both are "look at this", not
    "this is broken" — amber, matching the A/B bypass warning. */
 .fx-slot-fill[data-warn='true'] {
