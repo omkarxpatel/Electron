@@ -2,7 +2,7 @@
   "name": "audio-visualizer",
   "productName": "Electron",
   "private": true,
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "Local macOS audio visualizer + system-wide EQ + Spotify control surface.",
   "homepage": "https://github.com/omkarxpatel/Electron",
   "repository": {
@@ -36,6 +36,7 @@
     "predev": "bash scripts/build-helper.sh",
     "check:sink-volume": "node scripts/check-sink-volume.mjs",
     "check:tap": "node scripts/check-tap.mjs",
+    "check:stems": "node scripts/check-stems.mjs",
     "notes": "node scripts/release-notes.mjs"
   },
   "dependencies": {
