@@ -103,6 +103,34 @@ const api = {
     },
   },
 
+  stems: {
+    /** Apple silicon on macOS 15 or later: what avstems needs. */
+    supported: process.arch === 'arm64' && Number(process.getSystemVersion().split('.')[0]) >= 15,
+    open(): Promise<unknown> {
+      return ipcRenderer.invoke('stems:open');
+    },
+    close(): Promise<unknown> {
+      return ipcRenderer.invoke('stems:close');
+    },
+    reset(sampleRate: number, generation: number): void {
+      ipcRenderer.send('stems:reset', sampleRate, generation);
+    },
+    audio(startFrame: number, data: Float32Array): void {
+      ipcRenderer.send('stems:audio', startFrame, data);
+    },
+    onState(handler: (state: unknown) => void): () => void {
+      const wrapped = (_e: unknown, state: unknown): void => handler(state);
+      ipcRenderer.on('stems:state', wrapped);
+      return () => ipcRenderer.off('stems:state', wrapped);
+    },
+    onStems(handler: (generation: number, startFrame: number, frames: number, planar: Float32Array) => void): () => void {
+      const wrapped = (_e: unknown, generation: number, startFrame: number, frames: number, planar: Float32Array): void =>
+        handler(generation, startFrame, frames, planar);
+      ipcRenderer.on('stems:stems', wrapped);
+      return () => ipcRenderer.off('stems:stems', wrapped);
+    },
+  },
+
   captureVolume: {
     watch(deviceLabel: string | null): Promise<void> {
       return ipcRenderer.invoke('capture-volume:watch', deviceLabel);

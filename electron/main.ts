@@ -10,6 +10,7 @@ import {
   desktopCapturer,
   Tray,
   powerSaveBlocker,
+  net,
 } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -24,6 +25,7 @@ import { isPackagedBuild, setupAutoUpdater, teardownAutoUpdater } from './update
 import { renderSpeech } from './speech';
 import {
   getSinkVolumeState,
+  helperPath,
   onSinkVolumeChange,
   pinSinkToUnity,
   restoreSink,
@@ -45,6 +47,8 @@ import {
   sweepStaleTaps,
   type TapState,
 } from './captureTap';
+import { createStemsSupervisor } from './stemsHelper';
+import { ensureStemsModel, MODEL_BYTES, MODEL_SHA256, MODEL_URL } from './stemsModel';
 import {
   getWindowPresence,
   noteRendererInput,
@@ -964,6 +968,47 @@ ipcMain.handle('capture-tap:stop', (event) => {
   return stopCaptureTap();
 });
 
+// ── Stems ────────────────────────────────────────────────────────────────
+
+/**
+ * Stem separation, see electron/stemsHelper.ts. The supervisor holds the
+ * helper for the page that opened it and stops it on that page's reload,
+ * crash or close, the same hold as the capture tap above.
+ */
+const stemsModelDir = path.join(app.getPath('userData'), 'models', 'htdemucs');
+const stems = createStemsSupervisor({
+  helperPath: helperPath('avstems'),
+  helperArgs: ['run', '--model', stemsModelDir],
+  ensureModel: (signal, onProgress) =>
+    ensureStemsModel({
+      dir: stemsModelDir,
+      url: MODEL_URL,
+      sha256: MODEL_SHA256,
+      bytes: MODEL_BYTES,
+      // net.fetch's input type leaves out URL, so it is not a `typeof fetch`.
+      fetchImpl: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
+      signal,
+      onProgress,
+    }),
+});
+
+ipcMain.handle('stems:open', (event) => {
+  stems.open(event.sender);
+  return stems.getState();
+});
+ipcMain.handle('stems:close', (event) => {
+  stems.close(event.sender);
+  return stems.getState();
+});
+ipcMain.on('stems:reset', (event, sampleRate: unknown, generation: unknown) => {
+  if (typeof sampleRate !== 'number' || typeof generation !== 'number') return;
+  stems.reset(event.sender, sampleRate, generation);
+});
+ipcMain.on('stems:audio', (event, startFrame: unknown, data: unknown) => {
+  if (typeof startFrame !== 'number' || !(data instanceof Float32Array)) return;
+  stems.pushAudio(event.sender, startFrame, data);
+});
+
 /**
  * How far the slider has turned down the input we record — see
  * electron/captureVolume.ts. The renderer adds it back on its measuring side
@@ -1282,6 +1327,7 @@ app.on('before-quit', () => {
   teardownAutoUpdater();
   stopCaptureVolumeWatch();
   stopCaptureTapOnQuit();
+  stems.stopAll();
   stopWindowPresenceWatch();
   // before-quit gives us no chance to await, so this one is fully synchronous:
   // it blocks here for a single helper spawn (~100 ms, measured) rather than

@@ -48,6 +48,23 @@ export interface ElectronApi {
     onState(handler: (state: TapState) => void): () => void;
   };
   /**
+   * Stem separation. Mirrors StemsHelperState in electron/stemsHelper.ts.
+   * `supported` is false off Apple silicon or before macOS 15, and the screen
+   * is then not offered at all.
+   */
+  stems: {
+    supported: boolean;
+    open(): Promise<StemsHelperState>;
+    close(): Promise<StemsHelperState>;
+    /** Starts a new timeline: audio before the first reset is refused. */
+    reset(sampleRate: number, generation: number): void;
+    /** Interleaved L,R. `startFrame` must continue the last block exactly. */
+    audio(startFrame: number, data: Float32Array): void;
+    onState(handler: (state: StemsHelperState) => void): () => void;
+    /** `planar` is 4 stems (drums, bass, other, vocals) x L,R x `frames`. */
+    onStems(handler: (generation: number, startFrame: number, frames: number, planar: Float32Array) => void): () => void;
+  };
+  /**
    * How far the slider has turned down the input we record. Mirrors
    * CaptureVolumeState in electron/captureVolume.ts.
    */
@@ -381,6 +398,15 @@ export type SinkVolumeState =
   | { kind: 'already-unity'; deviceName: string }
   | { kind: 'unsupported'; deviceName: string; reason: string }
   | { kind: 'error'; deviceName: string; message: string };
+
+/** Mirror of StemsHelperState in electron/stemsHelper.ts. */
+export type StemsHelperState =
+  | { kind: 'idle' }
+  | { kind: 'downloading'; receivedBytes: number; totalBytes: number }
+  | { kind: 'starting' }
+  | { kind: 'ready'; warmupMs: number[] }
+  | { kind: 'unsupported'; reason: string }
+  | { kind: 'failed'; message: string };
 
 /** Mirror of TapState in electron/captureTap.ts. */
 export type TapState =

@@ -9,6 +9,7 @@
  *
  *   A  import-free modules, compiled standalone with tsc and run under node
  *   B  avstems --passthrough over stdin and stdout
+ *   E  the model download under node, and the helper supervisor in real Electron main
  *
  *   npm run check:stems -- [--only A,C] [--model-dir <dir>] [--fetch-model]
  *
@@ -16,10 +17,12 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // ── Arguments ─────────────────────────────────────────────────────────────
 
@@ -100,6 +103,7 @@ async function partA() {
         'src/audio/stemsTiming.ts',
         'src/state/heardPlayback.ts',
         'src/audio/stemEnvelopes.ts',
+        'electron/stemsFrames.ts',
         '--outDir', out,
         // Pinned to the repo root, not src: electron/stemsFrames.ts joins
         // this list later, and tsc would otherwise re-derive the root from
@@ -117,6 +121,7 @@ async function partA() {
     const { computeStemsDelay, delayFrames, effectiveGains, UNITY_MIX } = await load('src/audio/stemsTiming.js');
     const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending } = await load('src/state/heardPlayback.js');
     const { createEnvelopeRing, pushEnvelope, laneValue } = await load('src/audio/stemEnvelopes.js');
+    const { encodeAudio, encodeReset, FrameReader, FRAME_STEMS, FRAME_STATUS } = await load('electron/stemsFrames.js');
 
     const withPart = (mix, name, patch) => ({ ...mix, [name]: { ...mix[name], ...patch } });
 
@@ -176,6 +181,81 @@ async function partA() {
       near(laneValue(ring, 3, 0), 3004.3, 1e-3);
       near(laneValue(ring, 0, 2999), 5, 1e-3);
       eq(laneValue(ring, 0, 3000), 0);
+    });
+
+    // stemsFrames: the wire format, byte for byte, then reassembly
+    test('encodeAudio', () => {
+      const frame = encodeAudio(1234567, new Float32Array([0.5, -0.5]));
+      eq(frame.length, 21);
+      const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+      eq(frame[0], 0x01);
+      eq(view.getUint32(1, true), 16);
+      eq(view.getFloat64(5, true), 1234567);
+      eq(view.getFloat32(13, true), 0.5);
+      eq(view.getFloat32(17, true), -0.5);
+    });
+    test('encodeReset', () => {
+      const frame = encodeReset(48000, 7);
+      eq(frame.length, 17);
+      const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+      eq(frame[0], 0x02);
+      eq(view.getUint32(1, true), 12);
+      eq(view.getFloat64(5, true), 48000);
+      eq(view.getUint32(13, true), 7);
+    });
+    const floats = new Float32Array(16).map((_, i) => i * 0.25 - 1);
+    const stemsFrame = new Uint8Array(5 + 16 + 64);
+    {
+      const v = new DataView(stemsFrame.buffer);
+      stemsFrame[0] = FRAME_STEMS;
+      v.setUint32(1, 16 + 64, true);
+      v.setUint32(5, 7, true);
+      v.setFloat64(9, 96000, true);
+      v.setUint32(17, 2, true);
+      stemsFrame.set(new Uint8Array(floats.buffer), 21);
+    }
+    const statusJson = new TextEncoder().encode('{"ready":true,"warmupMs":[1,2]}');
+    const statusFrame = new Uint8Array(5 + statusJson.length);
+    statusFrame[0] = FRAME_STATUS;
+    new DataView(statusFrame.buffer).setUint32(1, statusJson.length, true);
+    statusFrame.set(statusJson, 5);
+    const both = new Uint8Array([...stemsFrame, ...statusFrame]);
+    const expectedFrames = [
+      { kind: 'stems', generation: 7, startFrame: 96000, frames: 2, planar: floats },
+      { kind: 'status', status: { ready: true, warmupMs: [1, 2] } },
+    ];
+    const feed = (bytes, size) => {
+      const reader = new FrameReader();
+      const got = [];
+      for (let i = 0; i < bytes.length; i += size) got.push(...reader.push(bytes.subarray(i, i + size)));
+      return got;
+    };
+    test('FrameReader 3-byte chunks', () => {
+      eq(feed(both, 3).map((f) => (f.kind === 'stems' ? { ...f, planar: [...f.planar] } : f)), expectedFrames.map((f) => (f.kind === 'stems' ? { ...f, planar: [...floats] } : f)));
+    });
+    test('FrameReader two frames in one chunk', () => {
+      eq(feed(both, both.length).length, 2);
+    });
+    test('unaligned-floats', () => {
+      const shifted = new Uint8Array(both.length + 1);
+      shifted.set(both, 1);
+      const got = feed(shifted.subarray(1), 7);
+      eq([...got[0].planar], [...floats]);
+      eq(got[0].planar.byteOffset, 0);
+    });
+    test('FrameReader holds a partial final frame', () => {
+      eq(feed(stemsFrame.subarray(0, stemsFrame.length - 1), 11), []);
+      eq(feed(stemsFrame.subarray(0, 3), 3), []);
+    });
+    test('FrameReader refuses an oversized length', () => {
+      const bad = new Uint8Array([FRAME_STATUS, 0x01, 0x00, 0x00, 0x01]); // 16 MiB + 1
+      let threw = false;
+      try {
+        new FrameReader().push(bad);
+      } catch {
+        threw = true;
+      }
+      eq(threw, true);
     });
   } finally {
     rmSync(out, { recursive: true, force: true });
@@ -586,9 +666,280 @@ async function partB() {
   }
 }
 
+// ── Part E: model download, and the helper supervisor ─────────────────────
+//
+// The download runs under node against a local server: it needs no Electron.
+// The supervisor needs real WebContents (destroyed, render-process-gone,
+// did-start-navigation), so it runs in Electron main against
+// `avstems run --passthrough`. Nothing here opens an audio device.
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
+const ESBUILD = join(REPO_ROOT, 'node_modules/.bin/esbuild');
+const ELECTRON_BIN = join(REPO_ROOT, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
+const ELECTRON_TIMEOUT_MS = 90000;
+
+/** A server for the model zip. `mode` is read per request, so one server can
+ *  be normal, then stall, then drop. */
+function startModelServer(zip) {
+  const server = http.createServer((req, res) => {
+    server.requests++;
+    res.writeHead(200, { 'Content-Length': zip.length });
+    if (server.mode === 'stall') {
+      res.write(zip.subarray(0, 64 * 1024)); // then nothing: the connection hangs open
+    } else if (server.mode === 'drop') {
+      res.write(zip.subarray(0, zip.length >> 1));
+      setTimeout(() => res.socket.destroy(), 50);
+    } else {
+      res.end(zip);
+    }
+  });
+  server.requests = 0;
+  server.mode = 'normal';
+  return new Promise((resolveListen) => {
+    server.listen(0, '127.0.0.1', () => resolveListen(server));
+  });
+}
+
+async function partEDownload(work) {
+  const bundle = join(work, 'stemsModel.mjs');
+  execFileSync(ESBUILD, [join(REPO_ROOT, 'electron/stemsModel.ts'), '--bundle', '--platform=node', '--format=esm', `--outfile=${bundle}`], { stdio: 'pipe' });
+  const { ensureStemsModel } = await import(pathToFileURL(bundle).href);
+
+  // Zip the .mlpackage directory itself with --keepParent, so the archive's
+  // top level is htdemucs.mlpackage/, the layout of the real model zip.
+  const src = join(work, 'src');
+  mkdirSync(join(src, 'htdemucs.mlpackage'), { recursive: true });
+  writeFileSync(join(src, 'htdemucs.mlpackage/Manifest.json'), '{"fileFormatVersion":"1.0.0"}');
+  const zipPath = join(work, 'htdemucs.mlpackage.zip');
+  execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', join(src, 'htdemucs.mlpackage'), zipPath]);
+  const zip = readFileSync(zipPath);
+  const sha256 = createHash('sha256').update(zip).digest('hex');
+
+  const server = await startModelServer(zip);
+  const url = `http://127.0.0.1:${server.address().port}/htdemucs.mlpackage.zip`;
+  const base = { url, sha256, bytes: zip.length, fetchImpl: fetch };
+  const never = () => {};
+  const leftovers = (dir) => ({ dir: existsSync(dir), part: existsSync(`${dir}.zip.part`), partial: existsSync(`${dir}.partial`) });
+  try {
+    const dir = join(work, 'models/ok');
+    await test('download-installs', async () => {
+      const calls = [];
+      await ensureStemsModel({ ...base, dir, signal: new AbortController().signal, onProgress: (r, t) => calls.push([r, t]) });
+      if (!existsSync(join(dir, 'htdemucs.mlpackage/Manifest.json'))) fail('the model was not unpacked');
+      eq(readFileSync(join(dir, 'htdemucs.sha256'), 'utf8').trim(), sha256);
+      eq(existsSync(`${dir}.zip.part`), false);
+      eq(calls[calls.length - 1], [zip.length, zip.length]);
+    });
+    await test('download-is-cached', async () => {
+      const before = server.requests;
+      await ensureStemsModel({ ...base, dir, signal: new AbortController().signal, onProgress: never });
+      eq(server.requests, before);
+    });
+    await test('download-mismatch-discarded', async () => {
+      const bad = join(work, 'models/bad');
+      let rejected = false;
+      await ensureStemsModel({ ...base, sha256: '0'.repeat(64), dir: bad, signal: new AbortController().signal, onProgress: never }).catch(() => {
+        rejected = true;
+      });
+      eq(rejected, true);
+      eq(leftovers(bad), { dir: false, part: false, partial: false });
+    });
+    await test('download-abort-leaves-nothing', async () => {
+      const dirA = join(work, 'models/abort');
+      server.mode = 'stall';
+      const controller = new AbortController();
+      let error = null;
+      await ensureStemsModel({ ...base, dir: dirA, signal: controller.signal, onProgress: () => controller.abort() }).catch((e) => {
+        error = e;
+      });
+      server.closeAllConnections();
+      if (error?.name !== 'AbortError') fail(`expected an AbortError, got ${error?.name ?? 'a resolved promise'}`);
+      eq(leftovers(dirA), { dir: false, part: false, partial: false });
+      server.mode = 'normal';
+      await ensureStemsModel({ ...base, dir: dirA, signal: new AbortController().signal, onProgress: never });
+      eq(existsSync(join(dirA, 'htdemucs.mlpackage/Manifest.json')), true);
+    });
+    await test('download-dropped-leaves-nothing', async () => {
+      const dirD = join(work, 'models/drop');
+      server.mode = 'drop';
+      let rejected = false;
+      await ensureStemsModel({ ...base, dir: dirD, signal: new AbortController().signal, onProgress: never }).catch(() => {
+        rejected = true;
+      });
+      eq(rejected, true);
+      eq(leftovers(dirD), { dir: false, part: false, partial: false });
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+/** Runs in Electron main. Each test makes its own owner window, and every
+ *  helper pid it sees goes to PIDS_FILE so the parent can SIGTERM leftovers. */
+const SUPERVISOR_HARNESS = `
+const { app, BrowserWindow } = require('electron');
+const { execFileSync } = require('child_process');
+const fs = require('fs');
+const { createStemsSupervisor } = require(process.env.STEMS_BUNDLE);
+const results = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+const pgrepCount = () => {
+  try { return execFileSync('pgrep', ['-f', 'avstems run --passthrough'], { encoding: 'utf8' }).trim().split('\\n').filter(Boolean).length; }
+  catch { return 0; }
+};
+async function until(cond, ms, what) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (cond()) return; await sleep(20); }
+  throw new Error('timed out after ' + ms + ' ms waiting for ' + what);
+}
+const deps = { helperPath: process.env.STEMS_HELPER, helperArgs: ['run', '--passthrough'], ensureModel: async () => {} };
+const supervisors = [];
+// Every owner window is made and loaded before the first scene runs. A window
+// created after another one was destroyed fails its load with ERR_FAILED or
+// never finishes, here, so the scenes take windows from this list instead.
+const SCENE_COUNT = 5;
+const windows = [];
+async function scene(name, body) {
+  const sup = createStemsSupervisor(deps);
+  supervisors.push(sup);
+  const win = windows.shift();
+  try {
+    await body(sup, win);
+    results.push({ name, ok: true });
+  } catch (e) {
+    results.push({ name, ok: false, detail: String(e && e.message || e) });
+  } finally {
+    sup.stopAll();
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+async function openReady(sup, win) {
+  sup.open(win.webContents);
+  await until(() => sup.getState().kind === 'ready', 10000, 'ready, state ' + JSON.stringify(sup.getState()));
+  const pid = sup.helperPid();
+  fs.appendFileSync(process.env.STEMS_PIDS, pid + '\\n');
+  return pid;
+}
+const exits = (pid) => until(() => !alive(pid), 2000, 'pid ' + pid + ' to exit');
+
+app.whenReady().then(async () => {
+  for (let i = 0; i < SCENE_COUNT; i++) {
+    const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
+    // A file, not about:blank: loadURL('about:blank') fails with ERR_FAILED here.
+    await win.loadFile(process.env.STEMS_PAGE);
+    windows.push(win);
+  }
+  await scene('close-stops-helper', async (sup, win) => {
+    const pid = await openReady(sup, win);
+    sup.close(win.webContents);
+    await exits(pid);
+    if (sup.getState().kind !== 'idle') throw new Error('state ' + JSON.stringify(sup.getState()));
+  });
+  await scene('open-twice-one-helper', async (sup, win) => {
+    const pid = await openReady(sup, win);
+    sup.open(win.webContents);
+    if (sup.helperPid() !== pid) throw new Error('the pid changed from ' + pid + ' to ' + sup.helperPid());
+    await sleep(300);
+    if (pgrepCount() !== 1) throw new Error('pgrep found ' + pgrepCount() + ' helpers');
+  });
+  await scene('reload-stops-helper', async (sup, win) => {
+    const pid = await openReady(sup, win);
+    win.webContents.reload();
+    await exits(pid);
+  });
+  await scene('destroy-stops-helper', async (sup, win) => {
+    const pid = await openReady(sup, win);
+    win.destroy();
+    await exits(pid);
+  });
+  await scene('unexpected-exit-reports-failed', async (sup, win) => {
+    const pid = await openReady(sup, win);
+    process.kill(pid, 'SIGTERM');
+    await until(() => sup.getState().kind === 'failed', 2000, 'failed');
+    const s = sup.getState();
+    if (s.message !== 'Separation stopped unexpectedly') throw new Error('message ' + s.message);
+    if (sup.helperPid() !== null) throw new Error('helperPid ' + sup.helperPid());
+    await sleep(1000);
+    if (pgrepCount() !== 0) throw new Error('a helper was restarted');
+  });
+  for (const sup of supervisors) sup.stopAll();
+  console.log('__RESULTS__' + JSON.stringify(results));
+  app.exit(0);
+}).catch((e) => {
+  console.log('__RESULTS__' + JSON.stringify([{ name: 'harness', ok: false, detail: String(e && e.stack || e) }]));
+  app.exit(1);
+});
+`;
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code !== 'ESRCH';
+  }
+}
+
+async function partESupervisor(work) {
+  const helper = resolve(AVSTEMS);
+  const bundle = join(work, 'stemsHelper.cjs');
+  execFileSync(ESBUILD, [join(REPO_ROOT, 'electron/stemsHelper.ts'), '--bundle', '--platform=node', '--format=cjs', '--external:electron', `--outfile=${bundle}`], { stdio: 'pipe' });
+  const app = join(work, 'app');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, 'main.js'), SUPERVISOR_HARNESS);
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'stems-check', main: 'main.js' }));
+  const pidsFile = join(work, 'pids.txt');
+  writeFileSync(pidsFile, '');
+  const page = join(work, 'blank.html');
+  writeFileSync(page, '<!doctype html><title>owner</title>');
+
+  const env = { ...process.env, STEMS_BUNDLE: bundle, STEMS_HELPER: helper, STEMS_PIDS: pidsFile, STEMS_PAGE: page };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(ELECTRON_BIN, [app, `--user-data-dir=${join(work, 'udd')}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  child.stdout.on('data', (d) => (stdout += d));
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  const closed = new Promise((r) => child.on('close', r));
+  const timer = setTimeout(() => child.kill('SIGTERM'), ELECTRON_TIMEOUT_MS);
+  try {
+    await closed;
+  } finally {
+    clearTimeout(timer);
+    // SIGTERM only. A failed scene can leave a helper behind, and so can an
+    // Electron that died before its own cleanup ran.
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    for (const line of readFileSync(pidsFile, 'utf8').split('\n')) {
+      const pid = Number(line);
+      if (pid > 0 && pidAlive(pid)) process.kill(pid, 'SIGTERM');
+    }
+  }
+  const marker = stdout.lastIndexOf('__RESULTS__');
+  current = 'electron harness';
+  if (marker < 0) fail(`Electron printed no results (exit ${child.exitCode}, signal ${child.signalCode}): ${(stdout + stderr).slice(-400)}`);
+  for (const r of JSON.parse(stdout.slice(marker + '__RESULTS__'.length))) {
+    current = r.name;
+    if (!r.ok) fail(r.detail);
+  }
+}
+
+async function partE() {
+  current = 'setup';
+  if (!existsSync(AVSTEMS)) fail(`${AVSTEMS} is missing; run: bash scripts/build-helper.sh`);
+  const work = mkdtempSync(join(tmpdir(), 'stems-check-e-'));
+  try {
+    await partEDownload(work);
+    await partESupervisor(work);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
 // ── Runner ────────────────────────────────────────────────────────────────
 
-const PARTS = { A: partA, B: partB };
+const PARTS = { A: partA, B: partB, E: partE };
 
 const selected = options.only ?? ALL_PARTS;
 const unknown = selected.filter((p) => !ALL_PARTS.includes(p));
