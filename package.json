@@ -156,7 +156,8 @@
         "filter": [
           "avvolume",
           "avwindow",
-          "avtap"
+          "avtap",
+          "avstems"
         ]
       }
     ]
