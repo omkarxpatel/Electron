@@ -617,16 +617,20 @@ export function useDjSession(options: {
   }, []);
   const mixGenRef = useRef(0);
   const mixRunRef = useRef<MixRun | null>(null);
-  /** The skip waiting for the outro to end, and the check that it landed. */
+  /** The skip waiting for the outro to end, a ridden switch's intro, and
+   *  the check that Spotify moved on. */
   const sendTimerRef = useRef<number | null>(null);
+  const introTimerRef = useRef<number | null>(null);
   const graceTimerRef = useRef<number | null>(null);
   const autoOnRef = useRef(autoOn);
   autoOnRef.current = autoOn;
 
   const stopMixTimers = useCallback(() => {
     if (sendTimerRef.current !== null) window.clearTimeout(sendTimerRef.current);
+    if (introTimerRef.current !== null) window.clearTimeout(introTimerRef.current);
     if (graceTimerRef.current !== null) window.clearTimeout(graceTimerRef.current);
     sendTimerRef.current = null;
+    introTimerRef.current = null;
     graceTimerRef.current = null;
   }, []);
 
@@ -649,11 +653,15 @@ export function useDjSession(options: {
     // was being queued would have its song skipped, and the button would say
     // "Already mixing" for the rest of the song.
     if (mixRunRef.current) endMixRun(MIX_NOW_IDLE);
-    finishedSeamRef.current = null;
     const seam = seamRef.current;
     if (seam?.switchAt != null) {
-      // A lane held by hand stays where the hand has it.
-      if (transitionRef.current) resetSeam(transitionRef.current, undefined, handLanesRef.current);
+      if (transitionRef.current) {
+        // A lane held by hand stays where the hand has it.
+        resetSeam(transitionRef.current, undefined, handLanesRef.current);
+        // Only when the stage is reset. A finished seam's intro left alone
+        // is still ramping, and dropping it would draw rest over it.
+        finishedSeamRef.current = null;
+      }
       voiceRef.current.stop();
       mixDispatch({ kind: 'aiCancelled' });
     }
@@ -1249,9 +1257,20 @@ export function useDjSession(options: {
         // The outro outlasted the song. Spotify is moving on by itself, or
         // already has and the poll has not seen it, and a skip landing after
         // that would skip the pick. The pick is queued by now, since Mix now
-        // queues first, so no skip is sent: the new song arriving brings the
-        // intro in through the new-song effect.
+        // queues first, so no skip is sent.
         const untilMs = Math.max(0, naturalSwitchInMs);
+        // The intro starts at the predicted switch rather than waiting for
+        // the poll: left to the poll, the pick plays silent on a fade, or
+        // thin on a filter, until the poll sees it, about 10 s with the
+        // window hidden. It is the same bet the AI's own handover makes,
+        // scheduling its intro at the predicted switch. The new song
+        // arriving first starts it instead, and whichever comes second does
+        // nothing (bringInHand).
+        introTimerRef.current = window.setTimeout(() => {
+          introTimerRef.current = null;
+          if (mixGenRef.current !== run.gen || stageLost(run)) return;
+          bringInHand(run);
+        }, untilMs);
         armMoveOnGrace(run, untilMs + SKIP_GRACE_MS, performance.now() + untilMs);
         return;
       }
