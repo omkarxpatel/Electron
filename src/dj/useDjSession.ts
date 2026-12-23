@@ -11,10 +11,17 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { addToQueue } from '../spotify/api';
+import { addToQueue, next as spotifyNext } from '../spotify/api';
 import { upNextCount } from '../state/upNext';
 import { waitingCount } from '../state/queueMode';
-import { clearPendingPick, setPendingPick } from '../state/appNext';
+import {
+  clearHandedOff,
+  clearPendingPick,
+  markHandedOff,
+  setPendingPick,
+  untilQueued,
+  wasHandedOff,
+} from '../state/appNext';
 import type { SpotifyPlaybackState, SpotifyPlaylist, SpotifyTrack } from '../spotify/types';
 import { usePlaylistFolders } from '../state/playlistFolders';
 import type { TrackProfile } from '../audio/trackProfile';
@@ -26,10 +33,12 @@ import { useDjVoice, type PreparedSpeech, type VoiceState } from './useDjVoice';
 import { autoStep, firstAllowed } from './autoDj';
 import {
   chooseStyle,
+  INTRO_GAP_S,
   leadMs,
   planSeam,
   SCHEDULE_AHEAD_MS,
   SEAM_DUCK_DB,
+  SPOTIFY_SKIP_LATENCY_MS,
   switchInMs,
   VOICE_GAP_MS,
   type SeamPlan,
@@ -37,7 +46,7 @@ import {
   type TransitionStyle,
 } from './transitions';
 import { resetSeam, scheduleSeam, startIntroNow, type TransitionNodes } from './seam';
-import { lanesForStyle } from './mixControls';
+import { lanesForStyle, mixNowBlock, mixNowMode, mixNowSchedule, mixNowStep, type MixNowFacts } from './mixControls';
 import { useMixControls, type MixControls } from './useMixControls';
 import type { OvernightLearner } from './useOvernightLearner';
 
@@ -94,9 +103,98 @@ interface Seam {
   speech: PreparedSpeech | null;
   /** The sentence shown under "The DJ said", spoken or not. */
   text: string | null;
-  /** AudioContext seconds of the predicted switch, once scheduled. */
+  /** AudioContext seconds of the predicted switch, once scheduled. For a
+   *  Mix now, the end of its outro. */
   switchAt: number | null;
+  /** Who scheduled it. Auto DJ's tick leaves a 'hand' seam (Mix now) alone:
+   *  its drift check reads an outro ending minutes before the song does as
+   *  a seek, and would pull it. */
+  origin: 'auto' | 'hand';
+  /** A hand seam's incoming half has started. Its outro is scheduled alone
+   *  and nothing brings the sound back up but `startIntroNow`, so this is
+   *  what stops it being started twice. */
+  introStarted: boolean;
+  /** AudioContext seconds the incoming half starts. An auto seam schedules
+   *  both halves at once, so it is `switchAt + INTRO_GAP_S`. A hand seam's
+   *  intro waits on Spotify answering the skip, so it is null until it has
+   *  actually started: the handover view draws from this, and an intro drawn
+   *  at the switch would show the song coming back while it is silent. */
+  introAt: number | null;
 }
+
+/** The playing song as of one poll, and when that poll arrived. */
+interface Clock {
+  trackId: string | null;
+  ms: number;
+  at: number;
+  playing: boolean;
+  durationMs: number;
+}
+
+/** A Mix now in progress, from the press until the next song arrives.
+ *
+ *  Kept apart from the seam because the seam is dropped the moment the poll
+ *  sees a new song, and the poll can beat Spotify's answer to the skip. With
+ *  only the seam to go on, nothing would be left to bring the new song in:
+ *  the outro is scheduled without its intro, so it would play on at the
+ *  outro's end level, silent on a fade, until the next song's outro. */
+interface MixRun {
+  /** `mixGenRef` when the run started. Whatever ends a run bumps that, and
+   *  every continuation compares after its await. Whoever bumps it owns
+   *  putting the sound back, so a continuation that finds it moved only
+   *  returns. */
+  gen: number;
+  /** The song playing at the press: the one being mixed out of. */
+  forTrackId: string;
+  /** The stage the outro is on, and what it plays. Null until an outro is
+   *  scheduled, and for a straight cut, which schedules nothing. */
+  nodes: TransitionNodes | null;
+  plan: SeamPlan | null;
+  introStarted: boolean;
+}
+
+export type MixNowState =
+  | { kind: 'idle' }
+  | { kind: 'queueing' }
+  /** From the outro being scheduled until the next song arrives, including
+   *  after Spotify has answered the skip. Ending it on the answer would
+   *  re-enable the button over a song that is about to change. */
+  | { kind: 'mixing'; outroEndS: number }
+  | { kind: 'error'; message: string };
+
+const MIX_NOW_IDLE: MixNowState = { kind: 'idle' };
+
+/** Songs Spotify has taken from the DJ panel to follow one playing song: by
+ *  its Queue buttons or by Mix now. Nothing else records them: `queueNow`
+ *  neither notes them as waiting nor marks the hand-off. Without this, Mix
+ *  now pressed after Queue queued the pick a second time and it played
+ *  twice; and a runner-up queued from its row was skipped onto and brought
+ *  in as though it were the pick. */
+interface HandQueued {
+  forTrackId: string | null;
+  ids: string[];
+}
+
+/** `ids` for `trackId`, or none: a new song starts a new list. */
+function handQueuedFor(h: HandQueued, trackId: string | null): readonly string[] {
+  return trackId !== null && h.forTrackId === trackId ? h.ids : [];
+}
+
+function withHandQueued(h: HandQueued, trackId: string | null, id: string): HandQueued {
+  if (trackId === null) return h;
+  return { forTrackId: trackId, ids: [...handQueuedFor(h, trackId), id] };
+}
+
+/** Longest Spotify gets to answer Mix now's skip. Like the queue request, the
+ *  API client has no timeout, and a skip that hangs would hold the outro's
+ *  end state, silence on a fade, for as long as the socket takes to die. */
+const SKIP_TIMEOUT_MS = 5_000;
+
+/** How long after Spotify answers the skip the poll has to show a new song
+ *  before the skip is reported as not having landed. The intro has already
+ *  brought the sound back by then; this is only so the panel does not sit on
+ *  "mixing" over a song that never changed. */
+const SKIP_GRACE_MS = 4_000;
 
 /** Longest Spotify gets to answer the queue request before Auto DJ stops
  *  waiting. The API client has no timeout of its own, and a request that
@@ -163,6 +261,16 @@ export type AutoStatus =
   | { kind: 'queued' }
   | { kind: 'error'; message: string };
 
+/** What a failed queue request reads as. Auto DJ and Mix now share it, so the
+ *  same failure is not named two ways on one screen. */
+function queueFailure(err: unknown): string {
+  return err instanceof TimedOut
+    ? "Spotify didn't answer, so the pick may not be queued"
+    : String(err).includes('404')
+      ? 'No active Spotify device — start playback first'
+      : 'Could not queue the pick';
+}
+
 /** What Auto DJ has decided for one playing song. */
 interface SongPlan {
   trackId: string;
@@ -175,6 +283,18 @@ interface SongPlan {
    *  behind songs queued by hand or played unseen (skipped inside one poll),
    *  and a plan that kept carrying would stick to every song after it. */
   carried?: boolean;
+}
+
+/** The plan once Spotify has taken `pick` to follow `forTrack`. Auto DJ and
+ *  Mix now both queue the pick, and both answer to this. */
+function withPickQueued(cur: SongPlan | null, forTrack: string, pick: DjPick): SongPlan | null {
+  if (!cur) return cur;
+  const queued: AutoStatus = { kind: 'queued' };
+  if (cur.trackId === forTrack) return cur.pick?.track.id === pick.track.id ? { ...cur, status: queued } : cur;
+  // The song changed while Spotify was answering. The pick is in its queue
+  // all the same and plays after this song, so it is this song's plan now
+  // rather than something to pick over.
+  return cur.status.kind === 'queued' ? cur : { ...cur, pick, status: queued, carried: true };
 }
 
 export interface DjSession {
@@ -215,6 +335,19 @@ export interface DjSession {
   };
   /** The hand controls on the transition stage. */
   mix: MixControls;
+  /** Start the handover to `pick` now. Refuses a pick that is not the one
+   *  the Up next deck shows, and anything `mixNowBlocked` would. Never
+   *  rejects: a failure lands in `mixNowState`. */
+  mixNow: (pick: DjPick) => Promise<void>;
+  mixNowState: MixNowState;
+  /** Why Mix now cannot go, or null. As of the last render: `mixNow` checks
+   *  again on the press. */
+  mixNowBlocked: string | null;
+  /** The seam on the stage, read when drawn. A getter over the seam itself,
+   *  not a copy, so it cannot miss a write. */
+  seamInfoRef: {
+    readonly current: { plan: SeamPlan | null; switchAt: number | null; introAt: number | null } | null;
+  };
 }
 
 /** The sentence for a pick, as the panel and the voice both say it. */
@@ -349,11 +482,16 @@ export function useDjSession(options: {
     [speakEnabled, voiceSay],
   );
 
+  const handQueuedRef = useRef<HandQueued>({ forTrackId: null, ids: [] });
+
   const queueNow = useCallback(
     async (track: SpotifyTrack, sentence: string) => {
       setQueued((q) => ({ ...q, [track.id]: 'pending' }));
       try {
         await addToQueue(track.uri);
+        // Against the song playing now rather than at the press: one that
+        // changed while Spotify answered has this song after it.
+        handQueuedRef.current = withHandQueued(handQueuedRef.current, clockRef.current.trackId, track.id);
         setQueued((q) => ({ ...q, [track.id]: 'done' }));
         say(sentence);
       } catch (err) {
@@ -400,8 +538,23 @@ export function useDjSession(options: {
   }, [autoOn, plan]);
 
   /** Where the song was at the last poll, and when. The poll is 1.5 s
-   *  visible and 10 s hidden, so the stored figure is interpolated. */
-  const clockRef = useRef<{ trackId: string | null; ms: number; at: number; playing: boolean; durationMs: number }>({
+   *  visible and 10 s hidden, so the stored figure is interpolated.
+   *
+   *  Worked out in render so Mix now's button can read it there: the ref is
+   *  only written by the effect below, after the render, so reading the ref
+   *  from render saw the poll before last. For a poll after a song change,
+   *  that is the old song, and its hand-off read as songs queued by hand. */
+  const clock = useMemo<Clock>(
+    () => ({
+      trackId: currentlyPlayingId,
+      ms: playback?.progress_ms ?? 0,
+      at: performance.now(),
+      playing: playback?.is_playing === true,
+      durationMs: currentTrack?.duration_ms ?? 0,
+    }),
+    [playback, currentlyPlayingId, currentTrack?.duration_ms],
+  );
+  const clockRef = useRef<Clock>({
     trackId: null,
     ms: 0,
     at: 0,
@@ -409,14 +562,8 @@ export function useDjSession(options: {
     durationMs: 0,
   });
   useEffect(() => {
-    clockRef.current = {
-      trackId: currentlyPlayingId,
-      ms: playback?.progress_ms ?? 0,
-      at: performance.now(),
-      playing: playback?.is_playing === true,
-      durationMs: currentTrack?.duration_ms ?? 0,
-    };
-  }, [playback, currentlyPlayingId, currentTrack?.duration_ms]);
+    clockRef.current = clock;
+  }, [clock]);
 
   // ── The changeover ──────────────────────────────────────────────────────
 
@@ -441,8 +588,48 @@ export function useDjSession(options: {
   const mix = useMixControls({ transitionRef, bpm: from?.bpm ?? null, currentlyPlayingId });
   const { dispatch: mixDispatch, handLanesRef } = mix;
 
+  // Mix now's run, and what the button shows. The state is mirrored in a ref
+  // so a press reads what is true now rather than as of the last render.
+  const [mixNowState, setMixNowStateRaw] = useState<MixNowState>(MIX_NOW_IDLE);
+  const mixNowStateRef = useRef<MixNowState>(MIX_NOW_IDLE);
+  const setMixNowState = useCallback((s: MixNowState) => {
+    mixNowStateRef.current = s;
+    setMixNowStateRaw(s);
+  }, []);
+  const mixGenRef = useRef(0);
+  const mixRunRef = useRef<MixRun | null>(null);
+  /** The skip waiting for the outro to end, and the check that it landed. */
+  const sendTimerRef = useRef<number | null>(null);
+  const graceTimerRef = useRef<number | null>(null);
+  const autoOnRef = useRef(autoOn);
+  autoOnRef.current = autoOn;
+
+  const stopMixTimers = useCallback(() => {
+    if (sendTimerRef.current !== null) window.clearTimeout(sendTimerRef.current);
+    if (graceTimerRef.current !== null) window.clearTimeout(graceTimerRef.current);
+    sendTimerRef.current = null;
+    graceTimerRef.current = null;
+  }, []);
+
+  /** Finish the run: nothing it started may act after this. The caller has
+   *  already put the sound where it belongs. */
+  const endMixRun = useCallback(
+    (next: MixNowState) => {
+      mixGenRef.current += 1;
+      stopMixTimers();
+      mixRunRef.current = null;
+      setMixNowState(next);
+    },
+    [stopMixTimers, setMixNowState],
+  );
+
   /** Undo whatever the changeover has scheduled. The song carries on. */
   const cancelSeam = useCallback(() => {
+    // A Mix now goes with it. Its timer would otherwise send the skip after
+    // the outro had been pulled, a learning run that started while its pick
+    // was being queued would have its song skipped, and the button would say
+    // "Already mixing" for the rest of the song.
+    if (mixRunRef.current) endMixRun(MIX_NOW_IDLE);
     const seam = seamRef.current;
     if (seam?.switchAt != null) {
       // A lane held by hand stays where the hand has it.
@@ -450,8 +637,11 @@ export function useDjSession(options: {
       voiceRef.current.stop();
       mixDispatch({ kind: 'aiCancelled' });
     }
-    seamRef.current = seam ? { ...seam, switchAt: null } : null;
-  }, [transitionRef, handLanesRef, mixDispatch]);
+    // Back to the AI's, unscheduled: a hand seam left 'hand' would keep Auto
+    // DJ's tick off it for the rest of the song, and the AI would never hand
+    // over at the real end.
+    seamRef.current = seam ? { ...seam, origin: 'auto', introStarted: false, switchAt: null, introAt: null } : null;
+  }, [transitionRef, handLanesRef, mixDispatch, endMixRun]);
 
   /** The transition for a pick out of what is playing now. */
   const styleFor = useCallback((pick: DjPick, choice: TransitionChoice): TransitionStyle | null => {
@@ -477,7 +667,7 @@ export function useDjSession(options: {
   /** Set up the changeover for a pick that has just been queued: choose the
    *  transition, and render the line now so its length is known in time. */
   const prepareSeam = useCallback(
-    (trackId: string, pick: DjPick) => {
+    (trackId: string, pick: DjPick, origin: Seam['origin']) => {
       const style = styleFor(pick, transitionChoiceRef.current);
       const plan = style ? planSeam(style, fromRef.current?.bpm ?? null) : null;
       const key = pick.profile.key;
@@ -494,10 +684,38 @@ export function useDjSession(options: {
         pick.track.name,
         pick.track.artists[0]?.name ?? null,
       );
-      seamRef.current = { trackId, pick, preparing: false, style, plan, speech: null, text, switchAt: null };
-      if (speakRef.current) renderLine(trackId);
+      seamRef.current = {
+        trackId,
+        pick,
+        preparing: false,
+        style,
+        plan,
+        speech: null,
+        text,
+        switchAt: null,
+        origin,
+        introStarted: false,
+        introAt: null,
+      };
+      // Not with Auto DJ off: Mix now never speaks then, only shows the line,
+      // so the render would be thrown away, and a failed one would still
+      // turn the panel's voice status to unavailable.
+      if (speakRef.current && autoOnRef.current) renderLine(trackId);
     },
     [styleFor, renderLine],
+  );
+
+  /** A seam for `pick` out of `trackId`, keeping one already prepared for
+   *  it, whose line may be rendered. There may be none even for a pick that
+   *  is queued: Auto DJ prepares only when its song is still playing as
+   *  Spotify answers, so a carried pick has none. */
+  const ensureSeam = useCallback(
+    (trackId: string, pick: DjPick, origin: Seam['origin']) => {
+      const s = seamRef.current;
+      if (s?.trackId === trackId && s.pick.track.id === pick.track.id) return;
+      prepareSeam(trackId, pick, origin);
+    },
+    [prepareSeam],
   );
 
   /** Per tick, once the pick is queued: schedule the changeover when the
@@ -506,6 +724,9 @@ export function useDjSession(options: {
     (trackId: string, progressMs: number, durationMs: number, playing: boolean) => {
       const seam = seamRef.current;
       if (!seam || seam.trackId !== trackId) return;
+      // Mix now's. Its outro ends long before the song does, which the drift
+      // check below reads as a seek and would pull mid-outro.
+      if (seam.origin === 'hand') return;
       const nodes = transitionRef.current;
       const ctx = (nodes?.dry ?? duckGainRef.current)?.context;
       if (!ctx) return;
@@ -547,9 +768,84 @@ export function useDjSession(options: {
         if (at >= ctx.currentTime) voiceRef.current.play(speech, { at, duckDb: SEAM_DUCK_DB });
       }
       if (current.text) setSpoken(current.text);
-      seamRef.current = { ...current, switchAt };
+      seamRef.current = { ...current, switchAt, introAt: switchAt + INTRO_GAP_S };
     },
     [transitionRef, duckGainRef, cancelSeam, styleFor, renderLine, handLanesRef, mixDispatch],
+  );
+
+  /** A hand seam back to the AI's, unscheduled, once its run is over. Left
+   *  'hand', Auto DJ's tick would never touch it again and the AI would not
+   *  hand over at the real end; left with its switch, the handover view
+   *  would draw an outro that is no longer on the stage. */
+  const releaseHandSeam = useCallback((run: MixRun) => {
+    const s = seamRef.current;
+    if (s?.trackId === run.forTrackId && s.origin === 'hand') {
+      seamRef.current = { ...s, origin: 'auto', introStarted: false, switchAt: null, introAt: null };
+    }
+  }, []);
+
+  /** Bring the next song in: the one path out of a Mix now outro that
+   *  succeeded. Its outro is scheduled without an intro, so until this runs
+   *  the stage holds the outro's end state, silent on a fade. Called from
+   *  Spotify's answer to the skip, from the new-song effect, and from the
+   *  timer when it finds the song already changed, and only the first does
+   *  anything. */
+  const bringInHand = useCallback(
+    (run: MixRun) => {
+      if (run.introStarted) return;
+      run.introStarted = true;
+      // A straight cut faded nothing, and told the mix nothing.
+      if (!run.plan || !run.nodes) return;
+      const n = transitionRef.current;
+      if (n !== run.nodes) {
+        // The stage was rebuilt, or Live switched off. The new stage starts
+        // at rest with nothing scheduled, so there is no sound to bring back;
+        // only the mix's mirror of the outro goes.
+        mixDispatch({ kind: 'aiCancelled' });
+        return;
+      }
+      startIntroNow(n, run.plan, handLanesRef.current);
+      const now = n.dry.context.currentTime;
+      // Straight after, with no await: useMixControls records the stage this
+      // was played on as it receives it.
+      mixDispatch({ kind: 'introStarted', endsAt: now + run.plan.introMs / 1000 });
+      const s = seamRef.current;
+      if (s?.trackId === run.forTrackId && s.origin === 'hand') seamRef.current = { ...s, introStarted: true, introAt: now };
+    },
+    [transitionRef, handLanesRef, mixDispatch],
+  );
+
+  /** Put the playing song back as it was: the skip failed, or playback
+   *  paused before it went. Only after `stageLost` has said the run's stage
+   *  is still the live one. */
+  const restHand = useCallback(
+    (run: MixRun) => {
+      if (run.plan && run.nodes && !run.introStarted) {
+        resetSeam(run.nodes, 0.25, handLanesRef.current);
+        mixDispatch({ kind: 'aiCancelled' });
+      }
+      // A line still being said would otherwise carry on over a paused song,
+      // or name a pick that is not coming.
+      voiceRef.current.stop();
+      releaseHandSeam(run);
+    },
+    [handLanesRef, mixDispatch, releaseHandSeam],
+  );
+
+  /** Whether the stage the run's outro is on has gone: rebuilt by the audio
+   *  engine, or Live switched off. If so the run ends here with no audio
+   *  call. The new stage starts at rest with nothing scheduled, so there is
+   *  no sound to undo or bring in, and a skip timed to an outro nobody heard
+   *  out would only be a bare cut. */
+  const stageLost = useCallback(
+    (run: MixRun): boolean => {
+      if (!run.nodes || run.nodes === transitionRef.current) return false;
+      mixDispatch({ kind: 'aiCancelled' });
+      releaseHandSeam(run);
+      endMixRun(MIX_NOW_IDLE);
+      return true;
+    },
+    [transitionRef, mixDispatch, releaseHandSeam, endMixRun],
   );
 
   // A new song while a changeover was set up for the last one. Arriving
@@ -557,12 +853,26 @@ export function useDjSession(options: {
   // the faded level; well before it, it was a skip, and a line still being
   // said about a song that is no longer next is cut.
   useEffect(() => {
+    // Mix now's run first: it outlives the seam, which goes below. The new
+    // song is usually its own skip landing, and the poll can see that
+    // before Spotify answers it; or the listener skipped mid-outro. Either
+    // way the new song comes in now, whatever the time, since nothing else
+    // is scheduled to bring it up. A hand seam's intro is started only
+    // here, through its run, so it is never started twice.
+    const run = mixRunRef.current;
+    if (run && run.forTrackId !== currentlyPlayingId) {
+      bringInHand(run);
+      endMixRun(MIX_NOW_IDLE);
+    } else if (!run && mixNowStateRef.current.kind === 'error') {
+      // An error was about the song that has gone.
+      setMixNowState(MIX_NOW_IDLE);
+    }
     const seam = seamRef.current;
     if (!seam || seam.trackId === currentlyPlayingId) return;
     const nodes = transitionRef.current;
     if (seam.switchAt !== null && nodes) {
       const now = nodes.dry.context.currentTime;
-      if (seam.plan && now < seam.switchAt - 0.05) {
+      if (seam.origin === 'auto' && seam.plan && now < seam.switchAt - 0.05) {
         startIntroNow(nodes, seam.plan, handLanesRef.current);
         // Brought forward, so the AI's lanes come back sooner too.
         mixDispatch({ kind: 'introStarted', endsAt: now + seam.plan.introMs / 1000 });
@@ -570,11 +880,15 @@ export function useDjSession(options: {
       if (now < seam.switchAt - SKIP_MARGIN_S) voiceRef.current.stop();
     }
     seamRef.current = null;
-  }, [currentlyPlayingId, transitionRef, handLanesRef, mixDispatch]);
+  }, [currentlyPlayingId, transitionRef, handLanesRef, mixDispatch, bringInHand, endMixRun, setMixNowState]);
 
   const setAutoOn = useCallback(
     (on: boolean) => {
-      if (!on) {
+      // Not a Mix now: with Auto DJ off every hand control still works, and
+      // pulling one mid-outro would cut the song the user just asked to mix
+      // out of. One still queueing its pick has no hand seam yet, and is the
+      // same press.
+      if (!on && !mixRunRef.current && seamRef.current?.origin !== 'hand') {
         cancelSeam();
         seamRef.current = null;
       }
@@ -663,6 +977,21 @@ export function useDjSession(options: {
         return;
       }
       if (action === 'queue' && p.pick && !queueingRef.current) {
+        // Something already went to Spotify to follow this song: Mix now,
+        // pressed with Auto DJ off and switched on after, or the app's own
+        // hand-off. Queueing the pick as well would put two songs after this
+        // one. If what went is this very pick, it is queued: say so, and set
+        // the changeover up as Auto DJ's own queueing would.
+        if (wasHandedOff(p.trackId)) {
+          if (handQueuedFor(handQueuedRef.current, p.trackId).includes(p.pick.track.id)) {
+            setPlan({ ...p, status: { kind: 'queued' } });
+            ensureSeam(p.trackId, p.pick, 'auto');
+            return;
+          }
+          setPlan({ ...p, status: { kind: 'blocked', reason: 'Songs you queued play first. Auto DJ picks again after them.' } });
+          retryAtRef.current = Number.POSITIVE_INFINITY;
+          return;
+        }
         // Songs you queued yourself play first. Queueing the pick now would
         // put it behind them anyway -- Spotify appends -- but it would also
         // spend the pick on a song that is no longer the one being mixed out
@@ -693,29 +1022,17 @@ export function useDjSession(options: {
         void (async () => {
           try {
             await withTimeout(addToQueue(pick.track.uri), QUEUE_TIMEOUT_MS);
-            const queued: AutoStatus = { kind: 'queued' };
-            setPlan((cur) => {
-              if (!cur) return cur;
-              if (cur.trackId === forTrack) return cur.pick?.track.id === pick.track.id ? { ...cur, status: queued } : cur;
-              // The song changed while Spotify was answering. The pick is in
-              // its queue all the same and plays after this song, so it is
-              // this song's plan now rather than something to pick over.
-              return cur.status.kind === 'queued' ? cur : { ...cur, pick, status: queued, carried: true };
-            });
+            setPlan((cur) => withPickQueued(cur, forTrack, pick));
             // Nothing is said now: the line waits for the changeover, so it
             // lands on the end of this song instead of over the middle of it.
-            if (clockRef.current.trackId === forTrack) prepareSeam(forTrack, pick);
+            if (clockRef.current.trackId === forTrack) prepareSeam(forTrack, pick, 'auto');
           } catch (err) {
             console.error('Auto DJ addToQueue failed:', err);
             // A timeout may still have reached Spotify, and a second request
             // would queue the pick twice, so it is reported and not retried.
             const timedOut = err instanceof TimedOut;
             retryAtRef.current = timedOut ? Number.POSITIVE_INFINITY : performance.now() + QUEUE_RETRY_MS;
-            const message = timedOut
-              ? "Spotify didn't answer, so the pick may not be queued"
-              : String(err).includes('404')
-                ? 'No active Spotify device — start playback first'
-                : 'Could not queue the pick';
+            const message = queueFailure(err);
             setPlan((cur) =>
               cur && cur.trackId === forTrack && cur.pick?.track.id === pick.track.id
                 ? { ...cur, status: { kind: 'error', message } }
@@ -730,7 +1047,7 @@ export function useDjSession(options: {
     tick();
     const id = window.setInterval(tick, AUTO_TICK_MS);
     return () => window.clearInterval(id);
-  }, [autoOn, learnerBusy, allowedFor, seamTick, prepareSeam]);
+  }, [autoOn, learnerBusy, allowedFor, seamTick, prepareSeam, ensureSeam]);
 
   const swap = useCallback(() => {
     setPlan((p) => {
@@ -781,6 +1098,353 @@ export function useDjSession(options: {
     // `from` moves the tempo the echo is timed to, so the label follows it.
     [autoPick, transition, styleFor, from],
   );
+
+  // ── Mix now ─────────────────────────────────────────────────────────────
+
+  /** What Mix now hands over to: the Up next deck's song, by the same
+   *  expression DjPanel uses to show it. A press naming any other song is
+   *  refused, so the button cannot mix into one the deck is not showing. */
+  const mixPick: DjPick | null = autoOn ? autoPick : state.kind === 'ready' ? (state.picks[0] ?? null) : null;
+  const mixPickRef = useRef(mixPick);
+  mixPickRef.current = mixPick;
+  const learnerBusyRef = useRef(learnerBusy);
+  learnerBusyRef.current = learnerBusy;
+  const queuedRef = useRef(queued);
+  queuedRef.current = queued;
+
+  /** Whether Mix now may go, read fresh each time. Up Next, the waiting
+   *  list, the hand-off record and the stage all live where nothing
+   *  re-renders the session, so the press asks again rather than trusting
+   *  the button's last render: a press just past the predicted switch would
+   *  otherwise send a skip onto the pick that had just started. */
+  const mixNowFacts = useCallback(
+    (c: Clock, pick: DjPick | null): { facts: MixNowFacts; alreadyQueued: boolean } => {
+      const trackId = c.trackId;
+      const p = planRef.current;
+      const pickId = pick?.track.id ?? null;
+      const hand = handQueuedFor(handQueuedRef.current, trackId);
+      // Spotify already has the pick to follow this song, from Auto DJ or
+      // from the panel: the outro starts on the press.
+      const alreadyQueued =
+        pickId !== null &&
+        ((autoOnRef.current && p?.trackId === trackId && p.status.kind === 'queued' && p.pick?.track.id === pickId) ||
+          hand.includes(pickId));
+      // Anything else Spotify has to play after this song comes before the
+      // pick, and the skip would land on it. A hand-off this session did not
+      // make for the pick is one of those.
+      const queuedByHand =
+        upNextCount() > 0 ||
+        waitingCount() > 0 ||
+        (trackId !== null && wasHandedOff(trackId) && !alreadyQueued) ||
+        hand.some((id) => id !== pickId);
+      const s = mixNowStateRef.current;
+      const progressMs = c.ms + (c.playing ? performance.now() - c.at : 0);
+      return {
+        alreadyQueued,
+        facts: {
+          hasStage: transitionRef.current !== null,
+          playing: c.playing,
+          hasPick: pick !== null,
+          learnerBusy: learnerBusyRef.current,
+          queuedByHand,
+          queueing:
+            s.kind === 'queueing' ||
+            (p?.trackId === trackId && p.status.kind === 'queueing') ||
+            (pickId !== null && queuedRef.current[pickId] === 'pending'),
+          mixing: s.kind === 'mixing',
+          // Unknown is no limit rather than NaN, which mixNowBlock reads as
+          // too close.
+          switchInMs: trackId !== null && c.durationMs > 0 ? switchInMs(progressMs, c.durationMs) : Infinity,
+        },
+      };
+    },
+    [transitionRef],
+  );
+
+  /** After an await on the way to the outro: the run is still on, and what
+   *  it was pressed for still holds. If not it goes no further, and nothing
+   *  was scheduled. The pick may be in Spotify's queue by now; the plan
+   *  carries it as Auto DJ's own queueing would. */
+  const stageToGoOn = useCallback(
+    (run: MixRun): TransitionNodes | null => {
+      // Ended while it waited, by whoever ended it, who also set the state.
+      if (mixGenRef.current !== run.gen) return null;
+      const c = clockRef.current;
+      const n = transitionRef.current;
+      if (c.trackId === run.forTrackId && c.playing && !learnerBusyRef.current && n) return n;
+      endMixRun(MIX_NOW_IDLE);
+      return null;
+    },
+    [transitionRef, endMixRun],
+  );
+
+  /** Spotify answered the skip. If the poll still shows the same song
+   *  after SKIP_GRACE_MS, say so. The intro has brought the sound back
+   *  already, so the message is all that is left to do. */
+  const armSkipGrace = useCallback(
+    (run: MixRun, skippedAt: number) => {
+      const check = () => {
+        graceTimerRef.current = null;
+        if (mixGenRef.current !== run.gen || stageLost(run)) return;
+        // Not polled since the skip. Hidden, the poll is 10 s, and the song
+        // may well have changed unseen.
+        if (clockRef.current.at < skippedAt) {
+          graceTimerRef.current = window.setTimeout(check, SKIP_GRACE_MS);
+          return;
+        }
+        releaseHandSeam(run);
+        endMixRun({ kind: 'error', message: "Spotify hasn't moved on yet" });
+      };
+      graceTimerRef.current = window.setTimeout(check, SKIP_GRACE_MS);
+    },
+    [stageLost, releaseHandSeam, endMixRun],
+  );
+
+  /** The skip: when the outro has run, or at once for a straight cut or an
+   *  outro the AI already has playing. */
+  const sendNext = useCallback(
+    async (run: MixRun) => {
+      if (mixGenRef.current !== run.gen || stageLost(run)) return;
+      const c = clockRef.current;
+      if (mixNowStep({ forTrackId: run.forTrackId, playingId: c.trackId, playing: c.playing }) === 'abandon') {
+        // Moved on already, so a skip would jump past the pick: bring in
+        // what came. Or paused, so it would start the pick with nothing
+        // mixed: put the song back as it was.
+        if (c.trackId !== run.forTrackId) bringInHand(run);
+        else restHand(run);
+        endMixRun(MIX_NOW_IDLE);
+        return;
+      }
+      try {
+        // `next` from the API rather than useSpotify's, which retries a 404
+        // on another device and may launch Spotify: a second command racing
+        // this one. Mix now needs playback, so a device is active.
+        await withTimeout(spotifyNext(), SKIP_TIMEOUT_MS);
+      } catch (err) {
+        console.error('Mix now skip failed:', err);
+        if (mixGenRef.current !== run.gen || stageLost(run)) return;
+        restHand(run);
+        // A timed-out skip is not aborted, since the client cannot, and may
+        // still land: "didn't skip" could be false.
+        endMixRun({ kind: 'error', message: err instanceof TimedOut ? "Spotify didn't answer the skip" : "Spotify didn't skip" });
+        return;
+      }
+      // Ended while Spotify answered. Whoever ended it put the sound back:
+      // a new song arriving has already been brought in.
+      if (mixGenRef.current !== run.gen || stageLost(run)) return;
+      bringInHand(run);
+      armSkipGrace(run, performance.now());
+    },
+    [stageLost, endMixRun, bringInHand, restHand, armSkipGrace],
+  );
+
+  const mixNow = useCallback(
+    async (pick: DjPick): Promise<void> => {
+      // A press is the answer to the last error.
+      if (mixNowStateRef.current.kind === 'error') setMixNowState(MIX_NOW_IDLE);
+      if (pick.track.id !== mixPickRef.current?.track.id) return;
+      const c = clockRef.current;
+      const forTrackId = c.trackId;
+      const nodesAtPress = transitionRef.current;
+      const { facts, alreadyQueued } = mixNowFacts(c, pick);
+      if (forTrackId === null || !nodesAtPress || mixNowBlock(facts) !== null) return;
+
+      // The AI's seam already on the stage, if any. Only a pick Auto DJ has
+      // queued has one, so a press that has to queue its pick always finds
+      // none, and nothing schedules one while it waits: the plan reads
+      // 'queueing' and then the seam is ours.
+      const ai = seamRef.current;
+      const aiSeam = ai?.trackId === forTrackId && ai.origin === 'auto' && ai.switchAt !== null ? ai : null;
+      const mode = mixNowMode({
+        aiSwitchAtS: aiSeam?.switchAt ?? null,
+        aiOutroS: (aiSeam?.plan?.outroMs ?? 0) / 1000,
+        nowS: nodesAtPress.dry.context.currentTime,
+      });
+      // Before the run exists: cancelSeam ends a run too.
+      if (mode === 'replaceScheduled') cancelSeam();
+
+      mixGenRef.current += 1;
+      const run: MixRun = { gen: mixGenRef.current, forTrackId, nodes: null, plan: null, introStarted: false };
+      mixRunRef.current = run;
+      // Before anything goes to Spotify, on every path. While the add is in
+      // flight, the app's Next button and a skip made in Spotify would
+      // otherwise hand the pick over again through queueAppNext. And once
+      // the pick is queued, our own skip could be taken for the listener's,
+      // and Up Next handed over in its place (useUpNextHandoff). It is also
+      // simply true: this song's successor is going to Spotify.
+      markHandedOff(forTrackId);
+      clearPendingPick(forTrackId);
+
+      let nodes = nodesAtPress;
+      if (!alreadyQueued) {
+        const p = planRef.current;
+        // Auto DJ's own pick: marked as its own queueing marks it, so its
+        // tick does not queue it too, and Swap and Pick refuse to change a
+        // pick Spotify may be about to take.
+        const autoHeld = autoOnRef.current && p?.trackId === forTrackId && p.pick?.track.id === pick.track.id;
+        if (autoHeld) {
+          queueingRef.current = true;
+          setPlan((cur) =>
+            cur && cur.trackId === forTrackId && cur.pick?.track.id === pick.track.id
+              ? { ...cur, status: { kind: 'queueing' } }
+              : cur,
+          );
+        }
+        // With Auto DJ off, the deck's Queue button is the other way to
+        // queue this pick, and 'pending' disables it.
+        const markedPending = !autoOnRef.current;
+        if (markedPending) setQueued((q) => ({ ...q, [pick.track.id]: 'pending' }));
+        setMixNowState({ kind: 'queueing' });
+        try {
+          await withTimeout(addToQueue(pick.track.uri), QUEUE_TIMEOUT_MS);
+          // Spotify has it, whatever becomes of the run from here.
+          handQueuedRef.current = withHandQueued(handQueuedRef.current, clockRef.current.trackId, pick.track.id);
+          // Auto DJ's state now, not at the press: it may have been switched.
+          if (autoOnRef.current) setPlan((cur) => withPickQueued(cur, forTrackId, pick));
+          if (markedPending || !autoOnRef.current) setQueued((q) => ({ ...q, [pick.track.id]: 'done' }));
+        } catch (err) {
+          console.error('Mix now addToQueue failed:', err);
+          const timedOut = err instanceof TimedOut;
+          const message = queueFailure(err);
+          // A timeout may still have reached Spotify, so the hand-off stays
+          // marked: anything sent after it would play after the pick.
+          if (!timedOut) clearHandedOff(forTrackId);
+          if (autoHeld) {
+            retryAtRef.current = timedOut ? Number.POSITIVE_INFINITY : performance.now() + QUEUE_RETRY_MS;
+            setPlan((cur) =>
+              cur && cur.trackId === forTrackId && cur.pick?.track.id === pick.track.id
+                ? { ...cur, status: { kind: 'error', message } }
+                : cur,
+            );
+          }
+          if (markedPending) setQueued((q) => ({ ...q, [pick.track.id]: message }));
+          // Nothing audible has changed: the outro waits for the queue.
+          if (mixGenRef.current === run.gen) endMixRun({ kind: 'error', message });
+          return;
+        } finally {
+          if (autoHeld && clockRef.current.trackId === forTrackId) queueingRef.current = false;
+        }
+        if (!stageToGoOn(run)) return;
+        // Spotify does not promise to run commands in the order they were
+        // sent, so the skip waits for it to list the pick first (1.5.13,
+        // 1.5.16). Sent straight away, it could land on the playlist's next
+        // song, which this outro was not built for.
+        await untilQueued(pick.track.id);
+        const n = stageToGoOn(run);
+        if (!n) return;
+        nodes = n;
+      }
+
+      const ctx = nodes.dry.context;
+      if (mode === 'skipNow' && aiSeam) {
+        // The AI's outro is already audible, and replacing it would cut it
+        // mid-sweep, so the skip goes now and its intro starts on Spotify's
+        // answer like any Mix now. Marked 'hand' before the await, or the
+        // drift check could pull it while the skip is in flight. Its own
+        // intro stays scheduled, and introAt with it, until that answer.
+        run.plan = aiSeam.plan;
+        run.nodes = aiSeam.plan ? nodes : null;
+        seamRef.current = { ...aiSeam, origin: 'hand' };
+        setMixNowState({ kind: 'mixing', outroEndS: aiSeam.switchAt ?? ctx.currentTime });
+        void sendNext(run);
+        return;
+      }
+
+      ensureSeam(forTrackId, pick, 'hand');
+      const seam = seamRef.current;
+      // ensureSeam has just written one; this only narrows the type, and
+      // still ends the run rather than leave it holding the button.
+      if (!seam) {
+        endMixRun(MIX_NOW_IDLE);
+        return;
+      }
+      // The style the deck names now, which may have changed since the
+      // seam was prepared.
+      const style = styleFor(pick, transitionChoiceRef.current);
+      const seamPlan = style ? planSeam(style, fromRef.current?.bpm ?? null) : null;
+      const nowS = ctx.currentTime;
+      // Shown whether or not it is said.
+      if (seam.text) setSpoken(seam.text);
+      if (!seamPlan) {
+        // A straight cut has nothing to schedule: the skip goes now.
+        seamRef.current = { ...seam, style, plan: null, origin: 'hand', introStarted: false, switchAt: null, introAt: null };
+        setMixNowState({ kind: 'mixing', outroEndS: nowS });
+        void sendNext(run);
+        return;
+      }
+      const { outroEndS, sendNextAtS } = mixNowSchedule(nowS, seamPlan, SPOTIFY_SKIP_LATENCY_MS);
+      // The outro alone. An intro at a fixed time would bring the old song
+      // back up while the skip was still in flight.
+      scheduleSeam(nodes, seamPlan, outroEndS, { intro: false, skip: handLanesRef.current });
+      // Straight after, with no await: useMixControls records the stage
+      // this was played on as it receives it.
+      mixDispatch({ kind: 'aiScheduled', lanes: lanesForStyle(seamPlan.style) });
+      run.nodes = nodes;
+      run.plan = seamPlan;
+      seamRef.current = {
+        ...seam,
+        style,
+        plan: seamPlan,
+        origin: 'hand',
+        introStarted: false,
+        switchAt: outroEndS,
+        introAt: null,
+      };
+      setMixNowState({ kind: 'mixing', outroEndS });
+      // Said only with Auto DJ on, and only a line already rendered that
+      // ends before the outro does, as seamTick does after a pause: Mix now
+      // never waits for the voice. With Auto DJ off it is never said.
+      const speech = autoOnRef.current && speakRef.current ? seam.speech : null;
+      if (speech) {
+        const at = outroEndS - (speech.durationMs + VOICE_GAP_MS) / 1000;
+        if (at >= ctx.currentTime) voiceRef.current.play(speech, { at, duckDb: SEAM_DUCK_DB });
+      }
+      sendTimerRef.current = window.setTimeout(() => {
+        sendTimerRef.current = null;
+        void sendNext(run);
+      }, Math.max(0, (sendNextAtS - nowS) * 1000));
+    },
+    [
+      setMixNowState, mixNowFacts, transitionRef, cancelSeam, endMixRun, stageToGoOn, sendNext, ensureSeam, styleFor,
+      handLanesRef, mixDispatch,
+    ],
+  );
+
+  // Unmounted mid-Mix-now: on sign-out, or when the panel's error boundary
+  // catches. The stage is App's and outlives this session, and an outro
+  // scheduled without its intro would hold every source at its end level,
+  // silent on a fade, until the stage is next rebuilt. The ref is read here
+  // because useAudioEngine's own cleanup may have nulled it or closed its
+  // context already.
+  useEffect(
+    () => () => {
+      const run = mixRunRef.current;
+      mixGenRef.current += 1;
+      stopMixTimers();
+      mixRunRef.current = null;
+      if (!run?.plan || !run.nodes || run.introStarted) return;
+      const n = transitionRef.current;
+      if (!n || n !== run.nodes) return;
+      try {
+        resetSeam(n, 0.25, handLanesRef.current);
+      } catch {
+        // A closed context: the sound it would have restored is gone too.
+      }
+    },
+    [transitionRef, handLanesRef, stopMixTimers],
+  );
+
+  const mixNowBlocked = mixNowBlock(mixNowFacts(clock, mixPick).facts);
+  const seamInfoRef = useMemo<DjSession['seamInfoRef']>(
+    () => ({
+      get current() {
+        const s = seamRef.current;
+        return s ? { plan: s.plan, switchAt: s.switchAt, introAt: s.introAt } : null;
+      },
+    }),
+    [],
+  );
+
   return useMemo<DjSession>(() => ({
     playlists,
     folderSources,
@@ -809,9 +1473,13 @@ export function useDjSession(options: {
       choose,
     },
     mix,
+    mixNow,
+    mixNowState,
+    mixNowBlocked,
+    seamInfoRef,
   }), [
     playlists, folderSources, sourceValue, request, speakEnabled, state, from, currentTrack,
     queued, queueNow, spoken, voice.state, transition, setTransition, autoOn, setAutoOn, autoStyle, status, autoPick,
-    swap, choose, mix,
+    swap, choose, mix, mixNow, mixNowState, mixNowBlocked, seamInfoRef,
   ]);
 }

@@ -25,6 +25,22 @@ export type TransitionChoice = 'auto' | TransitionStyle | 'off';
  *  moment itself. */
 export const SPOTIFY_EARLY_MS = 2_100;
 
+/**
+ * How long Spotify takes to act on a skip: from `POST /me/player/next` to the
+ * new song's audio arriving at the capture. Mix now sends its skip this long
+ * before its outro ends, so the new song lands as the outro does.
+ *
+ * NOT MEASURED. 0 is safe because Mix now's intro waits for the skip to
+ * succeed rather than starting at a fixed time: a slow skip only holds the
+ * outro's end state (silence on a fade, thin on a filter, the tail on an
+ * echo) for as long as the skip takes, and never brings the old song back up
+ * while it is in flight. Measuring it only closes that gap. Measure it the
+ * way SPOTIFY_EARLY_MS was: on the desktop client, from the `next` call to the
+ * new song's audio at the capture, at least 10 times, and record the median
+ * and the spread here.
+ */
+export const SPOTIFY_SKIP_LATENCY_MS = 0;
+
 /** Scheduled this far ahead of the outro starting, so a tick that lands late
  *  still has the whole outro in front of it. */
 export const SCHEDULE_AHEAD_MS = 1_500;
