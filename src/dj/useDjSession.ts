@@ -131,6 +131,14 @@ interface Clock {
   durationMs: number;
 }
 
+/** Time to Spotify's own move to the next song, interpolated from the last
+ *  poll. `Infinity` when the song or its length is unknown, never NaN:
+ *  mixNowBlock reads NaN as too close. */
+function naturalSwitchIn(c: Clock): number {
+  if (c.trackId === null || !(c.durationMs > 0)) return Number.POSITIVE_INFINITY;
+  return switchInMs(c.ms + (c.playing ? performance.now() - c.at : 0), c.durationMs);
+}
+
 /** A Mix now in progress, from the press until the next song arrives.
  *
  *  Kept apart from the seam because the seam is dropped the moment the poll
@@ -568,6 +576,17 @@ export function useDjSession(options: {
   // ── The changeover ──────────────────────────────────────────────────────
 
   const seamRef = useRef<Seam | null>(null);
+  /** The seam the new-song effect has just dropped, while its intro is
+   *  still moving on `nodes`. The seam goes the moment the poll sees the new
+   *  song, which is part-way through an intro of 1.5 to 3 s, and without
+   *  this the handover view drew the lanes at rest over a song still
+   *  coming up. */
+  const finishedSeamRef = useRef<{
+    plan: SeamPlan;
+    switchAt: number | null;
+    introAt: number;
+    nodes: TransitionNodes;
+  } | null>(null);
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
   const fromRef = useRef(from);
@@ -630,6 +649,7 @@ export function useDjSession(options: {
     // was being queued would have its song skipped, and the button would say
     // "Already mixing" for the rest of the song.
     if (mixRunRef.current) endMixRun(MIX_NOW_IDLE);
+    finishedSeamRef.current = null;
     const seam = seamRef.current;
     if (seam?.switchAt != null) {
       // A lane held by hand stays where the hand has it.
@@ -684,6 +704,7 @@ export function useDjSession(options: {
         pick.track.name,
         pick.track.artists[0]?.name ?? null,
       );
+      finishedSeamRef.current = null;
       seamRef.current = {
         trackId,
         pick,
@@ -827,6 +848,7 @@ export function useDjSession(options: {
       // A line still being said would otherwise carry on over a paused song,
       // or name a pick that is not coming.
       voiceRef.current.stop();
+      finishedSeamRef.current = null;
       releaseHandSeam(run);
     },
     [handLanesRef, mixDispatch, releaseHandSeam],
@@ -870,15 +892,22 @@ export function useDjSession(options: {
     const seam = seamRef.current;
     if (!seam || seam.trackId === currentlyPlayingId) return;
     const nodes = transitionRef.current;
+    // Read after the run above, which sets a hand seam's introAt.
+    let introAt = seam.introAt;
     if (seam.switchAt !== null && nodes) {
       const now = nodes.dry.context.currentTime;
       if (seam.origin === 'auto' && seam.plan && now < seam.switchAt - 0.05) {
         startIntroNow(nodes, seam.plan, handLanesRef.current);
         // Brought forward, so the AI's lanes come back sooner too.
         mixDispatch({ kind: 'introStarted', endsAt: now + seam.plan.introMs / 1000 });
+        introAt = now;
       }
       if (now < seam.switchAt - SKIP_MARGIN_S) voiceRef.current.stop();
     }
+    // Only an intro that is really on this stage: a hand seam whose intro
+    // never started (a cut, or the stage gone) has none to draw.
+    finishedSeamRef.current =
+      seam.plan && introAt !== null && nodes ? { plan: seam.plan, switchAt: seam.switchAt, introAt, nodes } : null;
     seamRef.current = null;
   }, [currentlyPlayingId, transitionRef, handLanesRef, mixDispatch, bringInHand, endMixRun, setMixNowState]);
 
@@ -1138,7 +1167,6 @@ export function useDjSession(options: {
         (trackId !== null && wasHandedOff(trackId) && !alreadyQueued) ||
         hand.some((id) => id !== pickId);
       const s = mixNowStateRef.current;
-      const progressMs = c.ms + (c.playing ? performance.now() - c.at : 0);
       return {
         alreadyQueued,
         facts: {
@@ -1152,9 +1180,7 @@ export function useDjSession(options: {
             (p?.trackId === trackId && p.status.kind === 'queueing') ||
             (pickId !== null && queuedRef.current[pickId] === 'pending'),
           mixing: s.kind === 'mixing',
-          // Unknown is no limit rather than NaN, which mixNowBlock reads as
-          // too close.
-          switchInMs: trackId !== null && c.durationMs > 0 ? switchInMs(progressMs, c.durationMs) : Infinity,
+          switchInMs: naturalSwitchIn(c),
         },
       };
     },
@@ -1178,26 +1204,28 @@ export function useDjSession(options: {
     [transitionRef, endMixRun],
   );
 
-  /** Spotify answered the skip. If the poll still shows the same song
-   *  after SKIP_GRACE_MS, say so. The intro has brought the sound back
-   *  already, so the message is all that is left to do. */
-  const armSkipGrace = useCallback(
-    (run: MixRun, skippedAt: number) => {
+  /** Spotify answered the skip, or was left to move on by itself. If the
+   *  poll still shows the same song once `delayMs` has passed, say so. After
+   *  a skip the intro has already brought the sound back, so only the seam
+   *  goes back to the AI; after a ride the outro's end state is still held,
+   *  silent on a fade, and this is what puts the song back. */
+  const armMoveOnGrace = useCallback(
+    (run: MixRun, delayMs: number, movedOnBy: number) => {
       const check = () => {
         graceTimerRef.current = null;
         if (mixGenRef.current !== run.gen || stageLost(run)) return;
-        // Not polled since the skip. Hidden, the poll is 10 s, and the song
-        // may well have changed unseen.
-        if (clockRef.current.at < skippedAt) {
+        // Not polled since Spotify should have moved on. Hidden, the poll is
+        // 10 s, and the song may well have changed unseen.
+        if (clockRef.current.at < movedOnBy) {
           graceTimerRef.current = window.setTimeout(check, SKIP_GRACE_MS);
           return;
         }
-        releaseHandSeam(run);
+        restHand(run);
         endMixRun({ kind: 'error', message: "Spotify hasn't moved on yet" });
       };
-      graceTimerRef.current = window.setTimeout(check, SKIP_GRACE_MS);
+      graceTimerRef.current = window.setTimeout(check, delayMs);
     },
-    [stageLost, releaseHandSeam, endMixRun],
+    [stageLost, restHand, endMixRun],
   );
 
   /** The skip: when the outro has run, or at once for a straight cut or an
@@ -1206,13 +1234,25 @@ export function useDjSession(options: {
     async (run: MixRun) => {
       if (mixGenRef.current !== run.gen || stageLost(run)) return;
       const c = clockRef.current;
-      if (mixNowStep({ forTrackId: run.forTrackId, playingId: c.trackId, playing: c.playing }) === 'abandon') {
+      const naturalSwitchInMs = naturalSwitchIn(c);
+      const step = mixNowStep({ forTrackId: run.forTrackId, playingId: c.trackId, playing: c.playing, naturalSwitchInMs });
+      if (step === 'abandon') {
         // Moved on already, so a skip would jump past the pick: bring in
         // what came. Or paused, so it would start the pick with nothing
         // mixed: put the song back as it was.
         if (c.trackId !== run.forTrackId) bringInHand(run);
         else restHand(run);
         endMixRun(MIX_NOW_IDLE);
+        return;
+      }
+      if (step === 'ride') {
+        // The outro outlasted the song. Spotify is moving on by itself, or
+        // already has and the poll has not seen it, and a skip landing after
+        // that would skip the pick. The pick is queued by now, since Mix now
+        // queues first, so no skip is sent: the new song arriving brings the
+        // intro in through the new-song effect.
+        const untilMs = Math.max(0, naturalSwitchInMs);
+        armMoveOnGrace(run, untilMs + SKIP_GRACE_MS, performance.now() + untilMs);
         return;
       }
       try {
@@ -1233,9 +1273,9 @@ export function useDjSession(options: {
       // a new song arriving has already been brought in.
       if (mixGenRef.current !== run.gen || stageLost(run)) return;
       bringInHand(run);
-      armSkipGrace(run, performance.now());
+      armMoveOnGrace(run, SKIP_GRACE_MS, performance.now());
     },
-    [stageLost, endMixRun, bringInHand, restHand, armSkipGrace],
+    [stageLost, endMixRun, bringInHand, restHand, armMoveOnGrace],
   );
 
   const mixNow = useCallback(
@@ -1439,10 +1479,18 @@ export function useDjSession(options: {
     () => ({
       get current() {
         const s = seamRef.current;
-        return s ? { plan: s.plan, switchAt: s.switchAt, introAt: s.introAt } : null;
+        if (s) return { plan: s.plan, switchAt: s.switchAt, introAt: s.introAt };
+        // The last seam, until its intro has finished on the stage it is on.
+        // Its times are that stage's clock: a rebuilt stage on a new
+        // AudioContext starts again near 0, so it would read as mid-intro.
+        const f = finishedSeamRef.current;
+        const n = transitionRef.current;
+        if (!f || !n || n !== f.nodes) return null;
+        if (n.dry.context.currentTime >= f.introAt + f.plan.introMs / 1000) return null;
+        return { plan: f.plan, switchAt: f.switchAt, introAt: f.introAt };
       },
     }),
-    [],
+    [transitionRef],
   );
 
   return useMemo<DjSession>(() => ({

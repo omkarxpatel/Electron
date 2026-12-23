@@ -194,17 +194,34 @@ export function mixNowSchedule(
 }
 
 /**
+ * How close Spotify's own move to the next song may be when Mix now's skip
+ * is due before the skip is not sent at all. It covers Spotify moving on
+ * early by its own ±0.1 s spread around SPOTIFY_EARLY_MS, and the error in
+ * interpolating progress between polls. A skip sent after Spotify has already
+ * moved onto the queued pick, but before the poll has seen it, skips the pick.
+ */
+export const NATURAL_SWITCH_MARGIN_MS = 1_000;
+
+/**
  * `forTrackId` is the song playing at the press (the outgoing one), not the
  * pick. `playingId: null` abandons too: nothing is known to be playing.
+ * `naturalSwitchInMs` is time to Spotify's own move to the next song, fresh
+ * from the clock: `Infinity` when unknown, never NaN.
+ *
+ * 'ride' sends no skip: the pick is already queued, so Spotify moving on by
+ * itself lands on it, and the new song arriving brings the intro in.
  */
 export function mixNowStep(f: {
   forTrackId: string;
   playingId: string | null;
   playing: boolean;
-}): 'sendNext' | 'abandon' {
+  naturalSwitchInMs: number;
+}): 'sendNext' | 'ride' | 'abandon' {
   // Another skip already moved on, or playback paused: a second skip would
   // jump past the pick, or start it with nothing mixed.
-  return f.playingId === f.forTrackId && f.playing ? 'sendNext' : 'abandon';
+  if (f.playingId !== f.forTrackId || !f.playing) return 'abandon';
+  // The outro outlasted the song: Spotify is moving on, or has already.
+  return f.naturalSwitchInMs <= NATURAL_SWITCH_MARGIN_MS ? 'ride' : 'sendNext';
 }
 
 // ── Overlay ───────────────────────────────────────────────────────────────

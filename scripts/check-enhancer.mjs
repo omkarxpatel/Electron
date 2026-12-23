@@ -2084,11 +2084,29 @@ console.log('\nThe changeover line');
     check('mix now: a latency inside the outro sends early',
       mixNowSchedule(5, transitions.planSeam('fade', 120), 500).sendNextAtS === 11.5);
   }
+  const far = Number.POSITIVE_INFINITY;
   check('mix now: a skip made elsewhere abandons ours',
-    mixNowStep({ forTrackId: 'a', playingId: 'b', playing: true }) === 'abandon'
-    && mixNowStep({ forTrackId: 'a', playingId: null, playing: true }) === 'abandon');
-  check('mix now: a pause abandons ours', mixNowStep({ forTrackId: 'a', playingId: 'a', playing: false }) === 'abandon');
-  check('mix now: otherwise the skip goes', mixNowStep({ forTrackId: 'a', playingId: 'a', playing: true }) === 'sendNext');
+    mixNowStep({ forTrackId: 'a', playingId: 'b', playing: true, naturalSwitchInMs: far }) === 'abandon'
+    && mixNowStep({ forTrackId: 'a', playingId: null, playing: true, naturalSwitchInMs: far }) === 'abandon');
+  check('mix now: a pause abandons ours',
+    mixNowStep({ forTrackId: 'a', playingId: 'a', playing: false, naturalSwitchInMs: far }) === 'abandon');
+  check('mix now: otherwise the skip goes',
+    mixNowStep({ forTrackId: 'a', playingId: 'a', playing: true, naturalSwitchInMs: 30_000 }) === 'sendNext');
+  {
+    // The outro outlasted the song. A skip sent after Spotify has already
+    // moved onto the queued pick, before the poll has seen it, skips the pick.
+    const { NATURAL_SWITCH_MARGIN_MS } = mixControls;
+    const at = (naturalSwitchInMs, o = {}) =>
+      mixNowStep({ forTrackId: 'a', playingId: 'a', playing: true, naturalSwitchInMs, ...o });
+    check('mix now: the margin is 1 s', NATURAL_SWITCH_MARGIN_MS === 1_000, String(NATURAL_SWITCH_MARGIN_MS));
+    check('mix now: Spotify moving on within the margin is ridden, not skipped', at(1_000) === 'ride');
+    check('mix now: just outside the margin the skip goes', at(1_001) === 'sendNext');
+    check('mix now: a natural switch already passed is ridden', at(-500) === 'ride');
+    check('mix now: an unknown switch time sends the skip', at(far) === 'sendNext');
+    check('mix now: a song that changed abandons rather than rides',
+      at(500, { playingId: 'b' }) === 'abandon' && at(500, { playingId: null }) === 'abandon');
+    check('mix now: a pause abandons rather than rides', at(500, { playing: false }) === 'abandon');
+  }
 
   // Today's rules, inlined from SpotifySection.requestOverlayClose.
   const today = ({ autoOn, djShowing, stage }) => {
