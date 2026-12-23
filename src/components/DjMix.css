@@ -377,12 +377,30 @@
 }
 
 /* ── Key wheel ──
-   The wheel sits left of the runners-up rows. .dj-side is a column that
-   already scrolls inside the stage (App.css) and grows with the page when
-   stacked, so the row lives in its own box here rather than in App.css. */
+   The wheel sits left of the runners-up rows, in its own box here rather
+   than in App.css, which another line of work edits. */
+
+/* Full-window stage. The right column sits beside the AI plot and cannot
+   shrink, so "Also in the running" was left 41 to 197 px at 982 px tall and
+   the wheel (120 px at the least) showed as a peephole, with the rows
+   scrolling in a box inside a column. One scroll owner instead: the column
+   (.dj-body) scrolls, and the box is as tall as its header and rows, never
+   less than the header plus the wheel. The document never scrolls (the wrap
+   clips). The doubled attribute beats App.css's own rule for the same
+   selector without relying on which file loads last. */
+.dj-wrap[data-stage='true'][data-stage='true'] > .dj-body {
+  overflow-y: auto;
+}
+
+.dj-wrap[data-stage='true'][data-stage='true'] > .dj-body > .dj-side {
+  flex: 0 0 auto;
+  min-height: auto;
+  overflow-y: visible;
+}
+
 .dj-side-body {
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 12px;
   min-width: 0;
 }
@@ -392,25 +410,24 @@
   min-width: 0;
 }
 
+/* The wheel takes the rows' height: its diameter is its box's height, 120 px
+   at the least, and never wider than the column it has. The canvas is laid
+   over the box and the box has no content height of its own (flex-basis 0),
+   so the wheel cannot size the row that sizes it: a canvas has an intrinsic
+   size from its device-pixel attributes, and a wheel that fed that back grew
+   on every resize. */
 .dj-wheel {
   flex: none;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 4px;
-  width: 150px;
-  position: sticky;
-  top: 0;
+  width: clamp(124px, 34%, 220px);
 }
 
-/* The canvas must not size its own box: a canvas has an intrinsic size from
-   its width and height attributes, which are device pixels, and a wheel that
-   sized the row that sizes the wheel grew on every resize. Square by
-   aspect-ratio, 120 px at the least, with the canvas laid over it. */
 .dj-wheel-box {
   position: relative;
-  align-self: stretch;
-  aspect-ratio: 1;
+  flex: 1 1 0;
   min-height: 120px;
 }
 

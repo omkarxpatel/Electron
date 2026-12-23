@@ -204,9 +204,12 @@ export function DjKeyWheel(props: DjKeyWheelProps) {
       h = canvas.clientHeight;
       canvas.width = Math.max(1, Math.round(w * dpr));
       canvas.height = Math.max(1, Math.round(h * dpr));
-      cx = w / 2;
-      cy = h / 2;
       radius = Math.max(0, Math.min(w, h) / 2 - 2);
+      cx = w / 2;
+      // Top of the box when it is taller than the wheel: the box takes the
+      // rows' height, and a wheel floating in the middle of that sits half a
+      // screen from its own header.
+      cy = Math.min(h / 2, radius + 2);
       dotR = radius * DOT_FRAC;
       countFont = `bold ${Math.max(8, Math.round(dotR * 1.4))}px -apple-system, system-ui, sans-serif`;
       for (let i = 0; i < POSITIONS; i++) {
