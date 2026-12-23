@@ -108,6 +108,7 @@ async function loadModules() {
       'src/dj/learnMachine.ts',
       'src/dj/autoDj.ts',
       'src/dj/transitions.ts',
+      'src/dj/mixControls.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable. Without it tsc derives a
       // root from the common prefix of the inputs, so adding the first file
@@ -132,11 +133,12 @@ async function loadModules() {
   const machine = await import(pathToFileURL(join(out, 'dj/learnMachine.js')).href);
   const autodj = await import(pathToFileURL(join(out, 'dj/autoDj.js')).href);
   const transitions = await import(pathToFileURL(join(out, 'dj/transitions.js')).href);
+  const mixControls = await import(pathToFileURL(join(out, 'dj/mixControls.js')).href);
   const loudness = await import(pathToFileURL(join(out, 'audio/loudness.js')).href);
-  return { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  return { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
-const { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, cleanup } = await loadModules();
+const { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, cleanup } = await loadModules();
 const { buildBandCoefs, responseCurveDb, buildCurveSolver, solveBandGains, logSpacedFrequencies } =
   biquad;
 const { ENHANCE_PROFILES, ISO_10 } = profiles;
@@ -1921,6 +1923,173 @@ console.log('\nThe changeover line');
   check('line: names the song and its artist', line.startsWith('Next, Fade by Alex Lustig'), line);
   check('line: gives the key and tempo facts', line.includes('same key') && line.includes('seven BPM down'), line);
   check('line: is one sentence', (line.match(/\./g) || []).length === 1 && line.endsWith('.'), line);
+}
+
+// ── Mix controls ─────────────────────────────────────────────────────────
+{
+  const {
+    INITIAL_MIX, mixReduce, handLanes, anyLatched, lanesForStyle,
+    mixNowBlock, mixNowMode, mixNowSchedule, mixNowStep, overlayMayClose,
+  } = mixControls;
+  const run = (events, from = INITIAL_MIX) => events.reduce(mixReduce, from);
+  const ev = {
+    ai: (...lanes) => ({ kind: 'aiScheduled', lanes }),
+    down: (lane) => ({ kind: 'padDown', lane }),
+    up: (lane) => ({ kind: 'padUp', lane }),
+    intro: (endsAt) => ({ kind: 'introStarted', endsAt }),
+    tick: (now) => ({ kind: 'tick', now }),
+    kill: (band) => ({ kind: 'toggleKill', band }),
+  };
+  const noKills = { low: false, mid: false, high: false };
+
+  check('mix: the AI takes idle lanes', run([ev.ai('filter')]).lanes.filter.kind === 'ai');
+  {
+    const s = run([ev.down('filter'), ev.ai('filter')]);
+    check('mix: the AI never takes a held lane',
+      s.lanes.filter.kind === 'hand' && s.lanes.filter.held === true && handLanes(s).has('filter'));
+  }
+  {
+    const s = run([ev.ai('echo'), ev.down('echo')]);
+    check('mix: grabbing an AI lane makes it yours',
+      s.lanes.echo.kind === 'hand' && s.lanes.echo.held === true && s.lanes.echo.fromAi === true);
+    const u = mixReduce(mixReduce(s, ev.intro(10)), ev.up('echo'));
+    check('mix: released mid-handover it stays yours',
+      u.lanes.echo.kind === 'hand' && u.lanes.echo.held === false && handLanes(u).has('echo'));
+  }
+  check('mix: released with no handover it goes idle',
+    run([ev.down('filter'), ev.up('filter')]).lanes.filter.kind === 'idle');
+  check('mix: a pad on an idle lane released during a seam goes idle',
+    run([ev.intro(10), ev.down('filter'), ev.up('filter')]).lanes.filter.kind === 'idle'
+    && run([{ kind: 'aiScheduled', lanes: [] }, ev.down('filter'), ev.up('filter')]).lanes.filter.kind === 'idle');
+  {
+    // A released hand lane (fromAi) and an AI lane and a held lane going into the intro.
+    const base = run([ev.ai('echo', 'filter'), ev.down('echo'), ev.intro(10)]);
+    const ended = mixReduce(base, ev.tick(10.01));
+    check('mix: the end of the intro hands everything back',
+      ended.lanes.filter.kind === 'idle' && ended.seam.kind === 'none'
+      && ended.lanes.echo.kind === 'hand' && ended.lanes.echo.held === true);
+    const rel = run([ev.up('echo'), ev.tick(10.01)], base);
+    check('mix: the end of the intro idles a released hand lane', rel.lanes.echo.kind === 'idle' && rel.seam.kind === 'none');
+    check('mix: tick at exactly endsAt ends the intro', mixReduce(base, ev.tick(10)).seam.kind === 'none');
+    check('mix: tick before endsAt changes nothing', mixReduce(base, ev.tick(9.99)).seam.kind === 'intro');
+    const sched = run([ev.ai('filter')]);
+    check('mix: tick with a scheduled or absent seam is a no-op',
+      mixReduce(sched, ev.tick(99)).lanes.filter.kind === 'ai' && mixReduce(sched, ev.tick(99)).seam.kind === 'scheduled'
+      && mixReduce(INITIAL_MIX, ev.tick(99)).seam.kind === 'none');
+    const cancelled = mixReduce(run([ev.ai('filter', 'echo'), ev.down('echo'), ev.up('echo')]), { kind: 'aiCancelled' });
+    check('mix: a cancelled handover hands back too',
+      cancelled.lanes.filter.kind === 'idle' && cancelled.lanes.echo.kind === 'idle' && cancelled.seam.kind === 'none');
+    const heldCancel = run([ev.ai('echo'), ev.down('echo'), { kind: 'aiCancelled' }]);
+    check('mix: a cancel leaves a held pad', heldCancel.lanes.echo.kind === 'hand' && heldCancel.lanes.echo.held === true);
+    const bare = mixReduce(INITIAL_MIX, { kind: 'aiCancelled' });
+    check('mix: a cancel with no seam is a no-op', bare.seam.kind === 'none' && bare.lanes.filter.kind === 'idle');
+    check('mix: a cancel still releases a stale released hand lane',
+      mixReduce({ ...INITIAL_MIX, lanes: { ...INITIAL_MIX.lanes, filter: { kind: 'hand', held: false, fromAi: true } } }, { kind: 'aiCancelled' }).lanes.filter.kind === 'idle');
+  }
+  check('mix: introStarted from none sets the intro',
+    (() => { const s = mixReduce(INITIAL_MIX, ev.intro(7)); return s.seam.kind === 'intro' && s.seam.endsAt === 7; })());
+  {
+    // The path that depends on fromAi: a pad held across the whole seam.
+    const s = run([ev.ai('echo'), ev.down('echo'), ev.intro(10), ev.tick(10.5)]);
+    check('mix: a pad held across the seam stays held after the intro',
+      s.lanes.echo.kind === 'hand' && s.lanes.echo.held === true && s.seam.kind === 'none');
+    const u = mixReduce(s, ev.up('echo'));
+    check('mix: and goes idle on release once the seam is over', u.lanes.echo.kind === 'idle');
+  }
+  check('mix: aiScheduled leaves a released hand lane yours',
+    run([ev.ai('echo'), ev.down('echo'), ev.intro(10), ev.up('echo'), ev.ai('echo')]).lanes.echo.kind === 'hand');
+  check('mix: aiScheduled leaves an older ai lane outside its list alone',
+    run([ev.ai('filter'), ev.ai('echo')]).lanes.filter.kind === 'ai');
+  check('mix: padUp on an idle lane is a no-op', mixReduce(INITIAL_MIX, ev.up('echo')).lanes.echo.kind === 'idle');
+  {
+    const on = mixReduce(INITIAL_MIX, ev.kill('low'));
+    check('mix: kills latch', on.kills.low === true && mixReduce(on, ev.kill('low')).kills.low === false);
+  }
+  check('mix: a song change clears every kill, only the kills',
+    (() => {
+      const s = run([ev.kill('low'), ev.kill('high'), ev.down('filter'), ev.intro(5), { kind: 'songChanged' }]);
+      return JSON.stringify(s.kills) === JSON.stringify(noKills)
+        && s.lanes.filter.kind === 'hand' && s.lanes.filter.held === true && s.seam.kind === 'intro';
+    })());
+  check('mix: releaseAll clears kills and hand lanes',
+    (() => {
+      const s = run([ev.kill('mid'), ev.down('filter'), ev.ai('echo'), ev.intro(5), { kind: 'releaseAll' }]);
+      return JSON.stringify(s.kills) === JSON.stringify(noKills) && s.lanes.filter.kind === 'idle'
+        && s.lanes.echo.kind === 'ai' && s.seam.kind === 'intro' && handLanes(s).size === 0;
+    })());
+  check('mix: releaseAll idles a released hand lane too',
+    run([ev.ai('echo'), ev.down('echo'), ev.intro(5), ev.up('echo'), { kind: 'releaseAll' }]).lanes.echo.kind === 'idle');
+  check('mix: anyLatched sees kills and held pads, not released ones',
+    !anyLatched(INITIAL_MIX)
+    && anyLatched(run([ev.kill('low')]))
+    && anyLatched(run([ev.down('echo')]))
+    && !anyLatched(run([ev.down('echo'), ev.up('echo')]))
+    && !anyLatched(run([ev.ai('echo'), ev.down('echo'), ev.intro(5), ev.up('echo')])));
+  check('mix: lanes per style',
+    lanesForStyle('fade').length === 0
+    && lanesForStyle('filter').join() === 'filter'
+    && lanesForStyle('echo').join() === 'echo');
+
+  const clear = { hasStage: true, playing: true, hasPick: true, learnerBusy: false, queuedByHand: false, queueing: false, mixing: false, switchInMs: 60_000 };
+  const REASONS = [
+    ['hasStage', false, 'Live audio is off'],
+    ['playing', false, 'Nothing playing'],
+    ['hasPick', false, 'No pick yet'],
+    ['learnerBusy', true, 'Paused while Learn playlists runs'],
+    ['queuedByHand', true, 'Songs you queued play first'],
+    ['queueing', true, 'Queueing the pick\u2026'],
+    ['mixing', true, 'Already mixing'],
+    ['switchInMs', 100, 'Too close to the end'],
+  ];
+  check('mix now: block reasons in order',
+    REASONS.every(([k, v, text]) => mixNowBlock({ ...clear, [k]: v }) === text));
+  check('mix now: nothing blocks when all is clear', mixNowBlock(clear) === null);
+  check('mix now: two reasons true report the earlier one',
+    mixNowBlock({ ...clear, mixing: true, playing: false }) === 'Nothing playing'
+    && mixNowBlock({ ...clear, switchInMs: 0, queueing: true }) === 'Queueing the pick\u2026');
+  check('mix now: 299 ms is too close, 300 is not',
+    mixNowBlock({ ...clear, switchInMs: 299 }) === 'Too close to the end' && mixNowBlock({ ...clear, switchInMs: 300 }) === null);
+  check('mix now: Infinity (no switch time known) does not block',
+    mixNowBlock({ ...clear, switchInMs: Infinity }) === null);
+  check('mix now: a switch already passed is too close',
+    mixNowBlock({ ...clear, switchInMs: -50 }) === 'Too close to the end');
+
+  check('mix now: nothing scheduled is fresh', mixNowMode({ aiSwitchAtS: null, aiOutroS: 7, nowS: 100 }) === 'fresh');
+  check('mix now: an AI seam not yet audible is replaced', mixNowMode({ aiSwitchAtS: 120, aiOutroS: 7, nowS: 100 }) === 'replaceScheduled');
+  check('mix now: an AI outro already running skips now',
+    mixNowMode({ aiSwitchAtS: 120, aiOutroS: 7, nowS: 115 }) === 'skipNow'
+    && mixNowMode({ aiSwitchAtS: 120, aiOutroS: 7, nowS: 113 }) === 'skipNow'
+    && mixNowMode({ aiSwitchAtS: 120, aiOutroS: 7, nowS: 125 }) === 'skipNow');
+
+  {
+    const sch = mixNowSchedule(5, transitions.planSeam('fade', 120), 0);
+    check('mix now: with no measured latency the skip goes at the end of the outro', sch.outroEndS === 12 && sch.sendNextAtS === 12, JSON.stringify(sch));
+    const lat = mixNowSchedule(5, transitions.planSeam('fade', 120), 20_000);
+    check('mix now: a latency longer than the outro sends now', lat.sendNextAtS === 5 && lat.outroEndS === 12, JSON.stringify(lat));
+    check('mix now: a latency inside the outro sends early',
+      mixNowSchedule(5, transitions.planSeam('fade', 120), 500).sendNextAtS === 11.5);
+  }
+  check('mix now: a skip made elsewhere abandons ours',
+    mixNowStep({ forTrackId: 'a', playingId: 'b', playing: true }) === 'abandon'
+    && mixNowStep({ forTrackId: 'a', playingId: null, playing: true }) === 'abandon');
+  check('mix now: a pause abandons ours', mixNowStep({ forTrackId: 'a', playingId: 'a', playing: false }) === 'abandon');
+  check('mix now: otherwise the skip goes', mixNowStep({ forTrackId: 'a', playingId: 'a', playing: true }) === 'sendNext');
+
+  // Today's rules, inlined from SpotifySection.requestOverlayClose.
+  const today = ({ autoOn, djShowing, stage }) => {
+    if (autoOn && djShowing) return false;
+    if (stage) return false;
+    return true;
+  };
+  let rowsOk = true;
+  let latchedOk = true;
+  for (const autoOn of [false, true]) for (const djShowing of [false, true]) for (const stage of [false, true]) {
+    const f = { autoOn, djShowing, stage, latched: false };
+    if (overlayMayClose(f) !== today(f)) rowsOk = false;
+    if (overlayMayClose({ ...f, latched: true }) !== false) latchedOk = false;
+  }
+  check('overlay: today\'s rules are kept', rowsOk);
+  check('overlay: a latched control keeps it open', latchedOk);
 }
 
 cleanup();

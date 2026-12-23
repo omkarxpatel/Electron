@@ -1,0 +1,218 @@
+// Who owns each mix control, and when "Mix now" may go. Pure and import-free:
+// check:enhancer compiles it standalone, and only `import type` survives that.
+import type { KillBand, SeamPlan, TransitionStyle } from './transitions';
+
+// ── Ownership ─────────────────────────────────────────────────────────────
+
+export type PadLane = 'filter' | 'echo';
+
+/**
+ * `hand.held` is true while the pad is physically down. `hand.fromAi` records
+ * that the user took the lane from the AI: only then does a release during a
+ * seam leave it yours until the handover ends. Without it, a pad pressed on an
+ * idle lane mid-seam would stay in `handLanes` after release, and Mix now
+ * would silently drop that lane's outro.
+ */
+export type LaneOwner =
+  | { kind: 'idle' }
+  | { kind: 'ai' }
+  | { kind: 'hand'; held: boolean; fromAi: boolean };
+
+export type SeamPhase =
+  | { kind: 'none' }
+  | { kind: 'scheduled' }
+  | { kind: 'intro'; endsAt: number };
+
+export interface MixState {
+  lanes: Record<PadLane, LaneOwner>;
+  kills: Record<KillBand, boolean>;
+  seam: SeamPhase;
+}
+
+export type MixEvent =
+  | { kind: 'aiScheduled'; lanes: readonly PadLane[] }
+  | { kind: 'aiCancelled' }
+  | { kind: 'introStarted'; endsAt: number } // AudioContext seconds
+  | { kind: 'tick'; now: number }
+  | { kind: 'padDown'; lane: PadLane }
+  | { kind: 'padUp'; lane: PadLane }
+  | { kind: 'toggleKill'; band: KillBand }
+  | { kind: 'songChanged' }
+  | { kind: 'releaseAll' };
+
+export const INITIAL_MIX: MixState = {
+  lanes: { filter: { kind: 'idle' }, echo: { kind: 'idle' } },
+  kills: { low: false, mid: false, high: false },
+  seam: { kind: 'none' },
+};
+
+const IDLE: LaneOwner = { kind: 'idle' };
+const LANES: readonly PadLane[] = ['filter', 'echo'];
+
+function mapLanes(s: MixState, f: (o: LaneOwner) => LaneOwner): MixState {
+  return { ...s, lanes: { filter: f(s.lanes.filter), echo: f(s.lanes.echo) } };
+}
+
+/** The seam is over or abandoned: the AI's lanes and any let-go hand lanes
+ *  return to rest. A pad still held stays the user's. */
+function handBack(s: MixState): MixState {
+  const next = mapLanes(s, (o) =>
+    o.kind === 'ai' || (o.kind === 'hand' && !o.held) ? IDLE : o,
+  );
+  return { ...next, seam: { kind: 'none' } };
+}
+
+export function mixReduce(s: MixState, e: MixEvent): MixState {
+  switch (e.kind) {
+    case 'aiScheduled': {
+      // Only idle lanes: a hand lane, held or not, is the user's until handBack.
+      const lanes = { ...s.lanes };
+      for (const lane of e.lanes) if (lanes[lane].kind === 'idle') lanes[lane] = { kind: 'ai' };
+      return { ...s, lanes, seam: s.seam.kind === 'none' ? { kind: 'scheduled' } : s.seam };
+    }
+    case 'aiCancelled':
+      return handBack(s);
+    case 'introStarted':
+      return { ...s, seam: { kind: 'intro', endsAt: e.endsAt } };
+    case 'tick':
+      return s.seam.kind === 'intro' && e.now >= s.seam.endsAt ? handBack(s) : s;
+    case 'padDown': {
+      const o = s.lanes[e.lane];
+      const fromAi = o.kind === 'ai' || (o.kind === 'hand' && o.fromAi);
+      return { ...s, lanes: { ...s.lanes, [e.lane]: { kind: 'hand', held: true, fromAi } } };
+    }
+    case 'padUp': {
+      const o = s.lanes[e.lane];
+      if (o.kind !== 'hand') return s;
+      const stays = o.fromAi && s.seam.kind !== 'none';
+      const next: LaneOwner = stays ? { kind: 'hand', held: false, fromAi: true } : IDLE;
+      return { ...s, lanes: { ...s.lanes, [e.lane]: next } };
+    }
+    case 'toggleKill':
+      return { ...s, kills: { ...s.kills, [e.band]: !s.kills[e.band] } };
+    case 'songChanged':
+      // Kills belong to the song; lanes and the seam outlive it.
+      return { ...s, kills: { ...INITIAL_MIX.kills } };
+    case 'releaseAll':
+      // ai lanes and the seam are kept so a handover in progress is undisturbed.
+      return {
+        ...mapLanes(s, (o) => (o.kind === 'hand' ? IDLE : o)),
+        kills: { ...INITIAL_MIX.kills },
+      };
+  }
+}
+
+export function handLanes(s: MixState): ReadonlySet<PadLane> {
+  return new Set(LANES.filter((l) => s.lanes[l].kind === 'hand'));
+}
+
+/** True while a kill is latched or a pad is physically down. Released pads do
+ *  not count: they are waiting on the seam, not on the user. */
+export function anyLatched(s: MixState): boolean {
+  if (s.kills.low || s.kills.mid || s.kills.high) return true;
+  return LANES.some((l) => {
+    const o = s.lanes[l];
+    return o.kind === 'hand' && o.held;
+  });
+}
+
+export function lanesForStyle(style: TransitionStyle): readonly PadLane[] {
+  switch (style) {
+    case 'filter':
+      return ['filter'];
+    case 'echo':
+      return ['echo'];
+    default:
+      return [];
+  }
+}
+
+// ── Mix now ───────────────────────────────────────────────────────────────
+
+/**
+ * `switchInMs` is time to the next scheduled switch. Pass `Infinity` when it is
+ * unknown (Auto DJ off, no seam, progress unknown): `NaN` would compare false
+ * and silently enable the button. A negative value (switch already passed)
+ * blocks as too close, which is right. `queuedByHand` counts even with Auto off,
+ * since the skip would land on the user's own song.
+ */
+export interface MixNowFacts {
+  hasStage: boolean;
+  playing: boolean;
+  hasPick: boolean;
+  learnerBusy: boolean;
+  queuedByHand: boolean;
+  queueing: boolean;
+  mixing: boolean;
+  switchInMs: number;
+}
+
+const MIX_NOW_MIN_SWITCH_MS = 300;
+
+export function mixNowBlock(f: MixNowFacts): string | null {
+  // Without the stage there is no outro to play, and the skip would be a bare cut.
+  if (!f.hasStage) return 'Live audio is off';
+  // A skip while paused would start the pick with no outro heard.
+  if (!f.playing) return 'Nothing playing';
+  // Nothing to skip to: the skip would land on whatever Spotify queued.
+  if (!f.hasPick) return 'No pick yet';
+  // The learner owns the queue; adding to it mid-run corrupts its playlists.
+  if (f.learnerBusy) return 'Paused while Learn playlists runs';
+  // The skip would play the user's queued song, not the pick the outro was built for.
+  if (f.queuedByHand) return 'Songs you queued play first';
+  // A second press while the pick is in flight would queue it twice.
+  if (f.queueing) return 'Queueing the pick\u2026';
+  // A second outro on top of a running one would double-schedule the lanes.
+  if (f.mixing) return 'Already mixing';
+  // Too late for an outro: the song moves on before it could be heard.
+  if (f.switchInMs < MIX_NOW_MIN_SWITCH_MS) return 'Too close to the end';
+  return null;
+}
+
+export function mixNowMode(f: {
+  aiSwitchAtS: number | null;
+  aiOutroS: number;
+  nowS: number;
+}): 'fresh' | 'replaceScheduled' | 'skipNow' {
+  if (f.aiSwitchAtS === null) return 'fresh';
+  // Before its outro is audible the AI seam can be replaced; once audible,
+  // replacing it would cut the outro mid-sweep, so the skip goes out now.
+  return f.nowS < f.aiSwitchAtS - f.aiOutroS ? 'replaceScheduled' : 'skipNow';
+}
+
+export function mixNowSchedule(
+  nowS: number,
+  plan: SeamPlan,
+  skipLatencyMs: number,
+): { outroEndS: number; sendNextAtS: number } {
+  const outroEndS = nowS + plan.outroMs / 1000;
+  // Clamped to now: a latency longer than the outro would otherwise ask for a
+  // send in the past.
+  return { outroEndS, sendNextAtS: Math.max(nowS, outroEndS - skipLatencyMs / 1000) };
+}
+
+/**
+ * `forTrackId` is the song playing at the press (the outgoing one), not the
+ * pick. `playingId: null` abandons too: nothing is known to be playing.
+ */
+export function mixNowStep(f: {
+  forTrackId: string;
+  playingId: string | null;
+  playing: boolean;
+}): 'sendNext' | 'abandon' {
+  // Another skip already moved on, or playback paused: a second skip would
+  // jump past the pick, or start it with nothing mixed.
+  return f.playingId === f.forTrackId && f.playing ? 'sendNext' : 'abandon';
+}
+
+// ── Overlay ───────────────────────────────────────────────────────────────
+
+export function overlayMayClose(f: {
+  autoOn: boolean;
+  djShowing: boolean;
+  stage: boolean;
+  latched: boolean;
+}): boolean {
+  // A latched kill or held pad closing with the overlay would drop it unseen.
+  return !(f.autoOn && f.djShowing) && !f.stage && !f.latched;
+}
