@@ -2077,12 +2077,24 @@ console.log('\nThe changeover line');
     && mixNowMode({ aiSwitchAtS: 120, aiOutroS: 7, nowS: 125 }) === 'skipNow');
 
   {
-    const sch = mixNowSchedule(5, transitions.planSeam('fade', 120), 0);
+    const fade = transitions.planSeam('fade', 120);
+    const noEnd = Number.POSITIVE_INFINITY;
+    const sch = mixNowSchedule(5, fade, 0, noEnd);
     check('mix now: with no measured latency the skip goes at the end of the outro', sch.outroEndS === 12 && sch.sendNextAtS === 12, JSON.stringify(sch));
-    const lat = mixNowSchedule(5, transitions.planSeam('fade', 120), 20_000);
+    const lat = mixNowSchedule(5, fade, 20_000, noEnd);
     check('mix now: a latency longer than the outro sends now', lat.sendNextAtS === 5 && lat.outroEndS === 12, JSON.stringify(lat));
     check('mix now: a latency inside the outro sends early',
-      mixNowSchedule(5, transitions.planSeam('fade', 120), 500).sendNextAtS === 11.5);
+      mixNowSchedule(5, fade, 500, noEnd).sendNextAtS === 11.5);
+    // An outro that would outlast the song ends at Spotify's own switch:
+    // left running, it fades the pick's opening until the poll sees it.
+    const short = mixNowSchedule(5, fade, 0, 3_000);
+    check('mix now: an outro longer than the song ends at the natural switch',
+      short.outroEndS === 8 && short.sendNextAtS === 8, JSON.stringify(short));
+    check('mix now: an outro that fits is not shortened',
+      mixNowSchedule(5, fade, 0, 7_000).outroEndS === 12 && mixNowSchedule(5, fade, 0, 30_000).outroEndS === 12);
+    const passed = mixNowSchedule(5, fade, 0, -500);
+    check('mix now: a natural switch already passed gets the shortest outro, not a negative one',
+      Math.abs(passed.outroEndS - 5.05) < 1e-9 && passed.sendNextAtS === passed.outroEndS, JSON.stringify(passed));
   }
   const far = Number.POSITIVE_INFINITY;
   check('mix now: a skip made elsewhere abandons ours',

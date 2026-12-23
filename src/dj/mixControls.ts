@@ -182,12 +182,28 @@ export function mixNowMode(f: {
   return f.nowS < f.aiSwitchAtS - f.aiOutroS ? 'replaceScheduled' : 'skipNow';
 }
 
+/** Shortest outro Mix now asks for, seconds: what scheduleSeam squeezes an
+ *  outro to anyway. */
+const MIX_NOW_MIN_OUTRO_S = 0.05;
+
+/**
+ * `naturalSwitchInMs` is time to Spotify's own move to the next song, as
+ * `mixNowStep` takes it: `Infinity` when unknown, never NaN.
+ */
 export function mixNowSchedule(
   nowS: number,
   plan: SeamPlan,
   skipLatencyMs: number,
+  naturalSwitchInMs: number,
 ): { outroEndS: number; sendNextAtS: number } {
-  const outroEndS = nowS + plan.outroMs / 1000;
+  // An outro that would outlast the song ends at Spotify's own switch
+  // instead. Left running, it fades the pick's own opening, under the old
+  // song's sweep or into its echo, until the poll sees the new song. The send
+  // then finds the switch within the margin and rides it.
+  const outroEndS = Math.min(
+    nowS + plan.outroMs / 1000,
+    nowS + Math.max(MIX_NOW_MIN_OUTRO_S, naturalSwitchInMs / 1000),
+  );
   // Clamped to now: a latency longer than the outro would otherwise ask for a
   // send in the past.
   return { outroEndS, sendNextAtS: Math.max(nowS, outroEndS - skipLatencyMs / 1000) };
@@ -199,6 +215,11 @@ export function mixNowSchedule(
  * early by its own ±0.1 s spread around SPOTIFY_EARLY_MS, and the error in
  * interpolating progress between polls. A skip sent after Spotify has already
  * moved onto the queued pick, but before the poll has seen it, skips the pick.
+ *
+ * Coupled to SPOTIFY_SKIP_LATENCY_MS (transitions.ts), which is 0 and
+ * unmeasured: a skip sent with just over this margin left has to land
+ * within it. Once that latency is measured, the margin has to cover it too,
+ * so measuring one means revisiting the other.
  */
 export const NATURAL_SWITCH_MARGIN_MS = 1_000;
 

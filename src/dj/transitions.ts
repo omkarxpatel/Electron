@@ -38,6 +38,11 @@ export const SPOTIFY_EARLY_MS = 2_100;
  * way SPOTIFY_EARLY_MS was: on the desktop client, from the `next` call to the
  * new song's audio at the capture, at least 10 times, and record the median
  * and the spread here.
+ *
+ * Coupled to NATURAL_SWITCH_MARGIN_MS (mixControls.ts): within that margin of
+ * Spotify's own switch Mix now sends no skip, and a skip sent just outside
+ * it has to land inside it. Once this is measured, that margin has to cover
+ * it, so measuring one means revisiting the other.
  */
 export const SPOTIFY_SKIP_LATENCY_MS = 0;
 
