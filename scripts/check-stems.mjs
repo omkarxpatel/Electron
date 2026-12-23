@@ -778,7 +778,7 @@ async function partEDownload(work) {
 /** Runs in Electron main. Each test makes its own owner window, and every
  *  helper pid it sees goes to PIDS_FILE so the parent can SIGTERM leftovers. */
 const SUPERVISOR_HARNESS = `
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain } = require('electron');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const { createStemsSupervisor } = require(process.env.STEMS_BUNDLE);
@@ -796,16 +796,13 @@ async function until(cond, ms, what) {
 }
 const deps = { helperPath: process.env.STEMS_HELPER, helperArgs: ['run', '--passthrough'], ensureModel: async () => {} };
 const supervisors = [];
-// Every owner window is made and loaded before the first scene runs. A window
-// created after another one was destroyed fails its load with ERR_FAILED or
-// never finishes, here, so the scenes take windows from this list instead.
-const SCENE_COUNT = 5;
-const windows = [];
 async function scene(name, body) {
   const sup = createStemsSupervisor(deps);
   supervisors.push(sup);
-  const win = windows.shift();
+  const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
   try {
+    // A file, not about:blank: loadURL('about:blank') fails with ERR_FAILED here.
+    await win.loadFile(process.env.STEMS_PAGE);
     await body(sup, win);
     results.push({ name, ok: true });
   } catch (e) {
@@ -824,13 +821,12 @@ async function openReady(sup, win) {
 }
 const exits = (pid) => until(() => !alive(pid), 2000, 'pid ' + pid + ' to exit');
 
+// Electron quits when the last window is destroyed, and a window created
+// after that starts fails its load with ERR_FAILED. Every scene destroys its
+// owner, so without this the second scene never loads.
+app.on('window-all-closed', () => {});
+
 app.whenReady().then(async () => {
-  for (let i = 0; i < SCENE_COUNT; i++) {
-    const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
-    // A file, not about:blank: loadURL('about:blank') fails with ERR_FAILED here.
-    await win.loadFile(process.env.STEMS_PAGE);
-    windows.push(win);
-  }
   await scene('close-stops-helper', async (sup, win) => {
     const pid = await openReady(sup, win);
     sup.close(win.webContents);
@@ -864,6 +860,36 @@ app.whenReady().then(async () => {
     await sleep(1000);
     if (pgrepCount() !== 0) throw new Error('a helper was restarted');
   });
+  // The real preload, with the main window's webPreferences: whether audio
+  // survives structured clone as a Float32Array decides if every block is
+  // dropped by main's type check, silently.
+  await (async () => {
+    const name = 'audio-ipc-keeps-float32';
+    let got = null;
+    ipcMain.on('app:version', (e) => { e.returnValue = 'check'; });
+    ipcMain.on('stems:audio', (_e, startFrame, data) => {
+      got = { startFrame, isFloat32: data instanceof Float32Array, values: ArrayBuffer.isView(data) ? Array.from(data) : String(data) };
+    });
+    const win = new BrowserWindow({
+      show: false,
+      webPreferences: { preload: process.env.STEMS_PRELOAD, contextIsolation: true, nodeIntegration: false, sandbox: false, offscreen: true },
+    });
+    try {
+      await win.loadFile(process.env.STEMS_PAGE);
+      const supported = await win.webContents.executeJavaScript('window.api.stems.supported');
+      if (supported !== true) throw new Error('window.api.stems.supported was ' + supported);
+      await win.webContents.executeJavaScript('window.api.stems.audio(1234567, new Float32Array([0.5, -0.5, 0.25]))');
+      await until(() => got !== null, 3000, 'stems:audio to arrive');
+      if (got.startFrame !== 1234567) throw new Error('startFrame ' + got.startFrame);
+      if (!got.isFloat32) throw new Error('data arrived as ' + JSON.stringify(got.values) + ', not a Float32Array');
+      if (JSON.stringify(got.values) !== '[0.5,-0.5,0.25]') throw new Error('values ' + JSON.stringify(got.values));
+      results.push({ name, ok: true });
+    } catch (e) {
+      results.push({ name, ok: false, detail: String(e && e.message || e) });
+    } finally {
+      if (!win.isDestroyed()) win.destroy();
+    }
+  })();
   for (const sup of supervisors) sup.stopAll();
   console.log('__RESULTS__' + JSON.stringify(results));
   app.exit(0);
@@ -882,47 +908,116 @@ function pidAlive(pid) {
   }
 }
 
-async function partESupervisor(work) {
-  const helper = resolve(AVSTEMS);
-  const bundle = join(work, 'stemsHelper.cjs');
-  execFileSync(ESBUILD, [join(REPO_ROOT, 'electron/stemsHelper.ts'), '--bundle', '--platform=node', '--format=cjs', '--external:electron', `--outfile=${bundle}`], { stdio: 'pipe' });
+/** SIGTERM, then SIGKILL after this. SIGKILL is for the Electron test
+ *  process only: its avstems children get stdin EOF and exit. Helpers and
+ *  taps stay SIGTERM/EOF-only everywhere else. */
+const ELECTRON_KILL_GRACE_MS = 5000;
+
+/** Runs a generated Electron main and returns what it printed. A process that
+ *  outlives `timeoutMs` is stopped, and the part fails with a message saying so. */
+async function runElectron(work, mainSource, env, timeoutMs) {
   const app = join(work, 'app');
   mkdirSync(app, { recursive: true });
-  writeFileSync(join(app, 'main.js'), SUPERVISOR_HARNESS);
+  writeFileSync(join(app, 'main.js'), mainSource);
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'stems-check', main: 'main.js' }));
-  const pidsFile = join(work, 'pids.txt');
-  writeFileSync(pidsFile, '');
-  const page = join(work, 'blank.html');
-  writeFileSync(page, '<!doctype html><title>owner</title>');
-
-  const env = { ...process.env, STEMS_BUNDLE: bundle, STEMS_HELPER: helper, STEMS_PIDS: pidsFile, STEMS_PAGE: page };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(ELECTRON_BIN, [app, `--user-data-dir=${join(work, 'udd')}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const childEnv = { ...process.env, ...env };
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  const child = spawn(ELECTRON_BIN, [app, `--user-data-dir=${join(work, 'udd')}`], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   child.stdout.on('data', (d) => (stdout += d));
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
   const closed = new Promise((r) => child.on('close', r));
-  const timer = setTimeout(() => child.kill('SIGTERM'), ELECTRON_TIMEOUT_MS);
+  let stuck = false;
+  const timer = setTimeout(() => {
+    stuck = true;
+    child.kill('SIGTERM');
+    // A hung Electron main was seen to ignore SIGTERM.
+    setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }, ELECTRON_KILL_GRACE_MS);
+  }, timeoutMs);
   try {
     await closed;
   } finally {
     clearTimeout(timer);
-    // SIGTERM only. A failed scene can leave a helper behind, and so can an
-    // Electron that died before its own cleanup ran.
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    for (const line of readFileSync(pidsFile, 'utf8').split('\n')) {
-      const pid = Number(line);
-      if (pid > 0 && pidAlive(pid)) process.kill(pid, 'SIGTERM');
-    }
   }
-  const marker = stdout.lastIndexOf('__RESULTS__');
+  return { stdout, stderr, stuck, child };
+}
+
+/** After Electron is gone, none of its helpers may be left: part E's
+ *  harness started them, and nothing else should be running one. */
+async function expectNoHelpers() {
+  const end = Date.now() + EXIT_WITHIN_MS;
+  for (;;) {
+    let found = '';
+    try {
+      found = execFileSync('pgrep', ['-fl', 'avstems run --passthrough'], { encoding: 'utf8' }).trim();
+    } catch {
+      return; // pgrep exits 1 when nothing matches
+    }
+    if (Date.now() >= end) fail(`avstems was still running after Electron ended: ${found}`);
+    await sleep(100);
+  }
+}
+
+async function partESupervisor(work) {
+  const helper = resolve(AVSTEMS);
+  const bundle = join(work, 'stemsHelper.cjs');
+  execFileSync(ESBUILD, [join(REPO_ROOT, 'electron/stemsHelper.ts'), '--bundle', '--platform=node', '--format=cjs', '--external:electron', `--outfile=${bundle}`], { stdio: 'pipe' });
+  const preload = join(work, 'preload.cjs');
+  execFileSync(ESBUILD, [join(REPO_ROOT, 'electron/preload.ts'), '--bundle', '--platform=node', '--format=cjs', '--external:electron', `--outfile=${preload}`], { stdio: 'pipe' });
+  const pidsFile = join(work, 'pids.txt');
+  writeFileSync(pidsFile, '');
+  const page = join(work, 'blank.html');
+  writeFileSync(page, '<!doctype html><title>owner</title>');
+
+  const run = await runElectron(
+    work,
+    SUPERVISOR_HARNESS,
+    { STEMS_BUNDLE: bundle, STEMS_HELPER: helper, STEMS_PIDS: pidsFile, STEMS_PAGE: page, STEMS_PRELOAD: preload },
+    ELECTRON_TIMEOUT_MS,
+  );
+  // A failed scene can leave a helper behind, and so can an Electron that
+  // died before its own cleanup ran. SIGTERM, as everywhere for helpers.
+  for (const line of readFileSync(pidsFile, 'utf8').split('\n')) {
+    const pid = Number(line);
+    if (pid > 0 && pidAlive(pid)) process.kill(pid, 'SIGTERM');
+  }
+  const marker = run.stdout.lastIndexOf('__RESULTS__');
   current = 'electron harness';
-  if (marker < 0) fail(`Electron printed no results (exit ${child.exitCode}, signal ${child.signalCode}): ${(stdout + stderr).slice(-400)}`);
-  for (const r of JSON.parse(stdout.slice(marker + '__RESULTS__'.length))) {
+  if (run.stuck) fail(`Electron did not finish within ${ELECTRON_TIMEOUT_MS} ms and was stopped`);
+  if (marker < 0) fail(`Electron printed no results (exit ${run.child.exitCode}, signal ${run.child.signalCode}): ${(run.stdout + run.stderr).slice(-400)}`);
+  for (const r of JSON.parse(run.stdout.slice(marker + '__RESULTS__'.length))) {
     current = r.name;
     if (!r.ok) fail(r.detail);
   }
+}
+
+/** The last resort itself: a main that never finishes, holding an avstems on
+ *  a pipe. It spins its main thread instead of trapping SIGTERM, because
+ *  Electron's own handler runs on that thread and a trapped signal is not
+ *  what a hung main looks like: this is. */
+const HUNG_MAIN = `
+const { app } = require('electron');
+const { spawn } = require('child_process');
+app.whenReady().then(() => {
+  spawn(process.env.STEMS_HELPER, ['run', '--passthrough'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  console.log('hung');
+  for (;;) {}
+});
+`;
+
+async function partEKillLadder(work) {
+  current = 'hung-electron-is-stopped';
+  const startMs = performance.now();
+  const run = await runElectron(join(work, 'hung'), HUNG_MAIN, { STEMS_HELPER: resolve(AVSTEMS) }, 3000);
+  const tookMs = performance.now() - startMs;
+  if (!run.stuck) fail('the hung main finished by itself, so the kill ladder was not exercised');
+  if (run.child.signalCode !== 'SIGKILL') fail(`expected SIGKILL after SIGTERM was ignored, got signal ${run.child.signalCode}`);
+  await expectNoHelpers();
+  console.log(`hung-electron-is-stopped: SIGTERM ignored, SIGKILL after ${ELECTRON_KILL_GRACE_MS} ms (${tookMs.toFixed(0)} ms total), no avstems left`);
 }
 
 async function partE() {
@@ -932,6 +1027,8 @@ async function partE() {
   try {
     await partEDownload(work);
     await partESupervisor(work);
+    await expectNoHelpers();
+    await partEKillLadder(work);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
