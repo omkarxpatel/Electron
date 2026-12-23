@@ -161,10 +161,32 @@ export function equalPowerAt(from: number, to: number, shape: 'out' | 'in', x: n
 /** How far a filter seam takes the dry gain down, and how long after the
  *  switch the incoming curve starts and the echo send takes to close. All
  *  three are what `scheduleSeam` uses. */
-const FILTER_DRY_FLOOR = 0.55;
-const INTRO_GAP_S = 0.001;
-const ECHO_SEND_OPEN = 0.8;
-const ECHO_SEND_CLOSE_S = 0.03;
+export const FILTER_DRY_FLOOR = 0.55;
+export const INTRO_GAP_S = 0.001;
+export const ECHO_SEND_OPEN = 0.8;
+export const ECHO_SEND_CLOSE_S = 0.03;
+
+// ── Isolator, kills and pads ─────────────────────────────────────────
+
+/** The three bands the isolator splits the sound into, and a kill silences. */
+export type KillBand = 'low' | 'mid' | 'high';
+
+/** Where the isolator splits low from mid and mid from high. */
+export const ISOLATOR_LOW_HZ = 250;
+export const ISOLATOR_HIGH_HZ = 2_500;
+
+/** A kill's gain ramp. Instant would click; much longer would smear a cut
+ *  that is meant to land on the beat. */
+export const KILL_RAMP_S = 0.01;
+
+/** What a held echo pad opens the send to: the same level a seam's echo
+ *  reaches, so the pad and the Auto DJ transition sound alike. */
+export const ECHO_PAD_SEND = ECHO_SEND_OPEN;
+
+/** How long a held filter pad takes to sweep down, and back up on release:
+ *  this many beats, or the fallback when the song's tempo is unknown. */
+export const FILTER_PAD_SWEEP_BEATS = 2;
+export const FILTER_PAD_SWEEP_FALLBACK_S = 1.5;
 
 /**
  * What `scheduleSeam` puts on each lane `tFromSwitchS` seconds from the

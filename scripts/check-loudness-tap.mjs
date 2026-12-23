@@ -58,8 +58,8 @@ writeFileSync(
   `export { createLoudnessTap } from ${JSON.stringify(join(repoRoot, 'src/audio/loudnessTap'))};\n` +
     `export { createOnsetTap } from ${JSON.stringify(join(repoRoot, 'src/audio/onsetTap'))};\n` +
     `export { measureIntegratedLufs } from ${JSON.stringify(join(repoRoot, 'src/audio/loudness'))};\n` +
-    `export { createTransitionStage, scheduleSeam } from ${JSON.stringify(join(repoRoot, 'src/dj/seam'))};\n` +
-    `export { planSeam } from ${JSON.stringify(join(repoRoot, 'src/dj/transitions'))};\n`,
+    `export { createTransitionStage, scheduleSeam, setKill, echoPadDown, startIntroNow } from ${JSON.stringify(join(repoRoot, 'src/dj/seam'))};\n` +
+    `export { planSeam, plannedLaneValues } from ${JSON.stringify(join(repoRoot, 'src/dj/transitions'))};\n`,
   'utf-8',
 );
 
@@ -100,7 +100,7 @@ writeFileSync(
  */
 writeFileSync(
   join(work, 'probe.js'),
-  `import { createLoudnessTap, createOnsetTap, measureIntegratedLufs, createTransitionStage, scheduleSeam, planSeam } from './tap.js';
+  `import { createLoudnessTap, createOnsetTap, measureIntegratedLufs, createTransitionStage, scheduleSeam, planSeam, plannedLaneValues, setKill, echoPadDown, startIntroNow } from './tap.js';
 
 /** EBU Tech 3341 states its tones by peak amplitude, not RMS — same helper
  *  as check-enhancer, so the two checks are describing the same signal. */
@@ -197,7 +197,7 @@ async function measureThroughWorklet(seconds, dbfs, rate, connectOutput, playthr
  * the 128 midpoint, which is 0 for a graph that was never pulled, plus float
  * peaks for the comparisons the byte data is too coarse for.
  */
-async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb = 0, learnMuteGainValue = 1) {
+async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb = 0, learnMuteGainValue = 1, kill = null) {
   const ctx = new OfflineAudioContext({
     numberOfChannels: 2,
     length: Math.round(seconds * rate),
@@ -248,6 +248,7 @@ async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb 
   // rest. It sits in the sound path all the time, so the destination cases
   // below are what prove it inaudible.
   const transition = createTransitionStage(ctx);
+  if (kill) setKill(transition.nodes, kill, true);
 
   src.connect(inputGain);
   inputGain.connect(preamp);
@@ -299,12 +300,17 @@ async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb 
   // be digital silence. Getting that wrong is not a cosmetic bug: system
   // output is routed through BlackHole so the app can capture it, and audio
   // leaking out of a visualize-only session is a feedback loop.
+  // outputTailPeak is the last half only: a kill set before rendering ramps
+  // over its first 10 ms with the tone already playing, so the whole-buffer
+  // peak still contains the unkilled tone and cannot show the kill's depth.
   let outputPeak = 0;
+  let outputTailPeak = 0;
   for (let c = 0; c < rendered.numberOfChannels; c++) {
     const data = rendered.getChannelData(c);
     for (let i = 0; i < data.length; i++) {
       const v = Math.abs(data[i]);
       if (v > outputPeak) outputPeak = v;
+      if (i >= data.length / 2 && v > outputTailPeak) outputTailPeak = v;
     }
   }
 
@@ -334,10 +340,38 @@ async function measureAppGraph(seconds, dbfs, rate, playthrough, compensationDb 
 
   const lufs = tap ? await settle(tap.meter) : null;
   return {
-    analyserPeak, leafPeak, lufs, outputPeak,
+    analyserPeak, leafPeak, lufs, outputPeak, outputTailPeak,
     analyserPeakF: floatPeak(analyser), leafPeakF: floatPeak(analyserL),
     preEqPeakF: floatPeak(preEqAnalyserL),
   };
+}
+
+/** Steady-state RMS (0.5-1.0 s, a whole number of cycles at every frequency
+ *  the cases use) of a 1 s sine through the real stage, in dB relative to the
+ *  input's RMS. Mono, 48 kHz, straight into the destination. */
+async function stageGainDb(hz, kills) {
+  const r = 48000;
+  const ctx = new OfflineAudioContext({ numberOfChannels: 1, length: r, sampleRate: r });
+  const stage = createTransitionStage(ctx);
+  for (const k of kills || []) setKill(stage.nodes, k, true);
+  stage.output.connect(ctx.destination);
+  const amp = 0.5;
+  const buf = ctx.createBuffer(1, r, r);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < r; i++) d[i] = amp * Math.sin((2 * Math.PI * hz * i) / r);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(stage.input);
+  src.start();
+  const out = (await ctx.startRendering()).getChannelData(0);
+  return rmsDb(out, r / 2, r) - 20 * Math.log10(amp / Math.SQRT2);
+}
+
+/** RMS of out[from, to) in dBFS. */
+function rmsDb(out, from, to) {
+  let sum = 0;
+  for (let i = from; i < to; i++) sum += out[i] * out[i];
+  return 10 * Math.log10(Math.max(sum / (to - from), 1e-24));
 }
 
 window.__run = async () => {
@@ -579,6 +613,112 @@ window.__run = async () => {
         'echo out: every repeat lands on the outgoing beat',
         offsets.every((o) => o !== null && Math.abs(o) <= 1),
         'frames off the beat, repeats 1-4: ' + offsets.join(', '),
+      );
+    }
+
+    // ── Isolator, kills, pads and partial seams ────────────────────────
+    {
+      const flat = [];
+      for (const hz of [20, 60, 250, 790, 2500, 10000, 20000]) flat.push([hz, await stageGainDb(hz, [])]);
+      check(
+        'isolator: at rest the stage is flat within 0.1 dB',
+        flat.every(([, g]) => Math.abs(g) <= 0.1),
+        flat.map(([hz, g]) => hz + ' Hz ' + g.toFixed(3)).join(', '),
+      );
+
+      const killCase = async (label, band, deep, floorDb, others) => {
+        const dDeep = await stageGainDb(deep, [band]);
+        const dOthers = [];
+        for (const hz of others) dOthers.push(await stageGainDb(hz, [band]));
+        check(
+          label,
+          dDeep <= -floorDb && dOthers.every((g) => Math.abs(g) <= 1),
+          deep + ' Hz ' + dDeep.toFixed(1) + ' dB; ' + others.map((hz, i) => hz + ' Hz ' + dOthers[i].toFixed(2)).join(', '),
+        );
+      };
+      await killCase('kill low: 60 Hz down at least 40 dB, 790 Hz and 10 kHz within 1 dB', 'low', 60, 40, [790, 10000]);
+      await killCase('kill mid: 790 Hz down at least 30 dB, 60 Hz and 10 kHz within 1 dB', 'mid', 790, 30, [60, 10000]);
+      await killCase('kill high: 10 kHz down at least 40 dB, 60 Hz and 790 Hz within 1 dB', 'high', 10000, 40, [60, 790]);
+
+      // The kills sit in the sound path, after every tap. measureTap branches
+      // from inputGain, so the tap must read the song as it was and only the
+      // destination go down. Tail peak, not whole-buffer: see outputTailPeak.
+      const killed = await measureAppGraph(seconds, dbfs, rate, true, 0, 1, 'mid');
+      const tailDrop = 20 * Math.log10(killed.outputTailPeak / liveOn.outputTailPeak);
+      check(
+        'a kill never reaches the measurement tap',
+        Number.isFinite(killed.lufs) && Math.abs(killed.lufs - liveOn.lufs) <= 0.1 && tailDrop <= -25,
+        Number(killed.lufs).toFixed(2) + ' LUFS vs ' + Number(liveOn.lufs).toFixed(2) + '; destination tail ' + tailDrop.toFixed(1) + ' dB',
+      );
+
+      // Same click probe as the seam case, but the press, not a schedule. An
+      // offline context's currentTime is 0 until it renders, so the send is
+      // open from 30 ms and stays open through the click at 1.25 s.
+      {
+        const echoRate = 48000;
+        const ctx = new OfflineAudioContext({ numberOfChannels: 1, length: 5 * echoRate, sampleRate: echoRate });
+        const stage = createTransitionStage(ctx);
+        stage.output.connect(ctx.destination);
+        echoPadDown(stage.nodes, 120);
+        const click = ctx.createBuffer(1, 1, echoRate);
+        click.getChannelData(0)[0] = 1;
+        const src = ctx.createBufferSource();
+        src.buffer = click;
+        src.connect(stage.input);
+        const at = Math.round(1.25 * echoRate);
+        src.start(at / echoRate);
+        const out = (await ctx.startRendering()).getChannelData(0);
+        const beat = echoRate / 2;
+        const offsets = [];
+        for (let n = 1; n <= 4; n++) {
+          let best = -1, bestV = 0;
+          for (let i = at + n * beat - 96; i <= at + n * beat + 96; i++) {
+            if (Math.abs(out[i]) > bestV) { bestV = Math.abs(out[i]); best = i; }
+          }
+          offsets.push(best < 0 || bestV < 1e-4 ? null : best - (at + n * beat));
+        }
+        check(
+          'echo pad: every repeat lands on the beat',
+          offsets.every((o) => o !== null && Math.abs(o) <= 1),
+          'frames off the beat, repeats 1-4: ' + offsets.join(', '),
+        );
+      }
+
+      // A tone held 3 s through an outro-only fade: the incoming half is
+      // never scheduled, so the old song must stay down after the switch.
+      const toneThrough = async (hz, schedule) => {
+        const r = 48000;
+        const ctx = new OfflineAudioContext({ numberOfChannels: 1, length: 3 * r, sampleRate: r });
+        const stage = createTransitionStage(ctx);
+        stage.output.connect(ctx.destination);
+        schedule(stage.nodes);
+        const buf = ctx.createBuffer(1, 3 * r, r);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = 0.5 * Math.sin((2 * Math.PI * hz * i) / r);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(stage.input);
+        src.start();
+        return (await ctx.startRendering()).getChannelData(0);
+      };
+      const downOut = await toneThrough(1000, (nodes) => scheduleSeam(nodes, planSeam('fade', 120), 1.0, { intro: false }));
+      const downDb = rmsDb(downOut, Math.round(1.5 * 48000), 2 * 48000);
+      check('an outro without its intro stays down', downDb < -60, downDb.toFixed(1) + ' dBFS over 1.5-2.0 s');
+
+      // 1.9-2.0 s is ten whole cycles of 100 Hz. The dry curve only reaches
+      // its 0.55 floor AT the switch, so a wider window averages in the
+      // louder part and misses -5.2. Compared with the drawn plan as well as
+      // with the figure, so the two cannot drift apart.
+      const fplan = planSeam('filter', 120);
+      const skipOut = await toneThrough(100, (nodes) => scheduleSeam(nodes, fplan, 2.0, { skip: new Set(['filter']) }));
+      const skipDb = rmsDb(skipOut, Math.round(1.9 * 48000), 2 * 48000) - 20 * Math.log10(0.5 / Math.SQRT2);
+      let planMs = 0;
+      for (let i = 0; i < 100; i++) planMs += Math.pow(plannedLaneValues(fplan, -0.1 + (i + 0.5) / 1000).dry, 2);
+      const planDb = 10 * Math.log10(planMs / 100);
+      check(
+        'a skipped filter lane is left alone',
+        Math.abs(skipDb + 5.2) <= 0.5 && Math.abs(skipDb - planDb) <= 0.3,
+        'level ' + skipDb.toFixed(2) + ' dB vs plan ' + planDb.toFixed(2) + ' dB',
       );
     }
   } catch (e) {
