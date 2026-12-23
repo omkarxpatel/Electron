@@ -131,6 +131,77 @@ export function planSeam(style: TransitionStyle, bpm: number | null): SeamPlan {
   }
 }
 
+// ── Curves and lanes ─────────────────────────────────────────────────────
+
+export type SeamLane = 'volume' | 'filter' | 'echo';
+
+/** What the three lanes hold at one instant: the dry gain, the filter's
+ *  cutoff in Hz and the echo send gain. */
+export interface LaneValues {
+  dry: number;
+  cutoffHz: number;
+  send: number;
+}
+
+/** Every lane at rest: full level, the filter parked below hearing, no echo. */
+export const REST_LANES: LaneValues = { dry: 1, cutoffHz: FILTER_REST_HZ, send: 0 };
+
+/** Equal-power halves: the out curve is cos, the in curve sin, so a fade
+ *  keeps its loudness through the middle instead of sagging as a linear
+ *  gain ramp does. x runs 0..1 and is clamped. `scheduleSeam` samples this
+ *  and so does the Mix deck's plot: if they each kept their own copy, the
+ *  drawing would drift from what is heard and nothing would error. */
+export function equalPowerAt(from: number, to: number, shape: 'out' | 'in', x: number): number {
+  const c = Math.min(1, Math.max(0, x));
+  const w = shape === 'out' ? Math.cos((c * Math.PI) / 2) : Math.sin((c * Math.PI) / 2);
+  // w runs 1→0 (out) or 0→1 (in); map it onto from→to.
+  return shape === 'out' ? to + (from - to) * w : from + (to - from) * w;
+}
+
+/** How far a filter seam takes the dry gain down, and how long after the
+ *  switch the incoming curve starts and the echo send takes to close. All
+ *  three are what `scheduleSeam` uses. */
+const FILTER_DRY_FLOOR = 0.55;
+const INTRO_GAP_S = 0.001;
+const ECHO_SEND_OPEN = 0.8;
+const ECHO_SEND_CLOSE_S = 0.03;
+
+/**
+ * What `scheduleSeam` puts on each lane `tFromSwitchS` seconds from the
+ * switch (negative before it), assuming the whole outro fits, so the outro
+ * starts at -outroMs. Lanes a style does not drive stay at rest.
+ */
+export function plannedLaneValues(plan: SeamPlan, tFromSwitchS: number): LaneValues {
+  const t = tFromSwitchS;
+  const outroS = plan.outroMs / 1000;
+  const introS = plan.introMs / 1000;
+  if (t < -outroS) return { ...REST_LANES };
+
+  const dryEnd = plan.style === 'filter' ? FILTER_DRY_FLOOR : 0;
+  let dry: number;
+  if (t < 0) dry = equalPowerAt(1, dryEnd, 'out', (t + outroS) / outroS);
+  else if (t < INTRO_GAP_S) dry = dryEnd;
+  else dry = equalPowerAt(dryEnd, 1, 'in', (t - INTRO_GAP_S) / introS);
+
+  let cutoffHz = FILTER_REST_HZ;
+  if (plan.style === 'filter') {
+    // Exponential both ways, as scheduled: pitch is, so a linear sweep would
+    // sound like it jumped at the end.
+    if (t < 0) cutoffHz = FILTER_REST_HZ * (FILTER_SWEPT_HZ / FILTER_REST_HZ) ** ((t + outroS) / outroS);
+    else if (t < introS) cutoffHz = FILTER_SWEPT_HZ * (FILTER_REST_HZ / FILTER_SWEPT_HZ) ** (t / introS);
+  }
+
+  let send = 0;
+  if (plan.style === 'echo') {
+    // Opens over one beat, held to the switch, closed over 30 ms so the
+    // edge does not click into the delay line.
+    const beatS = Math.min(outroS, plan.echoDelayS ?? 0.5);
+    if (t < 0) send = ECHO_SEND_OPEN * Math.min(1, (t + outroS) / beatS);
+    else if (t < ECHO_SEND_CLOSE_S) send = ECHO_SEND_OPEN * (1 - t / ECHO_SEND_CLOSE_S);
+  }
+  return { dry, cutoffHz, send };
+}
+
 /**
  * How long before the switch the changeover has to start: the outro, or the
  * sentence plus its gap if that is longer. A sentence longer than the outro

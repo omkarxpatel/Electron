@@ -1878,6 +1878,25 @@ console.log('\nTransitions');
   // Six repeats to below -36 dB: heard under the next song, gone within its first bars.
   check('seam: the echo tail dies within about six beats', ECHO_FEEDBACK ** 6 < 10 ** (-36 / 20) && ECHO_FEEDBACK ** 2 > 10 ** (-20 / 20),
     `${(20 * Math.log10(ECHO_FEEDBACK)).toFixed(1)} dB per repeat`);
+
+  // The Mix deck draws these lanes, so they must be what scheduleSeam
+  // schedules: both sample equalPowerAt.
+  const { equalPowerAt, plannedLaneValues, REST_LANES, FILTER_SWEPT_HZ } = transitions;
+  check('curve: out starts at from and ends at to', equalPowerAt(1, 0, 'out', 0) === 1 && Math.abs(equalPowerAt(1, 0, 'out', 1)) < 1e-12);
+  check('curve: equal power through the middle', Math.abs(equalPowerAt(1, 0, 'out', 0.5) - Math.SQRT1_2) < 1e-9);
+  check('curve: in mirrors out', Math.abs(equalPowerAt(0, 1, 'in', 0.5) - Math.SQRT1_2) < 1e-9);
+  check('curve: x is clamped to 0..1', equalPowerAt(1, 0, 'out', -3) === 1 && Math.abs(equalPowerAt(1, 0, 'out', 9)) < 1e-12);
+  const f = planSeam('fade', 120), fl = planSeam('filter', 120), e = planSeam('echo', 120);
+  const eqL = (a, b) => Math.abs(a.dry - b.dry) < 1e-6 && Math.abs(a.cutoffHz - b.cutoffHz) < 1e-3 && Math.abs(a.send - b.send) < 1e-6;
+  check('lanes: at rest before the outro', eqL(plannedLaneValues(f, -f.outroMs / 1000 - 1), REST_LANES));
+  check('lanes: a fade is silent at the switch', plannedLaneValues(f, -1e-6).dry < 1e-3);
+  check('lanes: a filter is fully swept at the switch', Math.abs(plannedLaneValues(fl, -1e-6).cutoffHz - FILTER_SWEPT_HZ) < 1);
+  check('lanes: the filter sweep is exponential', Math.abs(plannedLaneValues(fl, -fl.outroMs / 2000).cutoffHz - Math.sqrt(FILTER_REST_HZ * FILTER_SWEPT_HZ)) < 0.5);
+  check('lanes: the echo send is open a beat into the outro', Math.abs(plannedLaneValues(e, -e.outroMs / 1000 + 0.5).send - 0.8) < 1e-6);
+  check('lanes: back at rest once the intro ends', eqL(plannedLaneValues(fl, fl.introMs / 1000 + 0.01), REST_LANES));
+  check('lanes: a filter only takes the dry down to 0.55', Math.abs(plannedLaneValues(fl, -1e-6).dry - 0.55) < 1e-3);
+  check('lanes: an echo takes the dry all the way down', plannedLaneValues(e, -1e-6).dry < 1e-3);
+  check('lanes: the echo send is shut 40 ms after the switch', plannedLaneValues(e, 0.04).send === 0);
 }
 
 console.log('\nThe changeover line');

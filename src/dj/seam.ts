@@ -18,7 +18,7 @@
  * and visuals, so they show the transition you hear.
  */
 
-import { ECHO_DELAY_MAX_S, FILTER_REST_HZ, FILTER_SWEPT_HZ, ECHO_FEEDBACK, type SeamPlan } from './transitions';
+import { ECHO_DELAY_MAX_S, equalPowerAt, FILTER_REST_HZ, FILTER_SWEPT_HZ, ECHO_FEEDBACK, type SeamPlan } from './transitions';
 
 export interface TransitionNodes {
   dry: GainNode;
@@ -101,17 +101,11 @@ export function createTransitionStage(ctx: BaseAudioContext): TransitionStage {
 /** Samples in each gain curve. Plenty for a few seconds of ramp. */
 const CURVE_POINTS = 64;
 
-/** Equal-power halves: the out curve is cos, the in curve sin, so a fade
- *  keeps its loudness through the middle instead of sagging as a linear
- *  gain ramp does. */
+/** Sampled from `equalPowerAt`, the same function the Mix deck draws with,
+ *  so the scheduled and the drawn shapes cannot disagree. */
 function curve(from: number, to: number, shape: 'out' | 'in'): Float32Array {
   const c = new Float32Array(CURVE_POINTS);
-  for (let i = 0; i < CURVE_POINTS; i++) {
-    const x = i / (CURVE_POINTS - 1);
-    const w = shape === 'out' ? Math.cos((x * Math.PI) / 2) : Math.sin((x * Math.PI) / 2);
-    // w runs 1→0 (out) or 0→1 (in); map it onto from→to.
-    c[i] = shape === 'out' ? to + (from - to) * w : from + (to - from) * w;
-  }
+  for (let i = 0; i < CURVE_POINTS; i++) c[i] = equalPowerAt(from, to, shape, i / (CURVE_POINTS - 1));
   return c;
 }
 
