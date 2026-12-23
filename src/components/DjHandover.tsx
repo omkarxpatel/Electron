@@ -4,16 +4,7 @@ import type { LaneOwner } from '../dj/mixControls';
 import type { MixControls } from '../dj/useMixControls';
 import type { DjSession } from '../dj/useDjSession';
 import type { DjPick } from '../dj/useDjSuggestions';
-import {
-  ECHO_SEND_OPEN,
-  FILTER_REST_HZ,
-  FILTER_SWEPT_HZ,
-  INTRO_GAP_S,
-  plannedLaneValues,
-  REST_LANES,
-  switchInMs,
-  type LaneValues,
-} from '../dj/transitions';
+import { ECHO_SEND_OPEN, FILTER_REST_HZ, FILTER_SWEPT_HZ, seamLanesAt, switchInMs } from '../dj/transitions';
 import { formatDuration } from '../shared/format';
 import { rgbaOf, type AtWorkSources } from './DjAtWork';
 import './DjMix.css';
@@ -70,35 +61,6 @@ const FUTURE_STEP_PX = 2;
 const AI_RGBA = (a: number) => `rgba(73, 214, 255, ${a})`;
 const IDLE_RGBA = (a: number) => `rgba(255, 255, 255, ${a * 0.55})`;
 const FONT = '-apple-system, system-ui, sans-serif';
-
-// ── The plan, as drawn ─────────
-
-export type SeamInfo = NonNullable<DjSession['seamInfoRef']['current']>;
-
-/**
- * What the stage will hold at `t` (AudioContext seconds) for the seam that is
- * on it, from the same curve function scheduleSeam plays.
- *
- * `plannedLaneValues` alone runs the intro straight after the switch. That is
- * the AI's own seam, but under Mix now the intro waits for Spotify's answer
- * to the skip (`introAt` null until then), and drawing it from the switch
- * would show the song coming back while it is silent. So the outro's end is
- * held from the switch to `introAt`, and the intro is drawn from `introAt`,
- * offset so its curve starts where the stage's did. Not
- * `plannedLaneValues(plan, 0)` for the hold: the echo send is still open at
- * 0 and closes over the next 30 ms, and the cutoff at 0 is the swept one
- * only by the intro's formula.
- */
-export function seamLanesAt(seam: SeamInfo | null, t: number): LaneValues {
-  if (!seam || !seam.plan || seam.switchAt === null) return REST_LANES;
-  const { plan, switchAt, introAt } = seam;
-  if (t < switchAt) return plannedLaneValues(plan, t - switchAt);
-  if (introAt === null || t < introAt) {
-    const end = plannedLaneValues(plan, -1e-6);
-    return { dry: end.dry, cutoffHz: end.cutoffHz, send: plannedLaneValues(plan, t - switchAt).send };
-  }
-  return plannedLaneValues(plan, t - introAt + INTRO_GAP_S);
-}
 
 // ── History ─────────
 

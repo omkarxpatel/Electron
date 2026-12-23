@@ -1899,6 +1899,60 @@ console.log('\nTransitions');
   check('lanes: a filter only takes the dry down to 0.55', Math.abs(plannedLaneValues(fl, -1e-6).dry - 0.55) < 1e-3);
   check('lanes: an echo takes the dry all the way down', plannedLaneValues(e, -1e-6).dry < 1e-3);
   check('lanes: the echo send is shut 40 ms after the switch', plannedLaneValues(e, 0.04).send === 0);
+
+  // The handover view draws the seam on the stage through seamLanesAt. An
+  // AI seam must come out exactly as plannedLaneValues, and a Mix now seam,
+  // whose intro waits on Spotify, must hold the outro's end until it starts:
+  // drawn from the switch, the song would come back up while it is silent.
+  const { seamLanesAt, INTRO_GAP_S } = transitions;
+  const SW = 100;
+  let autoOff = 0;
+  for (const p of [f, fl, e]) {
+    const auto = { plan: p, switchAt: SW, introAt: SW + INTRO_GAP_S };
+    for (let i = -2000; i <= 1000; i++) {
+      const t = SW + i / 100;
+      if (!eqL(seamLanesAt(auto, t), plannedLaneValues(p, t - SW))) autoOff++;
+    }
+  }
+  check('handover: an AI seam is drawn as planned, 20 s either side of the switch', autoOff === 0, `${autoOff} samples off`);
+  // The one place it is not: the 1 ms between an AI seam's switch and its
+  // intro holds the sweep, where the stage has already begun to bring it
+  // back. Bounded here so a change that widened the gap shows up.
+  const gapMid = { plan: fl, switchAt: SW, introAt: SW + INTRO_GAP_S };
+  const gapHz = Math.abs(seamLanesAt(gapMid, SW + INTRO_GAP_S / 2).cutoffHz - plannedLaneValues(fl, INTRO_GAP_S / 2).cutoffHz);
+  check('handover: inside the AI seam\'s 1 ms intro gap the sweep is off by under 1.5 Hz', INTRO_GAP_S <= 0.001 && gapHz < 1.5, `${gapHz.toFixed(3)} Hz`);
+  const late = { plan: fl, switchAt: SW, introAt: SW + 2 };
+  const endFl = plannedLaneValues(fl, -1e-6);
+  const held = [0.001, 0.5, 1.999].every((d) => {
+    const v = seamLanesAt(late, SW + d);
+    return v.dry === endFl.dry && v.cutoffHz === endFl.cutoffHz;
+  });
+  check('handover: a Mix now seam holds the dry and the sweep until its intro', held);
+  const lateEcho = { plan: e, switchAt: SW, introAt: SW + 2 };
+  check('handover: the echo send still closes at the switch while the intro waits',
+    Math.abs(seamLanesAt(lateEcho, SW).send - 0.8) < 1e-6
+    && seamLanesAt(lateEcho, SW + 0.015).send > 0 && seamLanesAt(lateEcho, SW + 0.015).send < 0.8
+    && seamLanesAt(lateEcho, SW + 0.04).send === 0 && seamLanesAt(lateEcho, SW + 1).send === 0);
+  let introWorst = 0;
+  for (let d = 0; d <= 4; d += 0.01) {
+    const a = seamLanesAt(late, SW + 2 + d), b = plannedLaneValues(fl, d + INTRO_GAP_S);
+    introWorst = Math.max(introWorst, Math.abs(a.dry - b.dry), Math.abs(a.cutoffHz - b.cutoffHz));
+  }
+  check('handover: the intro is drawn from when it started, not from the switch', introWorst < 1e-9, introWorst);
+  // The new song arriving before the predicted switch starts the intro then
+  // (startIntroNow, or a Mix now whose song changed mid-outro). Drawing the
+  // outro on down to the switch would show the song leaving as it came back.
+  const early = { plan: f, switchAt: SW, introAt: SW - 1.5 };
+  check('handover: an intro pulled in before the switch is drawn from when it started',
+    eqL(seamLanesAt(early, SW - 1), plannedLaneValues(f, 0.5 + INTRO_GAP_S))
+    && eqL(seamLanesAt(early, SW - 2), plannedLaneValues(f, -2)));
+  const waiting = { plan: f, switchAt: SW, introAt: null };
+  const endF = plannedLaneValues(f, -1e-6);
+  check('handover: with no intro yet the outro end is held indefinitely',
+    [0.5, 10, 600].every((d) => eqL(seamLanesAt(waiting, SW + d), { ...endF, send: 0 })));
+  check('handover: nothing on the stage draws at rest',
+    eqL(seamLanesAt(null, SW), REST_LANES) && eqL(seamLanesAt({ plan: f, switchAt: null, introAt: null }, SW), REST_LANES)
+    && eqL(seamLanesAt({ plan: null, switchAt: SW, introAt: null }, SW), REST_LANES));
 }
 
 console.log('\nThe changeover line');

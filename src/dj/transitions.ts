@@ -245,6 +245,43 @@ export function plannedLaneValues(plan: SeamPlan, tFromSwitchS: number): LaneVal
   return { dry, cutoffHz, send };
 }
 
+/** The seam on the stage, as the handover view reads it: its plan, and the
+ *  switch and the intro's start in the stage's AudioContext seconds. */
+export interface SeamInfo {
+  plan: SeamPlan | null;
+  switchAt: number | null;
+  introAt: number | null;
+}
+
+/**
+ * What the stage will hold at `t` (AudioContext seconds) for the seam that is
+ * on it, from the same curve function scheduleSeam plays.
+ *
+ * `plannedLaneValues` alone runs the intro straight after the switch. That is
+ * the AI's own seam, but under Mix now the intro waits for Spotify's answer
+ * to the skip (`introAt` null until then), and drawing it from the switch
+ * would show the song coming back while it is silent. So the outro's end is
+ * held from the switch to `introAt`, and the intro is drawn from `introAt`,
+ * offset so its curve starts where the stage's did. Not
+ * `plannedLaneValues(plan, 0)` for the hold: the echo send is still open at
+ * 0 and closes over the next 30 ms, and the cutoff at 0 is the swept one
+ * only by the intro's formula.
+ *
+ * The intro is tested first because it can start BEFORE the switch: the new
+ * song arriving early pulls an AI intro in (`startIntroNow`), and a Mix now
+ * whose song changes mid-outro brings its intro in then. Tested second, the
+ * outro would go on being drawn down to the predicted switch while the song
+ * was already coming back up.
+ */
+export function seamLanesAt(seam: SeamInfo | null, t: number): LaneValues {
+  if (!seam || !seam.plan || seam.switchAt === null) return REST_LANES;
+  const { plan, switchAt, introAt } = seam;
+  if (introAt !== null && t >= introAt) return plannedLaneValues(plan, t - introAt + INTRO_GAP_S);
+  if (t < switchAt) return plannedLaneValues(plan, t - switchAt);
+  const end = plannedLaneValues(plan, -1e-6);
+  return { dry: end.dry, cutoffHz: end.cutoffHz, send: plannedLaneValues(plan, t - switchAt).send };
+}
+
 /**
  * How long before the switch the changeover has to start: the outro, or the
  * sentence plus its gap if that is longer. A sentence longer than the outro

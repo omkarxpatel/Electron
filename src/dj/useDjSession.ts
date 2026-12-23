@@ -135,6 +135,22 @@ interface Clock {
   durationMs: number;
 }
 
+/** A seam handed back to the AI, unscheduled. A hand seam's plan is planned
+ *  again at full length: Mix now's may be squeezed into the few seconds that
+ *  were left, and after a seek back Auto DJ's tick would play that short
+ *  outro at the song's real end. */
+function backToAuto(s: Seam, bpm: number | null): Seam {
+  return {
+    ...s,
+    plan: s.origin === 'hand' && s.style ? planSeam(s.style, bpm) : s.plan,
+    origin: 'auto',
+    introStarted: false,
+    switchAt: null,
+    introAt: null,
+    nodes: null,
+  };
+}
+
 /** Time to Spotify's own move to the next song, interpolated from the last
  *  poll. `Infinity` when the song or its length is unknown, never NaN:
  *  mixNowBlock reads NaN as too close. */
@@ -703,9 +719,7 @@ export function useDjSession(options: {
     // Back to the AI's, unscheduled: a hand seam left 'hand' would keep Auto
     // DJ's tick off it for the rest of the song, and the AI would never hand
     // over at the real end.
-    seamRef.current = seam
-      ? { ...seam, origin: 'auto', introStarted: false, switchAt: null, introAt: null, nodes: null }
-      : null;
+    seamRef.current = seam ? backToAuto(seam, fromRef.current?.bpm ?? null) : null;
   }, [transitionRef, handLanesRef, mixDispatch, endMixRun]);
 
   /** The transition for a pick out of what is playing now. */
@@ -852,7 +866,7 @@ export function useDjSession(options: {
   const releaseHandSeam = useCallback((run: MixRun) => {
     const s = seamRef.current;
     if (s?.trackId === run.forTrackId && s.origin === 'hand') {
-      seamRef.current = { ...s, origin: 'auto', introStarted: false, switchAt: null, introAt: null, nodes: null };
+      seamRef.current = backToAuto(s, fromRef.current?.bpm ?? null);
     }
   }, []);
 
@@ -1557,18 +1571,25 @@ export function useDjSession(options: {
         SPOTIFY_SKIP_LATENCY_MS,
         naturalSwitchIn(clockRef.current),
       );
+      // Ended early at Spotify's own switch, the outro is the plan squeezed
+      // into what is left, and the seam carries that plan, not the full one.
+      // scheduleSeam would squeeze it the same way unasked, but the handover
+      // view draws from the seam's plan, and the full one drew the first
+      // seconds of a 7 s fade over a 2 s outro that was already halfway down.
+      const played =
+        outroEndS < nowS + seamPlan.outroMs / 1000 ? { ...seamPlan, outroMs: (outroEndS - nowS) * 1000 } : seamPlan;
       // The outro alone. An intro at a fixed time would bring the old song
       // back up while the skip was still in flight.
-      scheduleSeam(nodes, seamPlan, outroEndS, { intro: false, skip: handLanesRef.current });
+      scheduleSeam(nodes, played, outroEndS, { intro: false, skip: handLanesRef.current });
       // Straight after, with no await: useMixControls records the stage
       // this was played on as it receives it.
-      mixDispatch({ kind: 'aiScheduled', lanes: lanesForStyle(seamPlan.style) });
+      mixDispatch({ kind: 'aiScheduled', lanes: lanesForStyle(played.style) });
       run.nodes = nodes;
-      run.plan = seamPlan;
+      run.plan = played;
       seamRef.current = {
         ...seam,
         style,
-        plan: seamPlan,
+        plan: played,
         origin: 'hand',
         introStarted: false,
         switchAt: outroEndS,

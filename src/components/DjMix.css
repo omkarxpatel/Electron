@@ -25,12 +25,12 @@
 
 /* ── Controls ── */
 
-/* Pulled up into the stage's 18 px row gap. The full-window stage has to
-   fit 872 px (982 less the visualizer strip) and the right-hand column under
-   it cannot give height up the way the AI's plot can: with the full gap the
-   view scrolled by 3 px at 1051 x 982. */
+/* Pulled up into the stage's 18 px row gap, so the buttons sit under the
+   timeline they drive rather than a full gap away from it. A container of
+   its own: the row compacts on its own width (below), which in the
+   three-column stage is the middle column's and nothing else's. */
 .dj-mix {
-  grid-column: 1 / -1;
+  container: dj-mix / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -185,62 +185,193 @@
   margin-top: 1px;
 }
 
+/* Six buttons in the middle column's 280 px minimum. At the roomy size
+   the row needs about 440 px, and a row that overflows its column runs
+   under the decks either side. */
+@container dj-mix (max-width: 440px) {
+  .dj-mix-row {
+    gap: 4px;
+  }
+
+  .dj-mix-sep {
+    margin: 0 2px;
+  }
+
+  .dj-mix-btn,
+  .dj-mix-btn[data-kind='mixnow'] {
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dj-mix-btn {
     transition: none;
   }
 }
 
-/* ── Narrow: the handover gets a row of its own ──
-   Below 760 px a 320 px middle column leaves the decks too little to show a
-   title. The decks share row 1, the handover takes row 2 below them, the
-   controls row 3. Every item is placed explicitly: left to auto-placement,
-   the wide handover would push Up next into a row of its own. */
-@container (max-width: 760px) {
-  .dj-wrap .dj-stage {
+/* ── Where the handover and the controls go ──
+   Three columns only on the full-window stage wider than 1050 px (App.css's
+   .dj-stage columns). Everywhere else the decks share row 1 and the
+   handover and its controls run full width under them, as spec §5 has it:
+   the panel at every width, and the stage once App.css stacks it at 1050 px.
+   In the panel's default 1100 px the canvas between the decks left each one
+   193 px, and the key ran out of the deck over the canvas's lane labels.
+
+   Every item is placed explicitly: left to auto-placement, the wide
+   handover would push Up next into a row of its own. Written one class
+   heavier than App.css's own .dj-stage rules (see the top of this file). */
+.dj-wrap .dj-stage > .dj-deck2[data-role='now'] {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.dj-wrap .dj-stage > .dj-deck2[data-role='next'] {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+/* Its own row has nothing else to set its height. At 120 px each lane
+   came out 13 px, under its own label. */
+.dj-wrap .dj-stage > .dj-handover-view {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-height: 140px;
+}
+
+.dj-wrap .dj-stage > .dj-mix {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}
+
+.dj-wrap[data-stage='false'] .dj-stage {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+@media (max-width: 1050px) {
+  .dj-wrap[data-stage='true'] .dj-stage {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
+}
 
-  .dj-stage > .dj-deck2[data-role='now'] {
-    grid-column: 1;
-    grid-row: 1;
+/* The three-column stage: the controls go under the canvas, in its column,
+   rather than in a row of their own across the stage. That row cost the
+   stage 62 px, which the one-screen stage at 1051 x 982 could only take
+   from the runners-up list. The decks span both rows, so the canvas row
+   takes whatever height the decks leave over the controls. */
+@media (width > 1050px) {
+  .dj-wrap[data-stage='true'] .dj-stage {
+    grid-template-rows: minmax(0, 1fr) auto;
   }
 
-  .dj-stage > .dj-deck2[data-role='next'] {
+  .dj-wrap[data-stage='true'] .dj-stage > .dj-deck2[data-role='now'] {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+
+  .dj-wrap[data-stage='true'] .dj-stage > .dj-deck2[data-role='next'] {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+
+  .dj-wrap[data-stage='true'] .dj-stage > .dj-handover-view {
     grid-column: 2;
     grid-row: 1;
+    min-height: 96px;
   }
 
-  /* Its own row has nothing else to set its height. At 120 px each lane
-     came out 13 px, under its own label. */
-  .dj-stage > .dj-handover-view {
-    grid-column: 1 / -1;
+  .dj-wrap[data-stage='true'] .dj-stage > .dj-mix {
+    grid-column: 2;
     grid-row: 2;
-    min-height: 140px;
+  }
+}
+
+/* One column, restated here as App.css's own 640 px rule states it, so the
+   result is the same whichever file the browser read last. As heavy as the
+   panel's two-column rule above and after it, or that rule won: both decks
+   stacked in the left half with the right half empty. */
+@container (max-width: 640px) {
+  .dj-wrap[data-stage] .dj-stage {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .dj-stage > .dj-mix {
+  .dj-wrap .dj-stage > .dj-deck2[data-role='next'] {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .dj-wrap .dj-stage > .dj-handover-view {
     grid-row: 3;
   }
 
-  /* One column, restated here as App.css's own 640 px rule states it, so
-     the result is the same whichever file the browser read last. */
-  @container (max-width: 640px) {
-    .dj-wrap .dj-stage {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .dj-stage > .dj-deck2[data-role='next'] {
-      grid-column: 1;
-      grid-row: 2;
-    }
-
-    .dj-stage > .dj-handover-view {
-      grid-row: 3;
-    }
-
-    .dj-stage > .dj-mix {
-      grid-row: 4;
-    }
+  .dj-wrap .dj-stage > .dj-mix {
+    grid-row: 4;
   }
+}
+
+/* ── Narrow decks ──
+   The three-column stage at 1051 px leaves each deck about 200 px, and the
+   text beside the art about 90. Nothing in a deck may then reach past it:
+   the facts line ran out over the canvas and the transport's buttons over
+   its volume slider. Titles ellipsize, as they already do; the facts wrap,
+   and any one of them too long for the line ellipsizes rather than spill.
+   The clip is the backstop, not the layout: `clip` rather than `hidden`,
+   because a hidden-overflow deck is a scroll container, and focusing a
+   control half outside it would scroll the whole deck sideways. The margin
+   keeps the art's shadow, and stays inside the 18 px gap. */
+.dj-wrap .dj-stage > .dj-deck2 {
+  container: dj-deck / inline-size;
+  min-width: 0;
+  overflow: clip;
+  overflow-clip-margin: 12px;
+}
+
+/* Under 240 px the facts no longer fit one line, and the separator wrapped
+   onto a line of its own: three lines for an unmeasured song, 17 px more
+   deck, and the one-screen stage at 1051 x 982 scrolled by 13. */
+@container dj-deck (max-width: 240px) {
+  .dj-deck2-facts > .dj-dot {
+    display: none;
+  }
+}
+
+.dj-wrap .dj-stage .dj-deck2-facts {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.dj-wrap .dj-stage .dj-deck2-facts > span:not(.dj-key) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The stage's transport, in the Now playing deck: the volume goes to a row
+   of its own when it no longer fits beside the buttons. Side by side in a
+   241 px deck at 1280 px, the repeat button sat on the volume slider.
+   One class heavier than App.css's .dj-transport rules it overrides. */
+.dj-transport {
+  container: dj-transport / inline-size;
+}
+
+@container dj-transport (max-width: 340px) {
+  .dj-stage .dj-transport .sp-player-bar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'prog'
+      'btns'
+      'vol';
+    row-gap: 6px;
+  }
+
+  .dj-stage .dj-transport .sp-player-right {
+    justify-content: flex-start;
+  }
+}
+
+/* A range input will not shrink below its 129 px default on its own, and
+   with both times beside it that is 209 px: in a 198 px deck the elapsed
+   time sat past the deck's edge. */
+.dj-stage .dj-transport .sp-progress-input {
+  min-width: 0;
 }
