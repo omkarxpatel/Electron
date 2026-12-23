@@ -19,8 +19,8 @@ Everything runs on your Mac: no servers, no accounts, no telemetry. You bring yo
 ## Contents
 
 - [What it does](#what-it-does)
-  - [The AI DJ](#the-ai-dj)
   - [AI Enhance](#ai-enhance)
+  - [The AI DJ](#the-ai-dj)
   - [Visuals](#visuals)
   - [The notch panel](#the-notch-panel)
   - [The rest of a music player](#the-rest-of-a-music-player)
@@ -35,29 +35,6 @@ Everything runs on your Mac: no servers, no accounts, no telemetry. You bring yo
 ---
 
 ## What it does
-
-### The AI DJ
-
-Open the DJ view from the library panel and turn on **Auto DJ**. Point it at a playlist or a folder, and:
-
-- **It picks.** About 20 seconds into each song it ranks what could play next against what's playing: key counts 40%, tempo 40% and energy 20%. It shows its pick with the reasons in plain words: *"Not a clean match, but 11A, same key, and a big step, 18 BPM up."*
-- **It waits for you.** Half a minute before the end it hands the song to Spotify. Until then you can swap it or pick one of the runners-up. It never repeats a song in a session.
-- **It mixes.** Each pair gets the changeover that suits it, or you choose:
-  - **Echo**: the last bar repeats on the beat under the next song, when the tempos are close.
-  - **Filter**: the bass drains out first, so clashing keys never overlap.
-  - **Fade**: one song falls as the next rises.
-  - A straight cut, if you'd rather.
-
-  Turn crossfade off in Spotify first: the DJ does its own.
-- **It talks.** At the changeover the DJ names the next song over the end of the current one, with the music dipped under its voice: *"Next, Rendezvous by RÜFÜS DU SOL: same key, a big step, 18 BPM up."* The voice follows your Mac's volume, and a small robot in the DJ view talks along with it.
-- **It takes direction.** Type "something chill", "pick up the energy" or "keep it in this key". It says what it understood, and when it didn't.
-
-A few more things about how it works:
-
-- **It learns by listening.** Spotify stopped publishing key and tempo in 2024, so the app measures them itself as songs play, and every list says how many of its songs it has heard. **Learn playlists** plays a short, muted slice of each song in the playlists you choose, so the DJ knows them ahead of time. Those plays show up in your Spotify listening history.
-- **Your queue comes first.** Songs you queue go into the app's own **Up Next**, which you can reorder and edit, because Spotify's queue can only be added to. Each song reaches Spotify just before it plays, and skipping keeps to your list. Auto DJ picks again once Up Next is empty.
-- **Expand** the DJ view to fill the window, with the player controls inside it and the visualizer along the bottom. `Esc` brings it back.
-- **What the AI is doing** is drawn live under the two songs: AI Enhance's EQ over the music's spectrum, the stereo width and exciter, and the filter, echo and voice dip during a changeover.
 
 ### AI Enhance
 
@@ -83,6 +60,29 @@ The manual tools are all still there:
 - Stereo width, exciter and reverb.
 - Output meters in dBFS with peak hold. The top segments turn white past 0 dBFS, where macOS starts clipping.
 
+### The AI DJ
+
+Open the DJ view from the library panel and turn on **Auto DJ**. Point it at a playlist or a folder, and:
+
+- **It picks.** About 20 seconds into each song it ranks what could play next against what's playing: key counts 40%, tempo 40% and energy 20%. It shows its pick with the reasons in plain words: *"Not a clean match, but 11A, same key, and a big step, 18 BPM up."*
+- **It waits for you.** Half a minute before the end it hands the song to Spotify. Until then you can swap it or pick one of the runners-up. It never repeats a song in a session.
+- **It mixes.** Each pair gets the changeover that suits it, or you choose:
+  - **Echo**: the last bar repeats on the beat under the next song, when the tempos are close.
+  - **Filter**: the bass drains out first, so clashing keys never overlap.
+  - **Fade**: one song falls as the next rises.
+  - A straight cut, if you'd rather.
+
+  Turn crossfade off in Spotify first: the DJ does its own.
+- **It talks.** At the changeover the DJ names the next song over the end of the current one, with the music dipped under its voice: *"Next, Rendezvous by RÜFÜS DU SOL: same key, a big step, 18 BPM up."* The voice follows your Mac's volume, and a small robot in the DJ view talks along with it.
+- **It takes direction.** Type "something chill", "pick up the energy" or "keep it in this key". It says what it understood, and when it didn't.
+
+A few more things about how it works:
+
+- **It learns by listening.** Spotify stopped publishing key and tempo in 2024, so the app measures them itself as songs play, and every list says how many of its songs it has heard. **Learn playlists** plays a short, muted slice of each song in the playlists you choose, so the DJ knows them ahead of time. Those plays show up in your Spotify listening history.
+- **Your queue comes first.** Songs you queue go into the app's own **Up Next**, which you can reorder and edit, because Spotify's queue can only be added to. Each song reaches Spotify just before it plays, and skipping keeps to your list. Auto DJ picks again once Up Next is empty.
+- **Expand** the DJ view to fill the window, with the player controls inside it and the visualizer along the bottom. `Esc` brings it back.
+- **What the AI is doing** is drawn live under the two songs: AI Enhance's EQ over the music's spectrum, the stereo width and exciter, and the filter, echo and voice dip during a changeover.
+
 ### Visuals
 
 - **15 styles:** Spectrum, Ribbon, Radial, Dots, Mirror, Bars, Line, Filled, Particles, Silk, Scope, Bloom, Ripples, Expanse and Nova.
@@ -91,10 +91,13 @@ The manual tools are all still there:
 - **Full screen.** The visuals get the whole window, with the synced lyrics underneath.
 - **Controls:** glow, motion trail, sensitivity and smoothing.
 
-| | | |
-|---|---|---|
-| <img alt="The bar visualizer in the ember palette" src="docs/media/visualizer-bars.png" /> | <img alt="The radial visualizer in the cyberpunk palette" src="docs/media/visualizer-radial.png" /> | <img alt="The silk visualizer in the ocean palette" src="docs/media/visualizer-silk.png" /> |
-| Bars, ember | Radial, cyberpunk | Silk, ocean |
+<img alt="The bar visualizer in the ember palette" src="docs/media/visualizer-bars.png" />
+
+| Radial, cyberpunk | Silk, ocean |
+|---|---|
+| <img alt="The radial visualizer in the cyberpunk palette" src="docs/media/visualizer-radial.png" /> | <img alt="The silk visualizer in the ocean palette" src="docs/media/visualizer-silk.png" /> |
+
+Above: Bars, in ember.
 
 ### The notch panel
 

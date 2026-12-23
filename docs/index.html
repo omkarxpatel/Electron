@@ -59,8 +59,8 @@
       Electron
     </a>
     <div class="nav-links">
-      <a href="#dj">The DJ</a>
       <a href="#sound">Sound</a>
+      <a href="#dj">The DJ</a>
       <a href="#visuals">Visuals</a>
       <a href="#install">Install</a>
       <a href="#help">Help</a>
@@ -113,8 +113,54 @@
   </div>
 </header>
 
+<!-- ── Sound ────────────────────────────────────────────────────────── -->
+<section class="band" id="sound">
+  <div class="wrap">
+    <div class="split split-flip">
+      <figure class="screen">
+        <img src="media/dj-ai.jpg" width="1148" height="644" loading="lazy"
+             alt="The AI at work: EQ band stems standing over the music's moving spectrum, with stereo width at 130 percent, the exciter, echo and level meters below.">
+      </figure>
+      <div class="prose">
+        <h2>AI Enhance tunes the EQ to the song</h2>
+        <p>Electron runs your Mac's audio through its own equalizer. With AI Enhance on, it measures the balance of the song that's playing and moves the EQ toward a target curve, so you don't have to set one for every track.</p>
+        <p class="legend"><span class="dot dot-boost"></span> a boost <span class="dot dot-cut"></span> a cut, drawn over the music they're shaping, the same as in the app.</p>
+      </div>
+    </div>
+
+    <dl class="facts">
+      <div>
+        <dt>A target to aim for</dt>
+        <dd>Auto picks from what it hears. Or choose one: Reference, Electronic, Acoustic, Vocal or Rock.</dd>
+      </div>
+      <div>
+        <dt>Steady or Live</dt>
+        <dd>Steady settles on a curve over about 20 seconds. Live follows the song section by section, which is more fun to watch and easier to hear moving.</dd>
+      </div>
+      <div>
+        <dt>It remembers songs</dt>
+        <dd>A song you've played before is corrected from its first beat. Level matching evens out loudness between songs, using the same standard the streaming services do.</dd>
+      </div>
+      <div>
+        <dt>Auto effects</dt>
+        <dd>Lets it widen the stereo image on narrow mixes and add a bass exciter where a speaker can't reach the low end. The knobs glow when it moves them. Reverb stays yours.</dd>
+      </div>
+      <div>
+        <dt>Quiet listening</dt>
+        <dd>Lifts the lows and highs your ears lose at low volume. You switch it on, because no app can tell how loud your room is.</dd>
+      </div>
+      <div>
+        <dt>Hear the difference</dt>
+        <dd>Click the app's name to drop the EQ, enhancer and effects out at once and hear the audio exactly as it arrives. Click again to bring them back.</dd>
+      </div>
+    </dl>
+
+    <p class="prose-narrow aside">Prefer to do it yourself? There's a 10, 15 or 31-band EQ at ±12&nbsp;dB a band, presets, Bass / Mid / Treble, a preamp, volume to 250% (a literal multiplier), output meters that turn white where macOS starts clipping, and band locks that keep your values while the AI works around them.</p>
+  </div>
+</section>
+
 <!-- ── The DJ ───────────────────────────────────────────────────────── -->
-<section class="band" id="dj">
+<section class="band band-alt" id="dj">
   <div class="wrap">
     <div class="split">
       <div class="prose">
@@ -225,52 +271,6 @@
   </div>
 </section>
 
-<!-- ── Sound ────────────────────────────────────────────────────────── -->
-<section class="band band-alt" id="sound">
-  <div class="wrap">
-    <div class="split split-flip">
-      <figure class="screen">
-        <img src="media/dj-ai.jpg" width="1148" height="644" loading="lazy"
-             alt="The AI at work: EQ band stems standing over the music's moving spectrum, with stereo width at 130 percent, the exciter, echo and level meters below.">
-      </figure>
-      <div class="prose">
-        <h2>AI Enhance tunes the EQ to the song</h2>
-        <p>Electron runs your Mac's audio through its own equalizer. With AI Enhance on, it measures the balance of the song that's playing and moves the EQ toward a target curve, so you don't have to set one for every track.</p>
-        <p class="legend"><span class="dot dot-boost"></span> a boost <span class="dot dot-cut"></span> a cut, drawn over the music they're shaping, the same as in the app.</p>
-      </div>
-    </div>
-
-    <dl class="facts">
-      <div>
-        <dt>A target to aim for</dt>
-        <dd>Auto picks from what it hears. Or choose one: Reference, Electronic, Acoustic, Vocal or Rock.</dd>
-      </div>
-      <div>
-        <dt>Steady or Live</dt>
-        <dd>Steady settles on a curve over about 20 seconds. Live follows the song section by section, which is more fun to watch and easier to hear moving.</dd>
-      </div>
-      <div>
-        <dt>It remembers songs</dt>
-        <dd>A song you've played before is corrected from its first beat. Level matching evens out loudness between songs, using the same standard the streaming services do.</dd>
-      </div>
-      <div>
-        <dt>Auto effects</dt>
-        <dd>Lets it widen the stereo image on narrow mixes and add a bass exciter where a speaker can't reach the low end. The knobs glow when it moves them. Reverb stays yours.</dd>
-      </div>
-      <div>
-        <dt>Quiet listening</dt>
-        <dd>Lifts the lows and highs your ears lose at low volume. You switch it on, because no app can tell how loud your room is.</dd>
-      </div>
-      <div>
-        <dt>Hear the difference</dt>
-        <dd>Click the app's name to drop the EQ, enhancer and effects out at once and hear the audio exactly as it arrives. Click again to bring them back.</dd>
-      </div>
-    </dl>
-
-    <p class="prose-narrow aside">Prefer to do it yourself? There's a 10, 15 or 31-band EQ at ±12&nbsp;dB a band, presets, Bass / Mid / Treble, a preamp, volume to 250% (a literal multiplier), output meters that turn white where macOS starts clipping, and band locks that keep your values while the AI works around them.</p>
-  </div>
-</section>
-
 <!-- ── Visuals ──────────────────────────────────────────────────────── -->
 <section class="band" id="visuals">
   <div class="wrap">
@@ -287,7 +287,7 @@
         </video>
         <button class="vid-toggle" type="button">Play</button>
       </div>
-      <figcaption>A 45-second tour: the main screen, switching playlists, full-screen visuals, then the EQ and effects.</figcaption>
+      <figcaption>A one-minute tour: the main screen, switching playlists, AI Enhance tuning the EQ, the visualizers and full screen, the AI DJ, then the notch.</figcaption>
     </figure>
 
     <div class="gallery">

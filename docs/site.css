@@ -617,13 +617,19 @@ h3 {
 
 .gallery {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
   margin-top: 28px;
 }
 
 .gallery figure {
   margin: 0;
+}
+
+/* The first shot gets the full width, the other two share a row: three
+   across made every window too small to see the visualizer in. */
+.gallery figure:first-child {
+  grid-column: 1 / -1;
 }
 
 .shot {
