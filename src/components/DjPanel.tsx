@@ -45,15 +45,8 @@ interface Props {
   onStage: (on: boolean) => void;
 }
 
-/**
- * How a relation reads, and how far round the wheel it is.
- *
- * `rungs` drives the ladder down the left of each row: four rungs for keys
- * that sit on top of each other, one for a clash, none when nothing was
- * measured. It is the same judgement as the ordering, shown per row — a list
- * that is merely sorted says a track is better than the one below it, never
- * why, and "why" is the whole job of this view.
- */
+/** How a relation reads, and how far round the wheel it is, in words. The
+ *  ladder beside it in each row is `RELATION_RUNGS` (src/dj/wheel.ts). */
 function relationPhrase(relation: HarmonicRelation, steps: number | null): string {
   switch (relation) {
     case 'same':
@@ -186,20 +179,28 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
   // The Up next deck. With Auto DJ on it is the DJ's own pick; off, it is the
   // best fit right now, with a button to queue it — the same screen either
   // way, so turning Auto DJ on changes who presses the button and nothing
-  // else.
-  const next: DjPick | null = auto.on ? auto.pick : (picks[0] ?? null);
+  // else. The session says which song that is (upNextPick): a Mix now's own
+  // pick while it runs, and a pick already in Spotify's queue over the
+  // ranking, so the deck, the handover view and the wheel show the song that
+  // is coming rather than one the ranking moved to since.
+  const next: DjPick | null = session.upNext;
   const nextKey = describeKey(next?.profile.key ?? null);
   const sentence = next ? pickSentence(next) : null;
   const runnersUp = picks.filter((p) => p.track.id !== next?.track.id).slice(0, RUNNERS_UP);
   const manualStatus = next ? session.queued[next.track.id] : undefined;
   const canSwap = auto.on && auto.status.kind === 'picked';
   const committed = auto.status.kind === 'queued' || auto.status.kind === 'queueing';
+  const mixRunning = session.mixNowState.kind === 'queueing' || session.mixNowState.kind === 'mixing';
 
   // One rule for the row's button and the wheel's dot. A canvas click does
   // not go through a button's `disabled`, so without this a dot would queue
   // a song that is already queued or pending, or swap in a pick after one
   // was committed.
   const isChoosable = (pick: DjPick): boolean => {
+    // Mix now is queueing its pick, or asking Spotify whether it arrived. A
+    // song queued now can land ahead of it, and the skip, its outro built
+    // for the pick, plays that one instead.
+    if (session.mixNowState.kind === 'queueing') return false;
     if (auto.on) return !committed;
     const status = session.queued[pick.track.id];
     return status !== 'pending' && status !== 'done';
@@ -360,7 +361,9 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
         />
 
         <div className="dj-deck2" data-role="next" data-status={auto.status.kind}>
-          <span className="dj-deck2-label">{auto.on ? 'Up next' : 'Best next'}</span>
+          {/* "Best next" only while it is a suggestion: a song queued or
+              being mixed into is next whatever the ranking now says. */}
+          <span className="dj-deck2-label">{auto.on || manualStatus === 'done' || mixRunning ? 'Up next' : 'Best next'}</span>
           <div className="dj-deck2-body">
             {nextArt ? <img className="dj-deck2-art" src={nextArt} alt="" draggable={false} /> : <div className="dj-deck2-art dj-art-empty" />}
             <div className="dj-deck2-text">
@@ -383,8 +386,10 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
                     <button
                       type="button"
                       className="dj-queue-btn"
-                      onClick={() => void session.queueNow(next.track, sentence)}
-                      disabled={manualStatus === 'pending' || manualStatus === 'done'}
+                      onClick={() => {
+                        if (isChoosable(next)) void session.queueNow(next.track, sentence);
+                      }}
+                      disabled={!isChoosable(next)}
                     >
                       {manualStatus === 'done' ? 'Queued' : manualStatus === 'pending' ? '…' : 'Queue'}
                     </button>

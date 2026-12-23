@@ -5,6 +5,7 @@ import type { MixControls } from '../dj/useMixControls';
 import type { DjSession } from '../dj/useDjSession';
 import type { DjPick } from '../dj/useDjSuggestions';
 import {
+  drawnSwitchAt,
   ECHO_SEND_OPEN,
   FILTER_REST_HZ,
   FILTER_SWEPT_HZ,
@@ -436,9 +437,8 @@ export function DjHandover(props: Props) {
         anchor = { progressMs: p.progressMs, durationMs: p.durationMs, at: now };
       }
       const seam = n ? seamInfoRef.current : null;
-      let switchAt: number | null = null;
-      if (seam && seam.switchAt !== null) switchAt = seam.switchAt;
-      else if (p.durationMs > 0) {
+      let switchAt: number | null = seam ? drawnSwitchAt(seam) : null;
+      if (switchAt === null && p.durationMs > 0) {
         const inMs = switchInMs(p.progressMs, p.durationMs);
         switchAt = p.playing ? anchor.at + inMs / 1000 : now + inMs / 1000;
       }
@@ -805,14 +805,15 @@ export function DjHandover(props: Props) {
   // stage's clock as the canvas draws it, not the song's natural end.
   const fit = score !== null ? Math.round(score * 100) : null;
   const seam = seamInfoRef.current;
+  const seamSwitchAt = seam ? drawnSwitchAt(seam) : null;
   const clockNow = clockOf(sources)?.currentTime ?? null;
   let when = '';
-  if (seam && seam.switchAt !== null && clockNow !== null) {
+  if (seam && seam.switchAt !== null && seamSwitchAt !== null && clockNow !== null) {
     const outroS = (seam.plan?.outroMs ?? 0) / 1000;
     when =
-      clockNow >= seam.switchAt - outroS
+      clockNow >= seam.switchAt - outroS || clockNow >= seamSwitchAt
         ? ', handing over now'
-        : `, switch in ${formatDuration((seam.switchAt - clockNow) * 1000)}`;
+        : `, switch in ${formatDuration((seamSwitchAt - clockNow) * 1000)}`;
   } else if (durationMs > 0) {
     const switchIn = switchInMs(progressMs, durationMs);
     if (switchIn > 0) when = `, switch in ${formatDuration(switchIn)}`;

@@ -189,6 +189,13 @@ export const INTRO_GAP_S = 0.001;
 export const ECHO_SEND_OPEN = 0.8;
 export const ECHO_SEND_CLOSE_S = 0.03;
 
+/** Gap after a held event before the next curve starts. setValueCurveAtTime
+ *  throws if any other event falls inside its span, including one at its
+ *  own start time. Here rather than in seam.ts because the handover view
+ *  draws `startIntroNow`'s curve, which starts this long after the hold, and
+ *  Auto DJ squeezes a late outro by it as `scheduleSeam` does. */
+export const AFTER_HOLD_S = 0.005;
+
 // ── Isolator, kills and pads ─────────────────────────────────────────
 
 /** The three bands the isolator splits the sound into, and a kill silences. */
@@ -247,12 +254,24 @@ export function plannedLaneValues(plan: SeamPlan, tFromSwitchS: number): LaneVal
   return { dry, cutoffHz, send };
 }
 
-/** The seam on the stage, as the handover view reads it: its plan, and the
- *  switch and the intro's start in the stage's AudioContext seconds. */
+/** What the stage held when `startIntroNow` brought the incoming song in,
+ *  which is where its intro curves start from: the dry gain, and the cutoff
+ *  as it ramps it (never below rest). */
+export interface IntroFrom {
+  dry: number;
+  cutoffHz: number;
+}
+
+/** The seam on the stage, as the handover view reads it: its plan, the
+ *  switch and the intro's start in the stage's AudioContext seconds, and,
+ *  for an intro `startIntroNow` started, what it started from. Null for an
+ *  intro `scheduleSeam` scheduled with the outro, which starts from the
+ *  outro's end as the plan says. */
 export interface SeamInfo {
   plan: SeamPlan | null;
   switchAt: number | null;
   introAt: number | null;
+  introFrom: IntroFrom | null;
 }
 
 /**
@@ -274,14 +293,44 @@ export interface SeamInfo {
  * whose song changes mid-outro brings its intro in then. Tested second, the
  * outro would go on being drawn down to the predicted switch while the song
  * was already coming back up.
+ *
+ * An intro `startIntroNow` started is drawn from `introFrom`, the values the
+ * stage actually held, with the curves it plays: equal power on the dry gain
+ * from there after its hold, and the cutoff exponentially down to rest. Drawn
+ * from the plan, an intro started mid-outro began at the plan's floor: Mix
+ * now pressed 1 s into the AI's 7 s fade drew the volume diving to 0 and
+ * climbing back while the sound sat near full, and 2 s into a filter outro
+ * drew the cutoff jumping to 1.2 kHz while the stage held 17 Hz. The send is
+ * drawn shut: `startIntroNow` closes it in 30 ms, under a pixel.
  */
 export function seamLanesAt(seam: SeamInfo | null, t: number): LaneValues {
   if (!seam || !seam.plan || seam.switchAt === null) return REST_LANES;
-  const { plan, switchAt, introAt } = seam;
-  if (introAt !== null && t >= introAt) return plannedLaneValues(plan, t - introAt + INTRO_GAP_S);
+  const { plan, switchAt, introAt, introFrom } = seam;
+  if (introAt !== null && t >= introAt) {
+    if (!introFrom) return plannedLaneValues(plan, t - introAt + INTRO_GAP_S);
+    const introS = plan.introMs / 1000;
+    const x = Math.min(1, (t - introAt) / introS);
+    return {
+      dry: equalPowerAt(introFrom.dry, 1, 'in', (t - introAt - AFTER_HOLD_S) / introS),
+      cutoffHz: introFrom.cutoffHz * (FILTER_REST_HZ / introFrom.cutoffHz) ** x,
+      send: 0,
+    };
+  }
   if (t < switchAt) return plannedLaneValues(plan, t - switchAt);
   const end = plannedLaneValues(plan, -1e-6);
   return { dry: end.dry, cutoffHz: end.cutoffHz, send: plannedLaneValues(plan, t - switchAt).send };
+}
+
+/**
+ * Where the handover view draws the switch: the seam's own, or where its
+ * intro started when that was before it. A skip landing mid-outro (Mix now
+ * pressed over the AI's audible outro, a listener skip, Spotify moving on
+ * early) changes the songs there, and a line left at the predicted switch
+ * marked a changeover that had already happened.
+ */
+export function drawnSwitchAt(seam: SeamInfo): number | null {
+  if (seam.switchAt === null) return null;
+  return seam.introAt !== null && seam.introAt < seam.switchAt ? seam.introAt : seam.switchAt;
 }
 
 /**
@@ -291,9 +340,14 @@ export function seamLanesAt(seam: SeamInfo | null, t: number): LaneValues {
  * 2 px of every frame.
  *
  * Only a lane the AI owns follows the plan. A pad held when the seam was
- * scheduled is skipped by it, outro and intro both, and let go during the
- * outro it is idle, not the AI's: drawn from the plan, it showed a sweep the
- * stage was never going to play. Idle is always rest otherwise too, because
+ * scheduled is skipped by `scheduleSeam`, its outro and its own scheduled
+ * intro both; let go during the outro it is idle, not the AI's, and drawn
+ * from the plan it showed a sweep the stage was never going to play. An
+ * intro `startIntroNow` starts later is another matter: it skips only lanes
+ * still the hand's at that moment, so a pad let go before it has the intro's
+ * ramp played on it, from wherever the pad's own return had got to. That
+ * ramp only ever heads to rest, so idle drawn at rest is at most the
+ * remainder of a return drawn early. Idle is rest otherwise too, because
  * scheduling turns every idle lane the style drives into the AI's and the
  * plan holds the others at rest. A hand lane stays where the hand has it.
  * The volume lane is never skipped, so it is always the plan.

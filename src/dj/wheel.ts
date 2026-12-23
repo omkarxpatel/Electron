@@ -13,7 +13,12 @@ export interface WheelPos {
 
 /** The rung count the list's ladder lights for each relation, and so the
  *  strength a dot is drawn at. One table, read by the row and the wheel, so
- *  a dot cannot say "close" while its row says "clash". */
+ *  a dot cannot say "close" while its row says "clash".
+ *
+ *  Four rungs for keys that sit on top of each other, one for a clash, none
+ *  when nothing was measured. It is the same judgement as the ordering,
+ *  shown per row — a list that is merely sorted says a track is better than
+ *  the one below it, never why, and "why" is the whole job of the DJ view. */
 export const RELATION_RUNGS: Record<HarmonicRelation, number> = {
   same: 4,
   relative: 4,

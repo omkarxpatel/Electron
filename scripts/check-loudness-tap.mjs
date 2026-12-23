@@ -58,7 +58,7 @@ writeFileSync(
   `export { createLoudnessTap } from ${JSON.stringify(join(repoRoot, 'src/audio/loudnessTap'))};\n` +
     `export { createOnsetTap } from ${JSON.stringify(join(repoRoot, 'src/audio/onsetTap'))};\n` +
     `export { measureIntegratedLufs } from ${JSON.stringify(join(repoRoot, 'src/audio/loudness'))};\n` +
-    `export { createTransitionStage, scheduleSeam, setKill, echoPadDown, filterPadDown, resetSeam } from ${JSON.stringify(join(repoRoot, 'src/dj/seam'))};\n` +
+    `export { createTransitionStage, scheduleSeam, setKill, scheduleKillReturn, echoPadDown, filterPadDown, resetSeam } from ${JSON.stringify(join(repoRoot, 'src/dj/seam'))};\n` +
     `export { planSeam, plannedLaneValues } from ${JSON.stringify(join(repoRoot, 'src/dj/transitions'))};\n`,
   'utf-8',
 );
@@ -100,7 +100,7 @@ writeFileSync(
  */
 writeFileSync(
   join(work, 'probe.js'),
-  `import { createLoudnessTap, createOnsetTap, measureIntegratedLufs, createTransitionStage, scheduleSeam, planSeam, plannedLaneValues, setKill, echoPadDown, filterPadDown, resetSeam } from './tap.js';
+  `import { createLoudnessTap, createOnsetTap, measureIntegratedLufs, createTransitionStage, scheduleSeam, planSeam, plannedLaneValues, setKill, scheduleKillReturn, echoPadDown, filterPadDown, resetSeam } from './tap.js';
 
 /** EBU Tech 3341 states its tones by peak amplitude, not RMS — same helper
  *  as check-enhancer, so the two checks are describing the same signal. */
@@ -747,6 +747,35 @@ window.__run = async () => {
         'reset leaves a held filter pad alone',
         padResetDb <= -30,
         'level ' + padResetDb.toFixed(1) + ' dB over 2.0-2.5 s',
+      );
+
+      // A latched kill comes back on the stage's clock when the AI's intro
+      // starts, not when the poll sees the new song. 60 Hz: the low band's
+      // centre, 24 whole cycles in each 0.4 s window.
+      const killBack = await toneThrough(60, (nodes) => {
+        setKill(nodes, 'low', true);
+        scheduleKillReturn(nodes, 'low', 1.5);
+      });
+      const killedDb = rmsDb(killBack, 48000, Math.round(1.4 * 48000)) - toneDb;
+      const backDb = rmsDb(killBack, Math.round(1.6 * 48000), 2 * 48000) - toneDb;
+      check(
+        'a latched kill comes back at the intro it was scheduled for',
+        killedDb <= -40 && Math.abs(backDb) <= 1,
+        'low band ' + killedDb.toFixed(1) + ' dB before 1.5 s, ' + backDb.toFixed(2) + ' dB after',
+      );
+      // A seam pulled before its intro latches the band again, which must
+      // drop the return: a paused handover left the bass coming back at a
+      // switch that never came.
+      const killKept = await toneThrough(60, (nodes) => {
+        setKill(nodes, 'low', true);
+        scheduleKillReturn(nodes, 'low', 1.5);
+        setKill(nodes, 'low', true);
+      });
+      const keptDb = rmsDb(killKept, Math.round(1.6 * 48000), 2 * 48000) - toneDb;
+      check(
+        'latching it again takes the scheduled return back',
+        keptDb <= -40,
+        'low band ' + keptDb.toFixed(1) + ' dB after 1.5 s',
       );
     }
   } catch (e) {

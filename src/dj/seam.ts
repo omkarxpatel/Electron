@@ -29,6 +29,7 @@
  */
 
 import {
+  AFTER_HOLD_S,
   ECHO_DELAY_MAX_S,
   ECHO_FEEDBACK,
   ECHO_PAD_SEND,
@@ -44,6 +45,7 @@ import {
   ISOLATOR_HIGH_HZ,
   ISOLATOR_LOW_HZ,
   KILL_RAMP_S,
+  type IntroFrom,
   type KillBand,
   type SeamLane,
   type SeamPlan,
@@ -180,11 +182,6 @@ function hold(param: AudioParam, at: number): void {
   param.setValueAtTime(param.value, at);
 }
 
-/** Gap after a held event before the next curve starts. setValueCurveAtTime
- *  throws if any other event falls inside its span, including one at its
- *  own start time. */
-const AFTER_HOLD_S = 0.005;
-
 export interface SeamOptions {
   /** Lanes the seam leaves alone: neither held nor scheduled, because a
    *  hand-held pad owns them. 'volume' is the dry gain and is never skipped. */
@@ -265,8 +262,14 @@ export function scheduleSeam(n: TransitionNodes, plan: SeamPlan, switchAt: numbe
  * The incoming song arrived before the predicted switch: bring it in now,
  * from wherever the outro had got to. Also closes the echo send, or the new
  * song's first beats would go into the tail of the old one.
+ *
+ * Returns what it started from, so the handover view draws the intro the
+ * stage plays (`seamLanesAt`'s `introFrom`) rather than the plan's, which
+ * starts at the outro's floor and is wrong for any intro begun mid-outro. A
+ * skipped filter lane reports its live cutoff; the view draws a hand lane
+ * from the live value anyway.
  */
-export function startIntroNow(n: TransitionNodes, plan: SeamPlan, skip?: ReadonlySet<SeamLane>): void {
+export function startIntroNow(n: TransitionNodes, plan: SeamPlan, skip?: ReadonlySet<SeamLane>): IntroFrom {
   const ctx = n.dry.context;
   const now = ctx.currentTime;
   const introS = plan.introMs / 1000;
@@ -279,12 +282,16 @@ export function startIntroNow(n: TransitionNodes, plan: SeamPlan, skip?: Readonl
     hold(n.send.gain, now);
     n.send.gain.linearRampToValueAtTime(0, now + ECHO_SEND_CLOSE_S);
   }
+  // Left alone when skipped, and reported as it stands.
+  let cutoffHz = n.filter.frequency.value;
   if (!skip?.has('filter')) {
     hold(n.filter.frequency, now);
     const f = Math.max(FILTER_REST_HZ, n.filter.frequency.value);
     n.filter.frequency.setValueAtTime(f, now);
     n.filter.frequency.exponentialRampToValueAtTime(FILTER_REST_HZ, now + introS);
+    cutoffHz = f;
   }
+  return { dry: fromGain, cutoffHz };
 }
 
 /** Back to transparent, quickly. For a pause, a skip mid-outro, or Auto DJ
@@ -313,6 +320,25 @@ export function setKill(n: TransitionNodes, band: KillBand, on: boolean): void {
   hold(g, now);
   g.setValueAtTime(g.value, now);
   g.linearRampToValueAtTime(on ? 0 : 1, now + KILL_RAMP_S);
+}
+
+/**
+ * Bring a killed band back at `at` (AudioContext seconds), when an intro the
+ * AI has scheduled brings the next song in. Kills belong to the song, and
+ * released only when the poll saw the new one, the song came in with the
+ * band missing and got it back up to a poll later, 10 s with the window
+ * covered, somewhere in its first phrase.
+ *
+ * Appended after the kill's own ramp rather than held at now: a hold landing
+ * inside that 10 ms ramp would leave the band half-killed until `at`. So
+ * `at` must be past `now + KILL_RAMP_S`. A later `setKill` on the band holds
+ * at its own time and drops this, which is how the user letting go first, or
+ * the seam being pulled, takes it back.
+ */
+export function scheduleKillReturn(n: TransitionNodes, band: KillBand, at: number): void {
+  const g = n.kills[band].gain;
+  g.setValueAtTime(0, at);
+  g.linearRampToValueAtTime(1, at + KILL_RAMP_S);
 }
 
 function padSweepS(bpm: number | null): number {

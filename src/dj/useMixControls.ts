@@ -9,8 +9,16 @@
  */
 
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
-import type { KillBand } from './transitions';
-import { echoPadDown, echoPadUp, filterPadDown, filterPadUp, setKill, type TransitionNodes } from './seam';
+import { KILL_RAMP_S, type KillBand } from './transitions';
+import {
+  echoPadDown,
+  echoPadUp,
+  filterPadDown,
+  filterPadUp,
+  scheduleKillReturn,
+  setKill,
+  type TransitionNodes,
+} from './seam';
 import { handLanes, INITIAL_MIX, mixReduce, type MixEvent, type MixState, type PadLane } from './mixControls';
 
 export interface MixControls {
@@ -21,6 +29,10 @@ export interface MixControls {
   padUp(lane: PadLane): void;
   toggleKill(band: KillBand): void;
   releaseAll(): void;
+  /** The next song's intro starts at `at`, the stage's AudioContext
+   *  seconds: every latched kill comes back then, and one latched before it
+   *  does too. Now or already past releases them at once. */
+  releaseKillsAt(at: number): void;
   /** For useDjSession's seam events. */
   dispatch(e: MixEvent): void;
   /** Lanes a seam must leave alone, current as of the last dispatch. */
@@ -77,8 +89,9 @@ export function useMixControls(o: {
   // told from it. Whoever dispatches these has just played them on the stage
   // that is current now.
   const seamStageRef = useRef<TransitionNodes | null>(null);
-  const dispatch = useCallback((e: MixEvent) => {
-    if (e.kind === 'aiScheduled' || e.kind === 'introStarted') seamStageRef.current = transitionRef.current;
+  /** Apply one event to the state as of now and, if it changed anything,
+   *  to React's copy. */
+  const apply = useCallback((e: MixEvent) => {
     const next = mixReduce(stateRef.current, e);
     // A no-op tick four times a second through every intro would otherwise
     // re-render the session, and the overlay with it.
@@ -86,7 +99,35 @@ export function useMixControls(o: {
     stateRef.current = next;
     handLanesRef.current = handLanes(next);
     reactDispatch(e);
-  }, [transitionRef]);
+  }, []);
+  // The kills' return scheduled on the stage for the AI's intro, which
+  // starts seconds after the seam is scheduled: when, and on which stage.
+  const killReturnRef = useRef<{ at: number; stage: TransitionNodes } | null>(null);
+  /** Take a scheduled return back: the seam was pulled, or its stage has
+   *  gone. Left, a paused or re-planned handover would still have handed the
+   *  band back at a switch that never came. Each latched band is latched
+   *  again from where it is, which holds at now and so drops the return
+   *  queued after it. Pulled after the intro has started (Auto DJ switched
+   *  off before the poll saw the new song), the bands are already back on
+   *  the new song, and latching them again would take its bass away: then
+   *  only the buttons follow. */
+  const dropKillReturn = useCallback(() => {
+    const r = killReturnRef.current;
+    killReturnRef.current = null;
+    if (!r || r.stage !== transitionRef.current) return;
+    const k = stateRef.current.kills;
+    if (!(k.low || k.mid || k.high)) return;
+    if (r.stage.dry.context.currentTime >= r.at) {
+      apply({ kind: 'songChanged' });
+      return;
+    }
+    for (const band of KILL_BANDS) if (k[band]) setKill(r.stage, band, true);
+  }, [transitionRef, apply]);
+  const dispatch = useCallback((e: MixEvent) => {
+    if (e.kind === 'aiScheduled' || e.kind === 'introStarted') seamStageRef.current = transitionRef.current;
+    if (e.kind === 'aiCancelled') dropKillReturn();
+    apply(e);
+  }, [transitionRef, dropKillReturn, apply]);
 
   // Read at release rather than captured at the press: a filter pad let go
   // returns over the tempo playing now.
@@ -163,15 +204,66 @@ export function useMixControls(o: {
     [currentStage, dispatch],
   );
 
+  /** A scheduled return whose time has come: the bands are back on the
+   *  stage, so the buttons go dark. Read on the tick, up to 250 ms after the
+   *  sound, and before any press, so a kill latched on the new song is never
+   *  cleared by a return that belonged to the old one. */
+  const settleKillReturn = useCallback(
+    (n: TransitionNodes) => {
+      const r = killReturnRef.current;
+      if (!r) return;
+      // Scheduled on a stage that has gone, which took it along; the
+      // rebuild has already released the kills (currentStage).
+      if (r.stage !== n) {
+        killReturnRef.current = null;
+        return;
+      }
+      if (n.dry.context.currentTime < r.at) return;
+      killReturnRef.current = null;
+      const k = stateRef.current.kills;
+      if (k.low || k.mid || k.high) dispatch({ kind: 'songChanged' });
+    },
+    [dispatch],
+  );
+
   const toggleKill = useCallback(
     (band: KillBand) => {
       const n = currentStage();
       if (!n) return;
-      setKill(n, band, !stateRef.current.kills[band]);
+      settleKillReturn(n);
+      const on = !stateRef.current.kills[band];
+      setKill(n, band, on);
+      // Latched while the AI's intro is still to come: it comes back with
+      // the others. Released, setKill has already dropped its return.
+      const r = killReturnRef.current;
+      if (on && r && r.stage === n && r.at > n.dry.context.currentTime + KILL_RAMP_S) scheduleKillReturn(n, band, r.at);
       actedOnRef.current = n;
       dispatch({ kind: 'toggleKill', band });
     },
-    [currentStage, dispatch],
+    [currentStage, settleKillReturn, dispatch],
+  );
+
+  const releaseKillsAt = useCallback(
+    (at: number) => {
+      const n = currentStage();
+      if (!n) return;
+      // One return at a time: a second appended after the first would kill
+      // the band again at the first's time and bring it back at its own.
+      dropKillReturn();
+      const k = stateRef.current.kills;
+      if (at > n.dry.context.currentTime + KILL_RAMP_S) {
+        // On the stage's clock, so the band comes back on the intro's first
+        // sample however late the tick or the poll runs. The tick clears the
+        // buttons once it has (settleKillReturn).
+        killReturnRef.current = { at, stage: n };
+        for (const band of KILL_BANDS) if (k[band]) scheduleKillReturn(n, band, at);
+        return;
+      }
+      if (!(k.low || k.mid || k.high)) return;
+      for (const band of KILL_BANDS) if (k[band]) setKill(n, band, false);
+      dispatch({ kind: 'songChanged' });
+    },
+    [currentStage, dropKillReturn, dispatch],
   );
 
   const releaseAll = useCallback(() => {
@@ -181,6 +273,8 @@ export function useMixControls(o: {
     // including the overlay's own mount. With nothing to release it must not
     // dispatch, or each of those would re-render the session for nothing.
     if (!ownsAnything(s)) return;
+    // releaseSound's setKill drops any return scheduled after it.
+    killReturnRef.current = null;
     if (n) releaseSound(n, s, bpmRef.current);
     dispatch({ kind: 'releaseAll' });
   }, [currentStage, dispatch]);
@@ -188,11 +282,18 @@ export function useMixControls(o: {
   // Kills belong to the song. Keyed on the id actually changing rather than
   // on the effect running: StrictMode and Fast Refresh re-run effects with
   // no new song, and would clear a kill latched a moment ago.
+  //
+  // The backstop now: the incoming song's intro releases them as it starts
+  // (releaseKillsAt), and this catches a song change nothing scheduled, a
+  // skip from Spotify or Spotify moving on with Auto DJ off, up to a poll
+  // late.
   const prevIdRef = useRef(currentlyPlayingId);
   useEffect(() => {
     if (prevIdRef.current === currentlyPlayingId) return;
     prevIdRef.current = currentlyPlayingId;
     const n = currentStage();
+    // setKill below drops a return still to come.
+    killReturnRef.current = null;
     const s = stateRef.current;
     if (!(s.kills.low || s.kills.mid || s.kills.high)) return;
     if (n) for (const band of KILL_BANDS) if (s.kills[band]) setKill(n, band, false);
@@ -200,19 +301,22 @@ export function useMixControls(o: {
   }, [currentlyPlayingId, currentStage, dispatch]);
 
   // While an intro runs, its end hands the AI's lanes back; while a seam is
-  // scheduled or the hand owns anything, a rebuilt stage has to be noticed.
-  // Neither needs a timer otherwise. A tick that changes nothing does not
-  // re-render (see dispatch).
+  // scheduled or the hand owns anything, a rebuilt stage has to be noticed,
+  // and a latched kill's scheduled return seen to have happened. None of it
+  // needs a timer otherwise. A tick that changes nothing does not re-render
+  // (see apply).
   const watching = state.seam.kind !== 'none' || ownsAnything(state);
   useEffect(() => {
     if (!watching) return;
     const id = window.setInterval(() => {
       const n = currentStage();
       // No stage, no clock to read: skipped rather than thrown on.
-      if (n && stateRef.current.seam.kind === 'intro') dispatch({ kind: 'tick', now: n.dry.context.currentTime });
+      if (!n) return;
+      settleKillReturn(n);
+      if (stateRef.current.seam.kind === 'intro') dispatch({ kind: 'tick', now: n.dry.context.currentTime });
     }, MIX_TICK_MS);
     return () => window.clearInterval(id);
-  }, [watching, currentStage, dispatch]);
+  }, [watching, currentStage, settleKillReturn, dispatch]);
 
   // Unmounting with a kill latched would leave the band missing from every
   // song after it. useAudioEngine's cleanup usually runs first and nulls the
@@ -230,7 +334,7 @@ export function useMixControls(o: {
 
   const echoReady = tempoKnown(bpm);
   return useMemo<MixControls>(
-    () => ({ state, echoReady, padDown, padUp, toggleKill, releaseAll, dispatch, handLanesRef }),
-    [state, echoReady, padDown, padUp, toggleKill, releaseAll, dispatch],
+    () => ({ state, echoReady, padDown, padUp, toggleKill, releaseAll, releaseKillsAt, dispatch, handLanesRef }),
+    [state, echoReady, padDown, padUp, toggleKill, releaseAll, releaseKillsAt, dispatch],
   );
 }

@@ -132,6 +132,76 @@ export function lanesForStyle(style: TransitionStyle): readonly PadLane[] {
 // ── Mix now ───────────────────────────────────────────────────────────────
 
 /**
+ * The one song the DJ view names as next, and the one Mix now hands over to.
+ * The Up next deck, the handover view's incoming song and the wheel's pick
+ * all read it, so they cannot disagree with each other or with the sound:
+ *
+ * 1. Mix now's own pick while its run is queueing or mixing. Captured at the
+ *    press, because the ranking moves under it: `from` changes with every
+ *    enhancer measurement, and the deck, the handover view and the wheel
+ *    switched to a re-ranked song while the outro and Spotify went on to the
+ *    one pressed.
+ * 2. Auto DJ's pick once it is in Spotify's queue for the playing song,
+ *    whether Auto DJ is still on or not. Switched off after queueing, its
+ *    pick stays queued (Spotify cannot take it back), and the deck showed the
+ *    re-ranked best instead: Mix now then queued that one behind it, or the
+ *    same song a second time, and the skip played the queued one.
+ * 3. With Auto DJ on, its pick, which may still be swapped.
+ * 4. Otherwise the best fit right now.
+ */
+export function upNextPick<P>(f: {
+  run: P | null;
+  planQueued: P | null;
+  autoOn: boolean;
+  autoPick: P | null;
+  best: P | null;
+}): P | null {
+  if (f.run !== null) return f.run;
+  if (f.planQueued !== null) return f.planQueued;
+  return f.autoOn ? f.autoPick : f.best;
+}
+
+/**
+ * What Spotify is known to have queued after the playing song, as Mix now's
+ * press reads it for `pickId`.
+ *
+ * - `alreadyQueued`: the pick is there, from Auto DJ's plan (on or off) or
+ *   from the panel. The outro starts on the press; adding it again would
+ *   play it twice.
+ * - `pickMaybeQueued`: the pick's own request timed out, and may have
+ *   landed. The press asks Spotify's queue rather than sending it again.
+ * - `queuedByHand`: something else is ahead of the pick and the skip would
+ *   land on it. A hand-off this session did not make for the pick counts;
+ *   one made for the pick (its add timed out, or it is already queued) does
+ *   not, or the button sat at "queued by hand" for the rest of the song.
+ */
+export function mixQueueFacts(f: {
+  pickId: string | null;
+  /** The pick of Auto DJ's plan for the playing song, when that plan is
+   *  `queued`; null otherwise. */
+  planQueuedId: string | null;
+  /** Songs the panel's Queue buttons or Mix now got into Spotify's queue
+   *  for the playing song. */
+  handIds: readonly string[];
+  /** Songs whose queue request for the playing song timed out. */
+  maybeIds: readonly string[];
+  upNextCount: number;
+  waitingCount: number;
+  handedOff: boolean;
+}): { alreadyQueued: boolean; pickMaybeQueued: boolean; queuedByHand: boolean } {
+  const { pickId } = f;
+  const alreadyQueued = pickId !== null && (f.planQueuedId === pickId || f.handIds.includes(pickId));
+  const pickMaybeQueued = pickId !== null && !alreadyQueued && f.maybeIds.includes(pickId);
+  const queuedByHand =
+    f.upNextCount > 0 ||
+    f.waitingCount > 0 ||
+    (f.handedOff && !alreadyQueued && !pickMaybeQueued) ||
+    f.handIds.some((id) => id !== pickId) ||
+    f.maybeIds.some((id) => id !== pickId);
+  return { alreadyQueued, pickMaybeQueued, queuedByHand };
+}
+
+/**
  * `switchInMs` is time to the next scheduled switch. Pass `Infinity` when it is
  * unknown (Auto DJ off, no seam, progress unknown). `NaN` blocks as too close:
  * the test fails closed, so a bad value cannot silently enable the button. A negative value (switch already passed)

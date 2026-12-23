@@ -1944,10 +1944,64 @@ console.log('\nTransitions');
   // The new song arriving before the predicted switch starts the intro then
   // (startIntroNow, or a Mix now whose song changed mid-outro). Drawing the
   // outro on down to the switch would show the song leaving as it came back.
-  const early = { plan: f, switchAt: SW, introAt: SW - 1.5 };
-  check('handover: an intro pulled in before the switch is drawn from when it started',
-    eqL(seamLanesAt(early, SW - 1), plannedLaneValues(f, 0.5 + INTRO_GAP_S))
-    && eqL(seamLanesAt(early, SW - 2), plannedLaneValues(f, -2)));
+  // startIntroNow ramps from what the stage held at that moment, which is
+  // what `introFrom` records; the plan's intro starts from the outro's floor,
+  // and this case used to pin that: a fade 5.5 s into its 7 s outro sits at
+  // about 0.33, and the drawing started its intro from 0.
+  const { equalPowerAt: epa, drawnSwitchAt, AFTER_HOLD_S } = transitions;
+  const fromF = { dry: plannedLaneValues(f, -1.5).dry, cutoffHz: FILTER_REST_HZ };
+  const early = { plan: f, switchAt: SW, introAt: SW - 1.5, introFrom: fromF };
+  const fIntroS = f.introMs / 1000;
+  check('handover: an intro pulled in before the switch is drawn from when it started, from where the stage was',
+    eqL(seamLanesAt(early, SW - 1), { dry: epa(fromF.dry, 1, 'in', (0.5 - AFTER_HOLD_S) / fIntroS), cutoffHz: FILTER_REST_HZ, send: 0 })
+    && eqL(seamLanesAt(early, SW - 2), plannedLaneValues(f, -2))
+    && fromF.dry > 0.3 && seamLanesAt(early, SW - 1.5 + 0.001).dry >= fromF.dry - 1e-9,
+    `from ${fromF.dry.toFixed(3)}, 0.5 s in ${seamLanesAt(early, SW - 1).dry.toFixed(3)}`);
+  // Mix now pressed 2 s into the AI's 9 s filter outro (skipNow), or a skip
+  // landing there: the stage holds about 0.98 and 17 Hz, and the intro ramps
+  // from those. Drawn from the plan it dived to 0.55 and jumped to 1.2 kHz
+  // at the now line while the sound barely moved.
+  const atMid = SW - 7;
+  const fromMid = { dry: plannedLaneValues(fl, atMid - SW).dry, cutoffHz: plannedLaneValues(fl, atMid - SW).cutoffHz };
+  const mid = { plan: fl, switchAt: SW, introAt: atMid, introFrom: fromMid };
+  const flIntroS = fl.introMs / 1000;
+  let midJump = 0;
+  let midWorst = 0;
+  for (let d = 0; d <= flIntroS + 0.5; d += 0.01) {
+    const v = seamLanesAt(mid, atMid + d);
+    const want = {
+      dry: epa(fromMid.dry, 1, 'in', (d - AFTER_HOLD_S) / flIntroS),
+      cutoffHz: fromMid.cutoffHz * (FILTER_REST_HZ / fromMid.cutoffHz) ** Math.min(1, d / flIntroS),
+      send: 0,
+    };
+    midWorst = Math.max(midWorst, Math.abs(v.dry - want.dry), Math.abs(v.cutoffHz - want.cutoffHz));
+  }
+  {
+    const before = seamLanesAt(mid, atMid - 1e-6);
+    const after = seamLanesAt(mid, atMid);
+    midJump = Math.max(Math.abs(before.dry - after.dry), Math.abs(before.cutoffHz - after.cutoffHz));
+  }
+  check('handover: an intro started mid-outro is drawn as startIntroNow plays it', midWorst < 1e-9, midWorst);
+  check('handover: and it carries on from the outro at the now line, with no jump',
+    fromMid.dry > 0.9 && fromMid.cutoffHz < 40 && midJump < 1e-3,
+    `from ${fromMid.dry.toFixed(3)} / ${fromMid.cutoffHz.toFixed(1)} Hz, jump ${midJump.toExponential(1)}`);
+  check('handover: it never dips to the plan\'s floor nor jumps to the sweep',
+    [0, 0.5, 1, 2, 2.9].every((d) => { const v = seamLanesAt(mid, atMid + d); return v.dry >= fromMid.dry - 1e-9 && v.cutoffHz <= fromMid.cutoffHz + 1e-9; }));
+  check('handover: back at rest once that intro has run', eqL(seamLanesAt(mid, atMid + flIntroS + 0.01), REST_LANES));
+  // Mix now's own intro from a finished outro starts where the plan ends, so
+  // recording what the stage held draws the same curve the plan does.
+  const endAt = { dry: plannedLaneValues(fl, -1e-6).dry, cutoffHz: plannedLaneValues(fl, -1e-6).cutoffHz };
+  let sameWorst = 0;
+  for (let d = 0.01; d <= flIntroS; d += 0.01) {
+    const a = seamLanesAt({ plan: fl, switchAt: SW, introAt: SW + 2, introFrom: endAt }, SW + 2 + d);
+    const b = seamLanesAt(late, SW + 2 + d);
+    sameWorst = Math.max(sameWorst, Math.abs(a.dry - b.dry), Math.abs(a.cutoffHz - b.cutoffHz) / b.cutoffHz);
+  }
+  check('handover: an intro from the outro\'s end draws as the plan does, within its 5 ms hold', sameWorst < 0.01, sameWorst.toFixed(5));
+  check('handover: the switch is drawn where an early intro started, else where it was planned',
+    drawnSwitchAt(early) === SW - 1.5 && drawnSwitchAt(mid) === atMid
+    && drawnSwitchAt(late) === SW && drawnSwitchAt({ plan: f, switchAt: SW, introAt: SW + INTRO_GAP_S, introFrom: null }) === SW
+    && drawnSwitchAt({ plan: f, switchAt: null, introAt: null, introFrom: null }) === null);
   const waiting = { plan: f, switchAt: SW, introAt: null };
   const endF = plannedLaneValues(f, -1e-6);
   check('handover: with no intro yet the outro end is held indefinitely',
@@ -2063,7 +2117,7 @@ console.log('\nThe changeover line');
 {
   const {
     INITIAL_MIX, mixReduce, handLanes, anyLatched, lanesForStyle,
-    mixNowBlock, mixNowMode, mixNowSchedule, mixNowStep, overlayMayClose,
+    mixNowBlock, mixNowMode, mixNowSchedule, mixNowStep, overlayMayClose, upNextPick, mixQueueFacts,
   } = mixControls;
   const run = (events, from = INITIAL_MIX) => events.reduce(mixReduce, from);
   const ev = {
@@ -2252,6 +2306,41 @@ console.log('\nThe changeover line');
     check('mix now: a song that changed abandons rather than rides',
       at(500, { playingId: 'b' }) === 'abandon' && at(500, { playingId: null }) === 'abandon');
     check('mix now: a pause abandons rather than rides', at(500, { playing: false }) === 'abandon');
+  }
+
+  // One song is next, and the deck, the handover view, the wheel and Mix now
+  // all read it. Its rungs, highest first.
+  {
+    const nx = (o) => upNextPick({ run: null, planQueued: null, autoOn: false, autoPick: null, best: null, ...o });
+    check('up next: Mix now\'s pick while it runs, over a re-ranked best and over Auto DJ',
+      nx({ run: 'X', best: 'Y' }) === 'X' && nx({ run: 'X', planQueued: 'Q', autoOn: true, autoPick: 'A' }) === 'X');
+    check('up next: a pick Auto DJ queued, with Auto DJ off as well as on',
+      nx({ planQueued: 'Q', best: 'Y' }) === 'Q' && nx({ planQueued: 'Q', autoOn: true, autoPick: 'A' }) === 'Q');
+    check('up next: Auto DJ\'s pick with it on, even with none yet',
+      nx({ autoOn: true, autoPick: 'A', best: 'Y' }) === 'A' && nx({ autoOn: true, best: 'Y' }) === null);
+    check('up next: otherwise the best fit', nx({ best: 'Y' }) === 'Y' && nx({}) === null);
+  }
+  {
+    const qf = (o) => mixQueueFacts({ pickId: 'X', planQueuedId: null, handIds: [], maybeIds: [], upNextCount: 0, waitingCount: 0, handedOff: false, ...o });
+    const is = (r, a, m, h) => r.alreadyQueued === a && r.pickMaybeQueued === m && r.queuedByHand === h;
+    check('queue facts: nothing known, nothing queued', is(qf({}), false, false, false));
+    // Auto DJ queued X, was switched off, and Mix now was pressed on X. Read
+    // only with Auto DJ on, X went to Spotify a second time.
+    check('queue facts: Auto DJ\'s queued pick is already queued, whoever switched it off', is(qf({ planQueuedId: 'X' }), true, false, false));
+    check('queue facts: a pick queued from the panel is already queued', is(qf({ handIds: ['X'] }), true, false, false));
+    check('queue facts: the pick\'s own timed-out add is asked about, and is not ahead of it',
+      is(qf({ maybeIds: ['X'], handedOff: true }), false, true, false));
+    check('queue facts: the hand-off made for the pick is not a song ahead of it',
+      is(qf({ planQueuedId: 'X', handedOff: true }), true, false, false) && is(qf({ handIds: ['X'], handedOff: true }), true, false, false));
+    check('queue facts: a hand-off for anything else is',
+      is(qf({ handedOff: true }), false, false, true));
+    check('queue facts: another song queued or timed out from the panel is ahead of it',
+      qf({ handIds: ['Y'] }).queuedByHand && qf({ maybeIds: ['Y'] }).queuedByHand && qf({ handIds: ['X', 'Y'] }).queuedByHand);
+    check('queue facts: Up Next and songs sent straight to Spotify are ahead of it',
+      qf({ upNextCount: 1 }).queuedByHand && qf({ waitingCount: 2 }).queuedByHand);
+    check('queue facts: a queued plan pick that is not this one does not make this one queued',
+      !qf({ planQueuedId: 'Q' }).alreadyQueued);
+    check('queue facts: with no pick nothing is already queued, and anything known is ahead', is(qf({ pickId: null, planQueuedId: 'Q', maybeIds: ['Q'] }), false, false, true));
   }
 
   // Today's rules, inlined from SpotifySection.requestOverlayClose.
