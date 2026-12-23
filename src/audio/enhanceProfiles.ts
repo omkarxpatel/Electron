@@ -291,3 +291,45 @@ export function resolveTarget(
     dominant: t >= 0.5 ? pickedId : 'reference',
   };
 }
+
+/**
+ * The match correction for one measurement, in dB per ISO band: how far the
+ * music sits from the target, times `strength`, clamped to ±`ceilingDb`, and
+ * faded out by each band's activity so an empty band is left alone.
+ *
+ * Only shapes are compared, so each curve's level is removed first: the
+ * activity-weighted mean, because an empty band (a codec-lowpassed top
+ * octave, a gap between tracks) at -100 dBFS would otherwise drag the mean
+ * down and skew every other band with it.
+ *
+ * The TARGET's level has to come off over those same bands. Up to v1.5.20 it
+ * did not: targets are mean-zero over all ten, and the top octave is the
+ * steepest part of every one, so with 16 kHz gated (every Spotify stream)
+ * the other nine averaged ~3 dB above zero. Music that matched the target
+ * exactly read as 3 dB short everywhere and was lifted ~1.5 dB in every band,
+ * and that offset ate half of the ±3 dB a band could still be boosted by.
+ */
+export function matchCorrection(
+  target10: ArrayLike<number>,
+  bandDb10: ArrayLike<number>,
+  activity10: ArrayLike<number>,
+  strength: number,
+  ceilingDb: number,
+  out: Float64Array,
+): void {
+  let wSum = 0;
+  let mSum = 0;
+  let tSum = 0;
+  for (let i = 0; i < 10; i++) {
+    mSum += activity10[i] * bandDb10[i];
+    tSum += activity10[i] * target10[i];
+    wSum += activity10[i];
+  }
+  const meanDb = wSum > 1e-3 ? mSum / wSum : 0;
+  const targetMeanDb = wSum > 1e-3 ? tSum / wSum : 0;
+  for (let i = 0; i < 10; i++) {
+    const deviation = (target10[i] - targetMeanDb) - (bandDb10[i] - meanDb);
+    const m = strength * deviation;
+    out[i] = (m < -ceilingDb ? -ceilingDb : m > ceilingDb ? ceilingDb : m) * activity10[i];
+  }
+}

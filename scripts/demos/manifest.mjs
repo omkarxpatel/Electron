@@ -17,10 +17,12 @@
  * exists to fix.
  */
 
-// The main window: everything a full-window shot or the tour shows.
+// The main window: everything a full-window shot or the tour shows. The
+// enhancer is here because every one of them shows the EQ curve it draws.
 const MAIN_WINDOW = [
   'src/App.tsx', 'src/App.css', 'src/index.css',
   'src/components/**', 'src/visualizers/**', 'src/lyrics/**',
+  'src/audio/useAiEnhancer.ts', 'src/audio/enhanceProfiles.ts',
 ];
 const NOTCH = ['src/notch/**', 'notch.html', 'src/components/NotchBridge.tsx'];
 const DJ = ['src/dj/**', 'src/components/Dj*'];

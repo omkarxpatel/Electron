@@ -250,6 +250,48 @@ for (const { name, freqs, q } of LAYOUTS) {
   check(`${name}: compensation beats writing the curve raw`, improvedEverywhere);
 }
 
+console.log('\nMatch correction');
+{
+  const { matchCorrection } = profiles;
+  const ref = ENHANCE_PROFILES.reference;
+  const out = new Float64Array(10);
+  const worst = () => Math.max(...Array.from(out, Math.abs));
+  const ALL = new Array(10).fill(1);
+  // Music already on the target, at an arbitrary absolute level.
+  const onTarget = ref.target10.map((v) => v - 40);
+
+  matchCorrection(ref.target10, onTarget, ALL, ref.strength, ref.ceilingDb, out);
+  check('music on the target asks for nothing', worst() < 1e-9, `worst ${worst().toFixed(3)} dB`);
+
+  // The case every Spotify stream is in: lowpassed around 16 kHz, so the top
+  // band is empty and gated. The other nine are still exactly on target, so
+  // they must still ask for nothing. Comparing a measurement levelled over
+  // the active bands against a target levelled over all ten read them as
+  // ~3 dB short and lifted every band ~1.5 dB.
+  const lowpassed = onTarget.map((v, i) => (i === 9 ? -100 : v));
+  const gated = ALL.map((v, i) => (i === 9 ? 0 : v));
+  matchCorrection(ref.target10, lowpassed, gated, ref.strength, ref.ceilingDb, out);
+  check('a gated top octave does not lift the rest', worst() < 1e-9, `worst ${worst().toFixed(3)} dB`);
+
+  // Same, with the top two bands only partly active.
+  const partial = ALL.map((v, i) => (i === 8 ? 0.4 : i === 9 ? 0.1 : v));
+  matchCorrection(ref.target10, onTarget, partial, ref.strength, ref.ceilingDb, out);
+  check('partly active bands do not shift the rest', worst() < 1e-9, `worst ${worst().toFixed(3)} dB`);
+
+  // A real deviation is still corrected: a mean-zero tilt comes back halved
+  // and inverted at strength 0.5, inside the ceiling.
+  const tilt = [4, 3, 2, 1, 0, 0, -1, -2, -3, -4];
+  matchCorrection(ref.target10, onTarget.map((v, i) => v + tilt[i]), ALL, ref.strength, ref.ceilingDb, out);
+  const want = tilt.map((t) => -ref.strength * t);
+  const err = Math.max(...want.map((w, i) => Math.abs(out[i] - w)));
+  check('a tilt is corrected by strength', err < 1e-9, `worst error ${err.toFixed(3)} dB`);
+
+  // The ceiling holds and an empty band is never touched.
+  matchCorrection(ref.target10, onTarget.map((v, i) => v + tilt[i] * 5), gated, ref.strength, ref.ceilingDb, out);
+  check('corrections stay inside the ceiling', worst() <= ref.ceilingDb + 1e-9, `worst ${worst().toFixed(2)} dB`);
+  check('an empty band is left alone', out[9] === 0, `16 kHz ${out[9]} dB`);
+}
+
 console.log('\nEffects rack targets');
 {
   const { effectTargetsFor } = profiles;

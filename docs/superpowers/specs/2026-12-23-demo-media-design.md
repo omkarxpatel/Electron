@@ -214,8 +214,9 @@ not been run against the real app.
    gate tuned on loud masters, so those bands were skipped. The mix is now
    shelved up at the top, +9 dB at the bottom, and driven 8 dB into a
    look-ahead limiter: -9.0 LUFS, a normal master (`AUDIO.tone` and
-   `AUDIO.master` in `preset.mjs`). The curve became a lift of up to +2 dB
-   at 200 Hz-2 kHz. That is near the enhancer's ±3 dB cap, so the tour
+   `AUDIO.master` in `preset.mjs`). With the enhancer fix below, the curve
+   cuts the boomy lows 2-5 dB and lifts 630 Hz-1.25 kHz about 2 dB. That is
+   near the enhancer's ±3 dB cap, so the tour
    chapter turns Enhance off and on again with the camera pushed in (a new
    `zoom` action) rather than exaggerating anything in the app. The
    track-memory seed now carries the shape and loudness this mix actually
@@ -234,13 +235,15 @@ not been run against the real app.
 5. *DevTools port:* fine.
 6. *Version:* ship it as 1.6.0.
 
-Found on the way and left for Omkar, because it is the enhancer, not the
-demo: the matcher subtracts a mean taken over active bands only, but its
+Found on the way: the matcher subtracts a mean taken over active bands only, but its
 target curve is mean-zeroed over all ten. With only the top octave gated,
 which the code says is every Spotify stream, the other nine read about 3 dB
 under the Reference target on average, so at strength 0.5 a band that
-already matches is lifted about 1.5 dB. It looks like a bug, and
-`check:enhancer` would be the place to pin it.
+already matches is lifted about 1.5 dB. Omkar asked for it fixed:
+`matchCorrection` in `enhanceProfiles.ts` now levels the target over the same
+active bands, and `check:enhancer` pins it (the gated case measured a 1.497 dB
+lift before the fix, 0 after). On the demo mix, the curve went from lifting
+every band to cutting the lows and lifting the mids.
 
 The tour recorder also changed: it records with x264 `ultrafast` and makes
 the small file afterwards. Encoding the final file live repeated 1374 of

@@ -91,11 +91,11 @@ export const AUDIO = {
   // at their own -14 LUFS, 2 kHz and up sat under the enhancer's activity
   // floor (-72 dBFS a band), so it left those bands alone and drew a flat
   // +1 dB under everything else. Driven 8 dB into a limiter (about -9 LUFS,
-  // a normal master) with the top shelved up, it reads 31 Hz to 4 kHz and
-  // draws a real curve: a lift of up to +3 dB around 500 Hz-1 kHz, which is
-  // as far as it ever moves a band. Without the low shelf the lows read thin
-  // too and every band rises together, which photographs as a level change.
-  // Measured by dumping the enhancer's band levels from a capture run.
+  // a normal master) with the top shelved up, it reads 31 Hz to 4 kHz. The
+  // low shelf makes the mix boomy on purpose, so there is something to fix:
+  // AI Enhance cuts the lows 2-5 dB and lifts 630 Hz-1.25 kHz about 2 dB, close
+  // to the ±3 dB it ever moves a band. Measured by dumping the enhancer's band
+  // levels from a capture run.
   tone: {
     lowShelf: { hz: 200, db: 9 },
     highShelf: { hz: 2000, db: 10 },

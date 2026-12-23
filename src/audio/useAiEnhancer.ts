@@ -3,6 +3,7 @@ import { frequenciesFor, qFor, type BandCount } from '../state/eq';
 import {
   ISO_10,
   effectTargetsFor,
+  matchCorrection,
   resolveTarget,
   type EffectTargets,
   type EnhanceProfileId,
@@ -683,9 +684,8 @@ export function useAiEnhancer({
         confidenceSm,
         target10,
       );
-      // Mean over ACTIVE bands only. An empty band (codec-lowpassed top
-      // octave, a gap between tracks) sitting at -100 dBFS would otherwise
-      // drag the mean down and skew every other band's deviation with it.
+      // Mean over ACTIVE bands only, for the effects rack below.
+      // matchCorrection takes the same mean for the EQ.
       let wSum = 0;
       let mSum = 0;
       for (let i = 0; i < 10; i++) {
@@ -701,12 +701,8 @@ export function useAiEnhancer({
       // than instantaneous so it can't chatter on a quiet passage.
       const hold = wSum < SIGNAL_PRESENT_ACTIVITY;
       const applyLoudness = loudnessCompRef.current;
-      for (let i = 0; i < 10; i++) {
-        const observed = bandDbEma[i] - meanDb;
-        const deviation = target10[i] - observed;
-        const match = clamp(strength * deviation, -ceilingDb, ceilingDb) * activity10[i];
-        idealShape10[i] = match + (applyLoudness ? LOUDNESS_PROFILE[i] : 0);
-      }
+      matchCorrection(target10, bandDbEma, activity10, strength, ceilingDb, idealShape10);
+      if (applyLoudness) for (let i = 0; i < 10; i++) idealShape10[i] += LOUDNESS_PROFILE[i];
 
       // ─── 5b. Effects rack targets ───
       // Reuses measurements already taken above. See the AI_WIDTH_* /
