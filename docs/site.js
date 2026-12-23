@@ -1,13 +1,15 @@
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ── The DJ says its line ───────────────────────────────────────────────
-// Once, on load: the words arrive as they would be spoken and the robot's
-// mouth moves until the last one lands. The line is plain text in the HTML,
-// so without this script, or with reduced motion, it simply reads as-is.
+// Once, when it scrolls into view: the words arrive as they would be spoken
+// and the robot's mouth moves until the last one lands. It sits in the DJ
+// section, below the fold, so playing it on load would finish before anyone
+// saw it. The line is plain text in the HTML, so without this script, or
+// with reduced motion, it simply reads as-is.
 (() => {
   const line = document.getElementById('said-line');
-  const bot = document.querySelector('.bot-hero');
-  if (!line || !bot || reduceMotion) return;
+  const bot = document.querySelector('.bot-dj');
+  if (!line || !bot || reduceMotion || !('IntersectionObserver' in window)) return;
   // Split on ordinary spaces only: the non-breaking ones keep "RÜFÜS DU SOL"
   // and "18 BPM up" together, as a word each.
   const words = line.textContent.split(' ');
@@ -19,11 +21,20 @@ const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').match
     span.textContent = word;
     line.append(span, i < words.length - 1 ? ' ' : '');
   });
-  line.closest('.said').classList.add('is-saying');
-  bot.classList.add('is-talking');
+  // Hidden and held from the start, so the words don't show, vanish and
+  // then arrive again when it plays.
+  const said = line.closest('.said');
+  said.classList.add('is-saying', 'is-waiting');
   // Matches the CSS: 250 ms lead-in, 120 ms a word, 420 ms for the last to settle.
   const doneMs = 250 + words.length * 120 + 420;
-  setTimeout(() => bot.classList.remove('is-talking'), doneMs);
+  const seen = new IntersectionObserver((entries) => {
+    if (!entries.some((e) => e.isIntersecting)) return;
+    seen.disconnect();
+    said.classList.remove('is-waiting');
+    bot.classList.add('is-talking');
+    setTimeout(() => bot.classList.remove('is-talking'), doneMs);
+  }, { threshold: 0.6 });
+  seen.observe(line);
 })();
 
 // ── Video play / pause ─────────────────────────────────────────────────

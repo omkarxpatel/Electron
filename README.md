@@ -1,16 +1,16 @@
 # Electron
 
-> **An AI DJ, equalizer and visualizer for Spotify, on your Mac.**
+> **An equalizer, visualizer and AI DJ for Spotify, on your Mac.**
 
 [![Latest release](https://img.shields.io/github/v/release/omkarxpatel/Electron?label=latest&color=3cc8f0)](https://github.com/omkarxpatel/Electron/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS-11%2B-555?logo=apple)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-555)](#license)
 
-Electron picks the next song from your Spotify playlist, mixes into it, and tells you why it chose it. It also runs your Mac's audio through its own equalizer and tunes it to whatever is playing, and draws the music as it goes.
+Electron runs your Mac's audio through its own equalizer, tunes it to whatever is playing, and draws the music as it goes. Its AI DJ can also pick the next song from your Spotify playlist, mix into it, and tell you why it chose it.
 
 Everything runs on your Mac: no servers, no accounts, no telemetry. You bring your own Spotify Client ID.
 
-<img alt="The expanded DJ view: Rendezvous playing with three by Cult Member up next and a fit score of 64, the AI DJ speaking its line, a live plot of the AI's EQ over the music, and the reasons for the pick on the right" src="docs/media/dj-stage.jpg" />
+<img alt="The main window: the 31-band EQ with AI Enhance's curve over the measured spectrum, the tone knobs and output meter, a playlist with synced lyrics, and the particle visualizer" src="docs/media/hero.png" />
 
 > The **[product site](https://omkarxpatel.github.io/Electron/)** has the same thing with video.
 
@@ -38,8 +38,6 @@ Everything runs on your Mac: no servers, no accounts, no telemetry. You bring yo
 
 ### AI Enhance
 
-<img alt="The main window: the 31-band EQ with AI Enhance's curve over the measured spectrum, the tone knobs and output meter, a playlist with synced lyrics, and the particle visualizer" src="docs/media/hero.png" />
-
 With AI Enhance on, the app measures the balance of the song that's playing and moves the EQ toward a target curve, so you don't have to set one for every track.
 
 - **A target to aim for.** Auto picks from what it hears, or you choose Reference, Electronic, Acoustic, Vocal or Rock.
@@ -61,6 +59,8 @@ The manual tools are all still there:
 - Output meters in dBFS with peak hold. The top segments turn white past 0 dBFS, where macOS starts clipping.
 
 ### The AI DJ
+
+<img alt="The expanded DJ view: Rendezvous playing with three by Cult Member up next and a fit score of 64, the AI DJ speaking its line, a live plot of the AI's EQ over the music, and the reasons for the pick on the right" src="docs/media/dj-stage.jpg" />
 
 Open the DJ view from the library panel and turn on **Auto DJ**. Point it at a playlist or a folder, and:
 

@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Electron: an AI DJ, equalizer and visualizer for Spotify on macOS</title>
-<meta name="description" content="Electron is a free Mac app that picks the next song from your Spotify playlist, mixes into it and tells you why, tunes a system-wide EQ to each song, and draws the music as it plays. Runs on your Mac, no servers.">
+<title>Electron: an equalizer, visualizer and AI DJ for Spotify on macOS</title>
+<meta name="description" content="Electron is a free Mac app that runs your audio through a system-wide EQ, tunes it to each song, and draws the music as it plays. Its AI DJ picks the next song from your Spotify playlist, mixes into it and tells you why. Runs on your Mac, no servers.">
 <meta name="theme-color" content="#0f1720">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Unbounded:wght@500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="site.css">
-<meta property="og:title" content="Electron: an AI DJ, equalizer and visualizer for Spotify on macOS">
-<meta property="og:description" content="Picks the next song, mixes into it and tells you why. Tunes the EQ to each song. Free, local, macOS.">
+<meta property="og:title" content="Electron: an equalizer, visualizer and AI DJ for Spotify on macOS">
+<meta property="og:description" content="Tunes a system-wide EQ to each song and draws the music as it plays. An AI DJ picks the next song and mixes into it. Free, local, macOS.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="media/hero.jpg">
 </head>
@@ -74,29 +74,11 @@
 <!-- ── Hero ─────────────────────────────────────────────────────────── -->
 <header class="hero" id="top">
   <div class="wrap">
-    <div class="speaker">
-      <!-- The mouth is drawn here rather than in the symbol so the page can
-           animate it while the line below is "spoken". -->
-      <svg class="bot bot-hero" viewBox="0 0 120 140" role="img" aria-label="The AI DJ">
-        <ellipse cx="60" cy="134" rx="30" ry="4" fill="#000" opacity="0.3" />
-        <use href="#bot" />
-        <g class="bot-mouth">
-          <rect x="48" y="73" width="3" height="7" rx="1.5" />
-          <rect x="53" y="73" width="3" height="7" rx="1.5" />
-          <rect x="58" y="73" width="3" height="7" rx="1.5" />
-          <rect x="63" y="73" width="3" height="7" rx="1.5" />
-          <rect x="68" y="73" width="3" height="7" rx="1.5" />
-        </g>
-      </svg>
-      <blockquote class="said">
-        <p id="said-line">“Next, Rendezvous by RÜFÜS&nbsp;DU&nbsp;SOL: same key, a big step, 18&nbsp;BPM&nbsp;up.”</p>
-      </blockquote>
-    </div>
+    <h1>An equalizer, visualizer and AI DJ for Spotify, on your Mac.</h1>
 
     <div class="hero-body">
       <div class="hero-intro">
-        <h1>An AI DJ, equalizer and visualizer for Spotify, on your Mac.</h1>
-        <p class="lede">That line is the DJ talking, between two songs in a real mix. Electron picks the next song from your playlist, mixes into it, and tells you why it chose it. It also tunes a system-wide EQ to whatever is playing, and draws the music as it goes.</p>
+        <p class="lede">Electron runs your Mac's audio through its own equalizer, tunes it to whatever is playing, and draws the music as it goes. Its AI DJ can also pick the next song from your playlist, mix into it, and tell you why it chose it.</p>
         <div class="cta">
           <a class="btn" href="https://github.com/omkarxpatel/Electron/releases/latest">Download for macOS</a>
           <a class="btn btn-ghost" href="#install">How to install</a>
@@ -162,6 +144,25 @@
 <!-- ── The DJ ───────────────────────────────────────────────────────── -->
 <section class="band band-alt" id="dj">
   <div class="wrap">
+    <div class="speaker">
+      <!-- The mouth is drawn here rather than in the symbol so the page can
+           animate it while the line beside it is "spoken". -->
+      <svg class="bot bot-dj" viewBox="0 0 120 140" role="img" aria-label="The AI DJ">
+        <ellipse cx="60" cy="134" rx="30" ry="4" fill="#000" opacity="0.3" />
+        <use href="#bot" />
+        <g class="bot-mouth">
+          <rect x="48" y="73" width="3" height="7" rx="1.5" />
+          <rect x="53" y="73" width="3" height="7" rx="1.5" />
+          <rect x="58" y="73" width="3" height="7" rx="1.5" />
+          <rect x="63" y="73" width="3" height="7" rx="1.5" />
+          <rect x="68" y="73" width="3" height="7" rx="1.5" />
+        </g>
+      </svg>
+      <blockquote class="said">
+        <p id="said-line">“Next, Rendezvous by RÜFÜS&nbsp;DU&nbsp;SOL: same key, a big step, 18&nbsp;BPM&nbsp;up.”</p>
+      </blockquote>
+    </div>
+
     <div class="split">
       <div class="prose">
         <h2>It picks the next song, and says why</h2>
@@ -176,7 +177,7 @@
           </video>
           <button class="vid-toggle" type="button">Pause</button>
         </div>
-        <figcaption>The changeover the line at the top came from, muted here. The DJ picked the song, chose a fade, and said why.</figcaption>
+        <figcaption>The changeover that line came from, muted here. The DJ picked the song, chose a fade, and said why.</figcaption>
       </figure>
     </div>
 

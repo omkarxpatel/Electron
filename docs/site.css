@@ -139,12 +139,15 @@ h2,
   margin: 0;
 }
 
+/* The headline takes the size the DJ's quote had when it opened the page:
+   the app leads with the EQ and the visuals, and the DJ is one part of it. */
 h1 {
-  font-weight: 600;
-  font-size: clamp(22px, 2vw, 27px);
-  line-height: 1.25;
-  margin-bottom: 18px;
-  max-width: 24ch;
+  font-weight: 500;
+  font-size: clamp(27px, 4.3vw, 56px);
+  line-height: 1.13;
+  letter-spacing: -0.02em;
+  max-width: 23ch;
+  text-wrap: balance;
 }
 
 h2 {
@@ -286,7 +289,7 @@ h3 {
 /* ── Hero ────────────────────────────────────────────────────────────── */
 
 .hero {
-  /* One light on the stage, behind the DJ. */
+  /* One light on the stage, behind the headline. */
   background:
     radial-gradient(560px 380px at 9% 18%, rgba(60, 200, 240, 0.13), transparent 70%),
     var(--booth);
@@ -298,9 +301,10 @@ h3 {
   grid-template-columns: auto minmax(0, 1fr);
   gap: clamp(18px, 3vw, 36px);
   align-items: center;
+  margin-bottom: clamp(36px, 5vw, 64px);
 }
 
-.bot-hero {
+.bot-dj {
   width: clamp(76px, 10vw, 128px);
   height: auto;
 }
@@ -351,7 +355,7 @@ h3 {
   max-width: 52ch;
 }
 
-/* The DJ speaks its line once on load: the words arrive as they would be
+/* The DJ speaks its line once, in view: the words arrive as they would be
    said and the robot's mouth moves until the last one lands. */
 .said.is-saying .w {
   opacity: 0;
@@ -359,19 +363,25 @@ h3 {
   animation-delay: calc(var(--i) * 120ms + 250ms);
 }
 
+/* Held, words hidden, until the line scrolls into view. A paused animation
+   does not run down its delay either. */
+.said.is-waiting .w {
+  animation-play-state: paused;
+}
+
 @keyframes word-in {
   from { opacity: 0; filter: blur(3px); }
   to { opacity: 1; filter: blur(0); }
 }
 
-.bot-hero.is-talking .bot-mouth rect {
+.bot-dj.is-talking .bot-mouth rect {
   animation: talk 0.3s ease-in-out infinite alternate;
 }
 
-.bot-hero.is-talking .bot-mouth rect:nth-child(2) { animation-delay: -0.1s; }
-.bot-hero.is-talking .bot-mouth rect:nth-child(3) { animation-delay: -0.2s; }
-.bot-hero.is-talking .bot-mouth rect:nth-child(4) { animation-delay: -0.05s; }
-.bot-hero.is-talking .bot-mouth rect:nth-child(5) { animation-delay: -0.15s; }
+.bot-dj.is-talking .bot-mouth rect:nth-child(2) { animation-delay: -0.1s; }
+.bot-dj.is-talking .bot-mouth rect:nth-child(3) { animation-delay: -0.2s; }
+.bot-dj.is-talking .bot-mouth rect:nth-child(4) { animation-delay: -0.05s; }
+.bot-dj.is-talking .bot-mouth rect:nth-child(5) { animation-delay: -0.15s; }
 
 @keyframes talk {
   from { transform: scaleY(0.25); }
@@ -951,7 +961,7 @@ td {
     gap: 12px;
   }
 
-  .bot-hero {
+  .bot-dj {
     width: 64px;
   }
 }
@@ -962,7 +972,7 @@ td {
   }
 
   .said.is-saying .w,
-  .bot-hero.is-talking .bot-mouth rect {
+  .bot-dj.is-talking .bot-mouth rect {
     animation: none;
     opacity: 1;
   }
