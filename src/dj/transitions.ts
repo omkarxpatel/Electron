@@ -14,6 +14,8 @@
  * it under plain node: keep it import-free (`import type` is fine).
  */
 
+import type { LaneOwner } from './mixControls';
+
 export type TransitionStyle = 'fade' | 'filter' | 'echo';
 export type TransitionChoice = 'auto' | TransitionStyle | 'off';
 
@@ -280,6 +282,27 @@ export function seamLanesAt(seam: SeamInfo | null, t: number): LaneValues {
   if (t < switchAt) return plannedLaneValues(plan, t - switchAt);
   const end = plannedLaneValues(plan, -1e-6);
   return { dry: end.dry, cutoffHz: end.cutoffHz, send: plannedLaneValues(plan, t - switchAt).send };
+}
+
+/**
+ * What the handover view draws ahead of now on one lane, given who owns it:
+ * `planned` is `seamLanesAt` at that instant, `live` the lane's AudioParam
+ * now. A number rather than a LaneValues: it runs for every lane at every
+ * 2 px of every frame.
+ *
+ * Only a lane the AI owns follows the plan. A pad held when the seam was
+ * scheduled is skipped by it, outro and intro both, and let go during the
+ * outro it is idle, not the AI's: drawn from the plan, it showed a sweep the
+ * stage was never going to play. Idle is always rest otherwise too, because
+ * scheduling turns every idle lane the style drives into the AI's and the
+ * plan holds the others at rest. A hand lane stays where the hand has it.
+ * The volume lane is never skipped, so it is always the plan.
+ */
+export function laneAhead(lane: SeamLane, owner: LaneOwner['kind'], planned: LaneValues, live: number): number {
+  if (lane === 'volume') return planned.dry;
+  if (owner === 'hand') return live;
+  if (lane === 'filter') return owner === 'ai' ? planned.cutoffHz : REST_LANES.cutoffHz;
+  return owner === 'ai' ? planned.send : REST_LANES.send;
 }
 
 /**

@@ -1645,13 +1645,21 @@ export function useDjSession(options: {
     () => ({
       get current() {
         const s = seamRef.current;
-        if (s) return { plan: s.plan, switchAt: s.switchAt, introAt: s.introAt };
+        if (s) {
+          // Scheduled on a stage that has since been rebuilt: its times are
+          // the old AudioContext's, and against the new one's clock, which
+          // starts again near 0, the view drew rest under a "switch in
+          // 29:59" until the drift check or stageLost caught up. As
+          // rampingIntro does for the finished seam.
+          if (s.nodes !== null && s.nodes !== transitionRef.current) return null;
+          return { plan: s.plan, switchAt: s.switchAt, introAt: s.introAt };
+        }
         // The last seam, until its intro has finished.
         const f = rampingIntro();
         return f ? { plan: f.plan, switchAt: f.switchAt, introAt: f.introAt } : null;
       },
     }),
-    [rampingIntro],
+    [rampingIntro, transitionRef],
   );
 
   return useMemo<DjSession>(() => ({

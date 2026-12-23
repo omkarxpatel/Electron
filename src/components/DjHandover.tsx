@@ -4,7 +4,15 @@ import type { LaneOwner } from '../dj/mixControls';
 import type { MixControls } from '../dj/useMixControls';
 import type { DjSession } from '../dj/useDjSession';
 import type { DjPick } from '../dj/useDjSuggestions';
-import { ECHO_SEND_OPEN, FILTER_REST_HZ, FILTER_SWEPT_HZ, seamLanesAt, switchInMs } from '../dj/transitions';
+import {
+  ECHO_SEND_OPEN,
+  FILTER_REST_HZ,
+  FILTER_SWEPT_HZ,
+  laneAhead,
+  seamLanesAt,
+  switchInMs,
+  type SeamLane,
+} from '../dj/transitions';
 import { formatDuration } from '../shared/format';
 import { rgbaOf, type AtWorkSources } from './DjAtWork';
 import './DjMix.css';
@@ -61,6 +69,21 @@ const FUTURE_STEP_PX = 2;
 const AI_RGBA = (a: number) => `rgba(73, 214, 255, ${a})`;
 const IDLE_RGBA = (a: number) => `rgba(255, 255, 255, ${a * 0.55})`;
 const FONT = '-apple-system, system-ui, sans-serif';
+const LANE_FONT = `9.5px ${FONT}`;
+const FOOT_FONT = `9.5px ${FONT}`;
+const NO_PICK_FONT = `12px ${FONT}`;
+const FIT_FONT = `700 15px ${FONT}`;
+const FIT_LABEL_FONT = `600 9px ${FONT}`;
+const HEAD_FONT = `600 10px ${FONT}`;
+const CHIP_FONT = `600 8.5px ${FONT}`;
+const CHIP_FONT_SMALL = `600 7.5px ${FONT}`;
+const FOOT_STRONG = 'rgba(255, 255, 255, 0.75)';
+const FOOT_SCALE = 'rgba(255, 255, 255, 0.5)';
+const FOOT_NOW = 'rgba(255, 255, 255, 0.45)';
+const SCALE_TEXT = `${SCALE_BEATS} beats`;
+const NO_DASH: number[] = [];
+const AHEAD_DASH = [3, 3];
+const HOLLOW_DASH = [2, 2];
 
 // ── History ─────────
 
@@ -78,7 +101,7 @@ const makeRing = (cols: number): Ring => ({
   size: 0,
 });
 
-function pushRing(r: Ring, t: number, values: readonly number[]): void {
+function pushRing(r: Ring, t: number, values: ArrayLike<number>): void {
   r.t[r.head] = t;
   for (let c = 0; c < values.length; c++) r.cols[c][r.head] = values[c];
   r.head = (r.head + 1) % RING_POINTS;
@@ -106,6 +129,18 @@ const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 const LOG_SWEEP = Math.log(FILTER_SWEPT_HZ / FILTER_REST_HZ);
 const cutoffNorm = (hz: number) => clamp01(Math.log(Math.max(FILTER_REST_HZ, hz) / FILTER_REST_HZ) / LOG_SWEEP);
 const echoBuf = new Float32Array(256);
+
+/** The three lanes, top to bottom: name, which seam lane, how a value maps
+ *  to 0..1 of the lane's height, and its ring columns. */
+const LANE_NAMES = ['Volume', 'Filter', 'Echo'] as const;
+const LANE_KEYS: readonly SeamLane[] = ['volume', 'filter', 'echo'];
+const LANE_NORM: ReadonlyArray<(v: number) => number> = [
+  (v) => v, // dry gain is already 0..1
+  cutoffNorm,
+  (v) => v / ECHO_SEND_OPEN,
+];
+const VALUE_COLS = [C_DRY, C_CUTOFF, C_SEND] as const;
+const OWNER_COLS = [C_OWN_VOLUME, C_OWN_FILTER, C_OWN_ECHO] as const;
 
 /** The clock everything here is drawn against. The stage's, because the
  *  seam's switch and intro are AudioContext seconds; the loudness tap shares
@@ -188,14 +223,9 @@ export function DjHandover(props: Props) {
       anchor = { progressMs: NaN, durationMs: NaN, at: 0 };
     };
 
-    const ownerCodes = (): [number, number, number] => {
-      const s = propsRef.current.mix.state;
-      return [
-        s.seam.kind !== 'none' ? OWNER_CODE.ai : OWNER_CODE.idle,
-        OWNER_CODE[s.lanes.filter.kind],
-        OWNER_CODE[s.lanes.echo.kind],
-      ];
-    };
+    // One row of each ring, reused for every sample.
+    const loudRow = new Float64Array(1);
+    const laneRow = new Float64Array(LANE_COLS);
 
     // ── Sampling ──
     const sample = (): void => {
@@ -212,7 +242,8 @@ export function DjHandover(props: Props) {
       // -Infinity for the first 3 s after every reset: kept as a break in
       // the line, not a point, or the path would run off to infinity.
       const lufs = sources.loudnessTapRef.current?.meter.shortTermLufs() ?? NaN;
-      pushRing(loud, t, [Number.isFinite(lufs) ? lufs : NaN]);
+      loudRow[0] = Number.isFinite(lufs) ? lufs : NaN;
+      pushRing(loud, t, loudRow);
       const n = sources.transitionRef.current;
       if (!n) return;
       n.echoTap.getFloatTimeDomainData(echoBuf);
@@ -223,7 +254,15 @@ export function DjHandover(props: Props) {
       const echoDb = 10 * Math.log10(sum / echoBuf.length + 1e-12) + sources.compensationDbRef.current;
       // AudioParam.value is what the audio thread computed last quantum,
       // automation included: what the stage did, not what was asked of it.
-      pushRing(lanes, t, [n.dry.gain.value, n.filter.frequency.value, n.send.gain.value, echoDb, ...ownerCodes()]);
+      const ms = propsRef.current.mix.state;
+      laneRow[C_DRY] = n.dry.gain.value;
+      laneRow[C_CUTOFF] = n.filter.frequency.value;
+      laneRow[C_SEND] = n.send.gain.value;
+      laneRow[C_ECHO_DB] = echoDb;
+      laneRow[C_OWN_VOLUME] = ms.seam.kind !== 'none' ? OWNER_CODE.ai : OWNER_CODE.idle;
+      laneRow[C_OWN_FILTER] = OWNER_CODE[ms.lanes.filter.kind];
+      laneRow[C_OWN_ECHO] = OWNER_CODE[ms.lanes.echo.kind];
+      pushRing(lanes, t, laneRow);
     };
     const sampler = window.setInterval(sample, SAMPLE_MS);
 
@@ -249,15 +288,136 @@ export function DjHandover(props: Props) {
       schedule();
     };
 
-    const ownerColour = (code: number): ((a: number) => string) =>
-      code === OWNER_CODE.ai ? AI_RGBA : code === OWNER_CODE.hand ? bright : IDLE_RGBA;
+    // ── Made once, used every frame ──
+    // The loop runs at up to 30 fps and builds nothing per point, and
+    // nothing per frame it can avoid: the open app already spends about
+    // 5 ms of main thread a frame that nobody has accounted for. Geometry is
+    // set at the top of each draw and read by these helpers, rather than the
+    // helpers being made afresh each frame around it.
+    let fNow = 0;
+    let fNowX = 0;
+    let fPxPerS = 1;
+    let fLanesTop = 0;
+    let fLaneH = 6;
+    let fBandBot = 0;
+    let fBandH = 16;
+    const xOf = (t: number): number => fNowX + (t - fNow) * fPxPerS;
+    const laneTop = (i: number): number => fLanesTop + i * (fLaneH + LANE_GAP_PX);
+    const laneY = (i: number, v: number): number => laneTop(i) + fLaneH - 1 - clamp01(v) * (fLaneH - 2);
+    const lufsY = (l: number): number =>
+      fBandBot - clamp01((l - LUFS_FLOOR) / (LUFS_CEIL - LUFS_FLOOR)) * (fBandH - 2);
+
+    // Styles that change only with the album accent, rebuilt with it.
+    const pastStroke = ['', '', '']; // by owner code
+    const aheadStroke = ['', '', ''];
+    let loudStroke = '';
+    let fitFill = '';
+    let chipFill = '';
+    let chipStroke = '';
+    let chipText = '';
+    let loudFill: CanvasGradient | null = null;
+    let loudFillTop = NaN;
+    let loudFillBot = NaN;
+    const refreshColours = (): void => {
+      const cs = getComputedStyle(canvas);
+      accent = rgbaOf(ctx, cs.getPropertyValue('--accent').trim());
+      bright = rgbaOf(ctx, cs.getPropertyValue('--accent-bright').trim());
+      pastStroke[OWNER_CODE.idle] = IDLE_RGBA(0.95);
+      pastStroke[OWNER_CODE.ai] = AI_RGBA(0.95);
+      pastStroke[OWNER_CODE.hand] = bright(0.95);
+      aheadStroke[OWNER_CODE.idle] = IDLE_RGBA(0.75);
+      aheadStroke[OWNER_CODE.ai] = AI_RGBA(0.75);
+      aheadStroke[OWNER_CODE.hand] = bright(0.75);
+      loudStroke = bright(0.85);
+      fitFill = bright(0.95);
+      chipFill = accent(0.18);
+      chipStroke = accent(0.6);
+      chipText = bright(1);
+      loudFill = null;
+    };
+
+    // measureText returns a new TextMetrics on every call, so widths are
+    // kept, one cache per font.
+    const footWidths = new Map<string, number>();
+    const fitWidths = new Map<string, number>();
+    const widthIn = (cache: Map<string, number>, text: string): number => {
+      let v = cache.get(text);
+      if (v === undefined) {
+        if (cache.size >= 64) cache.clear();
+        v = ctx.measureText(text).width;
+        cache.set(text, v);
+      }
+      return v;
+    };
+    let fitFor: number | null | undefined;
+    let fitText = '';
+    let fitLabelW = NaN;
+    let switchSecs = NaN;
+    let switchText = '';
+
+    // The lanes ahead, one y per FUTURE_STEP_PX, filled in a single pass so
+    // the plan is worked out once per step for all three lanes.
+    const aheadY = [new Float32Array(0), new Float32Array(0), new Float32Array(0)];
+    const aheadOwner: OwnerKind[] = ['idle', 'idle', 'idle'];
+    const aheadLive = new Float64Array(3);
+
+    /** One run of joined loudness samples, ring positions [from, to),
+     *  filled and then stroked straight off the ring. */
+    const drawLoudRun = (from: number, to: number): void => {
+      if (to - from < 2 || !loudFill) return;
+      ctx.beginPath();
+      ctx.moveTo(xOf(loud.t[ringAt(loud, from)]), fBandBot);
+      for (let k = from; k < to; k++) {
+        const i = ringAt(loud, k);
+        ctx.lineTo(xOf(loud.t[i]), lufsY(loud.cols[0][i]));
+      }
+      ctx.lineTo(xOf(loud.t[ringAt(loud, to - 1)]), fBandBot);
+      ctx.closePath();
+      ctx.fillStyle = loudFill;
+      ctx.fill();
+      ctx.beginPath();
+      for (let k = from; k < to; k++) {
+        const i = ringAt(loud, k);
+        if (k === from) ctx.moveTo(xOf(loud.t[i]), lufsY(loud.cols[0][i]));
+        else ctx.lineTo(xOf(loud.t[i]), lufsY(loud.cols[0][i]));
+      }
+      ctx.strokeStyle = loudStroke;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+    };
+
+    let tailOpen = false;
+    let tailX = 0;
+    const closeTail = (): void => {
+      if (!tailOpen) return;
+      ctx.lineTo(tailX, laneY(2, 0));
+      ctx.closePath();
+      ctx.fill();
+      tailOpen = false;
+    };
+
+    // The foot's labels placed so far this frame, as lo, hi pairs.
+    const taken = new Float64Array(12);
+    let takenN = 0;
+    const footLabel = (text: string, x: number, align: CanvasTextAlign, style: string, footY: number): void => {
+      const tw = widthIn(footWidths, text);
+      const x0 = align === 'left' ? x : align === 'right' ? x - tw : x - tw / 2;
+      const lo = Math.max(0, Math.min(w - tw, x0));
+      const hi = lo + tw;
+      for (let j = 0; j < takenN; j += 2) if (lo < taken[j + 1] + 6 && hi > taken[j] - 6) return;
+      if (takenN < taken.length) {
+        taken[takenN++] = lo;
+        taken[takenN++] = hi;
+      }
+      ctx.textAlign = 'left';
+      ctx.fillStyle = style;
+      ctx.fillText(text, lo, footY);
+    };
 
     const draw = (frameNow: number): void => {
       if (w <= 0 || h <= 0) return;
       if (frameNow - coloursAt > 1000) {
-        const cs = getComputedStyle(canvas);
-        accent = rgbaOf(ctx, cs.getPropertyValue('--accent').trim());
-        bright = rgbaOf(ctx, cs.getPropertyValue('--accent-bright').trim());
+        refreshColours();
         coloursAt = frameNow;
       }
       const p = propsRef.current;
@@ -285,31 +445,31 @@ export function DjHandover(props: Props) {
 
       const pxPerS = w / WINDOW_S;
       const nowX = PAST_S * pxPerS;
-      const xOf = (t: number) => nowX + (t - now) * pxPerS;
       const tMin = now - PAST_S - 1;
 
       const bandTop = HEAD_PX;
       const lanesBot = h - FOOT_PX;
       const bandH = Math.max(16, Math.round((lanesBot - bandTop) * 0.4));
       const bandBot = bandTop + bandH;
-      const lanesTop = bandBot + 6;
-      const laneH = Math.max(6, (lanesBot - lanesTop - 2 * LANE_GAP_PX) / 3);
-      const laneTop = (i: number) => lanesTop + i * (laneH + LANE_GAP_PX);
-      const laneY = (i: number, v: number) => laneTop(i) + laneH - 1 - clamp01(v) * (laneH - 2);
-      const lufsY = (l: number) => bandBot - clamp01((l - LUFS_FLOOR) / (LUFS_CEIL - LUFS_FLOOR)) * (bandH - 2);
+      fNow = now;
+      fNowX = nowX;
+      fPxPerS = pxPerS;
+      fBandBot = bandBot;
+      fBandH = bandH;
+      fLanesTop = bandBot + 6;
+      fLaneH = Math.max(6, (lanesBot - fLanesTop - 2 * LANE_GAP_PX) / 3);
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      ctx.setLineDash([]);
+      ctx.setLineDash(NO_DASH);
       ctx.textBaseline = 'alphabetic';
 
       // ── lane wells and names ──
-      const LANE_NAMES = ['Volume', 'Filter', 'Echo'];
-      ctx.font = `9.5px ${FONT}`;
+      ctx.font = LANE_FONT;
       ctx.textAlign = 'left';
       for (let i = 0; i < 3; i++) {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
-        ctx.fillRect(0, laneTop(i), w, laneH);
+        ctx.fillRect(0, laneTop(i), w, fLaneH);
         ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
         ctx.fillText(LANE_NAMES[i], 4, laneTop(i) + 10);
       }
@@ -317,11 +477,14 @@ export function DjHandover(props: Props) {
       ctx.fillRect(0, bandBot, w, 1);
 
       // ── the playing song's loudness, as it was ──
-      const g = ctx.createLinearGradient(0, bandTop, 0, bandBot);
-      g.addColorStop(0, accent(0.5));
-      g.addColorStop(1, accent(0.06));
-      const runs: Array<Array<[number, number]>> = [];
-      let run: Array<[number, number]> = [];
+      if (!loudFill || loudFillTop !== bandTop || loudFillBot !== bandBot) {
+        loudFill = ctx.createLinearGradient(0, bandTop, 0, bandBot);
+        loudFill.addColorStop(0, accent(0.5));
+        loudFill.addColorStop(1, accent(0.06));
+        loudFillTop = bandTop;
+        loudFillBot = bandBot;
+      }
+      let runFrom = -1;
       let prevT = -Infinity;
       for (let k = 0; k < loud.size; k++) {
         const i = ringAt(loud, k);
@@ -329,51 +492,20 @@ export function DjHandover(props: Props) {
         const v = loud.cols[0][i];
         if (t < tMin) continue;
         if (!Number.isFinite(v) || t - prevT > GAP_S) {
-          if (run.length > 1) runs.push(run);
-          run = [];
+          if (runFrom >= 0) drawLoudRun(runFrom, k);
+          runFrom = -1;
         }
         prevT = t;
-        if (Number.isFinite(v)) run.push([xOf(t), lufsY(v)]);
+        if (Number.isFinite(v) && runFrom < 0) runFrom = k;
       }
-      if (run.length > 1) runs.push(run);
-      for (const r of runs) {
-        ctx.beginPath();
-        ctx.moveTo(r[0][0], bandBot);
-        for (const [x, y] of r) ctx.lineTo(x, y);
-        ctx.lineTo(r[r.length - 1][0], bandBot);
-        ctx.closePath();
-        ctx.fillStyle = g;
-        ctx.fill();
-        ctx.beginPath();
-        ctx.moveTo(r[0][0], r[0][1]);
-        for (const [x, y] of r) ctx.lineTo(x, y);
-        ctx.strokeStyle = bright(0.85);
-        ctx.lineWidth = 1.25;
-        ctx.stroke();
-      }
+      if (runFrom >= 0) drawLoudRun(runFrom, loud.size);
 
       // ── lanes: the past as sampled ──
-      const laneValue = [
-        (v: number) => v, // dry gain is already 0..1
-        cutoffNorm,
-        (v: number) => v / ECHO_SEND_OPEN,
-      ];
-      const valueCols = [C_DRY, C_CUTOFF, C_SEND];
-      const ownerCols = [C_OWN_VOLUME, C_OWN_FILTER, C_OWN_ECHO];
-
       // The echo's measured tail under its send line, so the repeats that
       // ring on after the send closes show as the sound they are.
       ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
       prevT = -Infinity;
-      let tailOpen = false;
-      let tailX = 0;
-      const closeTail = () => {
-        if (!tailOpen) return;
-        ctx.lineTo(tailX, laneY(2, 0));
-        ctx.closePath();
-        ctx.fill();
-        tailOpen = false;
-      };
+      tailOpen = false;
       for (let k = 0; k < lanes.size; k++) {
         const i = ringAt(lanes, k);
         const t = lanes.t[i];
@@ -402,8 +534,8 @@ export function DjHandover(props: Props) {
           const t = lanes.t[i];
           if (t < tMin) continue;
           const x = xOf(t);
-          const y = laneY(lane, laneValue[lane](lanes.cols[valueCols[lane]][i]));
-          const o = lanes.cols[ownerCols[lane]][i];
+          const y = laneY(lane, LANE_NORM[lane](lanes.cols[VALUE_COLS[lane]][i]));
+          const o = lanes.cols[OWNER_COLS[lane]][i];
           if (open && t - prevT > GAP_S) {
             ctx.stroke();
             open = false;
@@ -411,7 +543,7 @@ export function DjHandover(props: Props) {
           prevT = t;
           if (!open) {
             ctx.beginPath();
-            ctx.strokeStyle = ownerColour(o)(0.95);
+            ctx.strokeStyle = pastStroke[o];
             ctx.moveTo(x, y);
             open = true;
             owner = o;
@@ -421,7 +553,7 @@ export function DjHandover(props: Props) {
             ctx.lineTo(x, y);
             ctx.stroke();
             ctx.beginPath();
-            ctx.strokeStyle = ownerColour(o)(0.95);
+            ctx.strokeStyle = pastStroke[o];
             ctx.moveTo(x, y);
             owner = o;
           } else {
@@ -433,33 +565,39 @@ export function DjHandover(props: Props) {
 
       // ── lanes: the future as scheduled ──
       // Only with a stage: without one nothing is scheduled on anything.
+      // Each lane follows the plan only while the AI owns it (laneAhead): a
+      // lane the hand holds stays where it is now, and a pad lane the seam
+      // skipped and the hand has since let go is at rest, not the AI's.
       if (n) {
         const s = p.mix.state;
-        const owners: OwnerKind[] = [s.seam.kind !== 'none' ? 'ai' : 'idle', s.lanes.filter.kind, s.lanes.echo.kind];
-        // A lane the hand holds is skipped by the seam and held by the hand,
-        // so it stays where it is now rather than following the AI's plan.
-        const held = [NaN, n.filter.frequency.value, n.send.gain.value];
-        ctx.setLineDash([3, 3]);
+        aheadOwner[0] = s.seam.kind !== 'none' ? 'ai' : 'idle';
+        aheadOwner[1] = s.lanes.filter.kind;
+        aheadOwner[2] = s.lanes.echo.kind;
+        aheadLive[1] = n.filter.frequency.value;
+        aheadLive[2] = n.send.gain.value;
+        const cap = Math.ceil(w / FUTURE_STEP_PX) + 3;
+        if (aheadY[0].length < cap) for (let lane = 0; lane < 3; lane++) aheadY[lane] = new Float32Array(cap * 2);
+        let steps = 0;
+        for (let x = nowX; x <= w + FUTURE_STEP_PX && steps < aheadY[0].length; x += FUTURE_STEP_PX) {
+          const lv = seamLanesAt(seam, now + (x - nowX) / pxPerS);
+          for (let lane = 0; lane < 3; lane++) {
+            const v = laneAhead(LANE_KEYS[lane], aheadOwner[lane], lv, aheadLive[lane]);
+            aheadY[lane][steps] = laneY(lane, LANE_NORM[lane](v));
+          }
+          steps++;
+        }
+        ctx.setLineDash(AHEAD_DASH);
         for (let lane = 0; lane < 3; lane++) {
+          const ys = aheadY[lane];
           ctx.beginPath();
-          ctx.strokeStyle = ownerColour(OWNER_CODE[owners[lane]])(0.75);
-          let first = true;
-          for (let x = nowX; x <= w + FUTURE_STEP_PX; x += FUTURE_STEP_PX) {
-            const t = now + (x - nowX) / pxPerS;
-            let v: number;
-            if (owners[lane] === 'hand') v = held[lane];
-            else {
-              const lv = seamLanesAt(seam, t);
-              v = lane === 0 ? lv.dry : lane === 1 ? lv.cutoffHz : lv.send;
-            }
-            const y = laneY(lane, laneValue[lane](v));
-            if (first) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-            first = false;
+          ctx.strokeStyle = aheadStroke[OWNER_CODE[aheadOwner[lane]]];
+          for (let j = 0; j < steps; j++) {
+            if (j === 0) ctx.moveTo(nowX, ys[0]);
+            else ctx.lineTo(nowX + j * FUTURE_STEP_PX, ys[j]);
           }
           ctx.stroke();
         }
-        ctx.setLineDash([]);
+        ctx.setLineDash(NO_DASH);
       }
 
       // ── now ──
@@ -488,7 +626,7 @@ export function DjHandover(props: Props) {
           ctx.fillRect(x0, Math.round(y) - 0.75, w - x0, 1.5);
         }
       } else {
-        ctx.font = `12px ${FONT}`;
+        ctx.font = NO_PICK_FONT;
         ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
         ctx.fillText('No pick yet', (nowX + w) / 2, bandTop + bandH / 2 + 4);
@@ -496,50 +634,77 @@ export function DjHandover(props: Props) {
 
       // ── fit, top corner ──
       ctx.textAlign = 'right';
-      ctx.font = `700 15px ${FONT}`;
-      const fitText = p.score !== null ? `${Math.round(p.score * 100)}` : '\u2014';
-      ctx.fillStyle = bright(0.95);
+      ctx.font = FIT_FONT;
+      if (p.score !== fitFor) {
+        fitFor = p.score;
+        fitText = p.score !== null ? `${Math.round(p.score * 100)}` : '\u2014';
+      }
+      ctx.fillStyle = fitFill;
       ctx.fillText(fitText, w - 1, 14);
-      const fitW = ctx.measureText(fitText).width;
-      ctx.font = `600 9px ${FONT}`;
+      const fitW = widthIn(fitWidths, fitText);
+      ctx.font = FIT_LABEL_FONT;
+      if (Number.isNaN(fitLabelW)) fitLabelW = ctx.measureText('FIT').width;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
       ctx.fillText('FIT', w - fitW - 5, 13);
-      const headRight = w - fitW - 5 - ctx.measureText('FIT').width - 10;
+      const headRight = w - fitW - 5 - fitLabelW - 10;
 
       if (p.incoming) drawIncoming(p.incoming, sx, nowX, headRight);
 
       // ── foot: a switch off the edge, the scale bar, now, the switch ──
       // Placed in that order and each only where it clears the ones before
       // it: in a 320 px column "8 beats" and "switch" landed on each other.
-      ctx.font = `9.5px ${FONT}`;
+      ctx.font = FOOT_FONT;
       ctx.textBaseline = 'alphabetic';
       const footY = h - 3;
-      const taken: Array<[number, number]> = [];
-      const label = (text: string, x: number, align: CanvasTextAlign, alpha: number): void => {
-        const tw = ctx.measureText(text).width;
-        const x0 = align === 'left' ? x : align === 'right' ? x - tw : x - tw / 2;
-        const lo = Math.max(0, Math.min(w - tw, x0));
-        const hi = lo + tw;
-        if (taken.some(([a, b]) => lo < b + 6 && hi > a - 6)) return;
-        taken.push([lo, hi]);
-        ctx.textAlign = 'left';
-        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-        ctx.fillText(text, lo, footY);
-      };
+      takenN = 0;
       if (switchAt !== null && sx !== null && sx > w) {
-        label(`switch in ${formatDuration((switchAt - now) * 1000)} \u2192`, w - 1, 'right', 0.75);
+        const secs = Math.max(0, Math.floor(switchAt - now));
+        if (secs !== switchSecs) {
+          switchSecs = secs;
+          switchText = `switch in ${formatDuration(secs * 1000)} \u2192`;
+        }
+        footLabel(switchText, w - 1, 'right', FOOT_STRONG, footY);
       }
       if (p.bpm !== null && p.bpm > 0 && Number.isFinite(p.bpm)) {
         const len = ((SCALE_BEATS * 60) / p.bpm) * pxPerS;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+        ctx.fillStyle = FOOT_SCALE;
         ctx.fillRect(1, footY - 4, len, 1);
         ctx.fillRect(1, footY - 7, 1, 7);
         ctx.fillRect(1 + len - 1, footY - 7, 1, 7);
-        taken.push([0, len]);
-        label(`${SCALE_BEATS} beats`, len + 6, 'left', 0.5);
+        taken[takenN++] = 0;
+        taken[takenN++] = len;
+        footLabel(SCALE_TEXT, len + 6, 'left', FOOT_SCALE, footY);
       }
-      label('now', nowX, 'center', 0.45);
-      if (switchShown && sx !== null) label('switch', sx, 'center', 0.75);
+      footLabel('now', nowX, 'center', FOOT_NOW, footY);
+      if (switchShown && sx !== null) footLabel('switch', sx, 'center', FOOT_STRONG, footY);
+    };
+
+    // The incoming song's facts as text, kept until the pick changes.
+    let incFor: DjPick | null = null;
+    let incCamelot: string | null = null;
+    let incBpmText = '';
+    let incLufsText = '';
+    let incBpmW = 0;
+    let incLufsW = 0;
+    const CHIP_R = 7.5;
+    const GAP = 7;
+    const BAR_W = 2;
+    const BAR_STEP = 3;
+    const SHAPE_W = 10 * BAR_STEP - 1;
+
+    /** One fact in the head strip, from `x`; returns where the next starts. */
+    const headFact = (text: string, width: number, known: boolean, x: number, cy: number): number => {
+      ctx.font = HEAD_FONT;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = known ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.38)';
+      ctx.fillText(text, x, cy + 3.5);
+      if (!known) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+        ctx.setLineDash(HOLLOW_DASH);
+        ctx.strokeRect(x - 3, cy - 6.5, width + 6, 13);
+        ctx.setLineDash(NO_DASH);
+      }
+      return x + width + GAP;
     };
 
     /** Key, tempo, level and tone of the next song, in the head strip right
@@ -547,34 +712,33 @@ export function DjHandover(props: Props) {
      *  KeyChip is, so a gap in what the app has heard reads as a gap. */
     const drawIncoming = (pick: DjPick, sx: number | null, nowX: number, headRight: number): void => {
       const prof = pick.profile;
-      const key = prof.key;
-      const camelot =
-        key !== null && Number.isInteger(key) && key >= 0 && key < 24 ? camelotFor(key % 12, key >= 12 ? 'minor' : 'major') : null;
-      const bpmText = prof.bpm !== null ? `${Math.round(prof.bpm)} BPM` : '\u2014 BPM';
-      const lufsText = prof.lufs !== null ? `${Math.round(prof.lufs)} LUFS` : '\u2014 LUFS';
+      if (pick !== incFor) {
+        incFor = pick;
+        const key = prof.key;
+        incCamelot =
+          key !== null && Number.isInteger(key) && key >= 0 && key < 24 ? camelotFor(key % 12, key >= 12 ? 'minor' : 'major') : null;
+        incBpmText = prof.bpm !== null ? `${Math.round(prof.bpm)} BPM` : '\u2014 BPM';
+        incLufsText = prof.lufs !== null ? `${Math.round(prof.lufs)} LUFS` : '\u2014 LUFS';
+        ctx.font = HEAD_FONT;
+        incBpmW = ctx.measureText(incBpmText).width;
+        incLufsW = ctx.measureText(incLufsText).width;
+      }
+      const camelot = incCamelot;
       const shapeKnown = prof.seconds > 0 && prof.shape10.length === 10;
 
-      ctx.font = `600 10px ${FONT}`;
-      const CHIP_R = 7.5;
-      const GAP = 7;
-      const BAR_W = 2;
-      const BAR_STEP = 3;
-      const shapeW = 10 * BAR_STEP - 1;
-      const bpmW = ctx.measureText(bpmText).width;
-      const lufsW = ctx.measureText(lufsText).width;
       // Dropped right to left when the strip is narrow: the level is on the
       // axis below anyway, the key and tempo are not.
       const space = headRight - (nowX + 4);
-      let parts = CHIP_R * 2 + GAP + bpmW + GAP + shapeW + GAP + lufsW;
+      let parts = CHIP_R * 2 + GAP + incBpmW + GAP + SHAPE_W + GAP + incLufsW;
       let showLufs = true;
       let showShape = true;
       if (parts > space) {
         showLufs = false;
-        parts -= GAP + lufsW;
+        parts -= GAP + incLufsW;
       }
       if (parts > space) {
         showShape = false;
-        parts -= GAP + shapeW;
+        parts -= GAP + SHAPE_W;
       }
       const want = sx !== null && sx <= headRight ? Math.max(nowX, sx) + 6 : headRight - parts;
       let x = Math.max(nowX + 4, Math.min(want, headRight - parts));
@@ -584,37 +748,24 @@ export function DjHandover(props: Props) {
       ctx.beginPath();
       ctx.arc(x + CHIP_R, cy, CHIP_R, 0, Math.PI * 2);
       if (camelot) {
-        ctx.fillStyle = accent(0.18);
+        ctx.fillStyle = chipFill;
         ctx.fill();
-        ctx.strokeStyle = accent(0.6);
-        ctx.setLineDash([]);
+        ctx.strokeStyle = chipStroke;
+        ctx.setLineDash(NO_DASH);
       } else {
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-        ctx.setLineDash([2, 2]);
+        ctx.setLineDash(HOLLOW_DASH);
       }
       ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.font = `600 ${camelot && camelot.length > 2 ? 7.5 : 8.5}px ${FONT}`;
+      ctx.setLineDash(NO_DASH);
+      ctx.font = camelot && camelot.length > 2 ? CHIP_FONT_SMALL : CHIP_FONT;
       ctx.textAlign = 'center';
-      ctx.fillStyle = camelot ? bright(1) : 'rgba(255, 255, 255, 0.4)';
+      ctx.fillStyle = camelot ? chipText : 'rgba(255, 255, 255, 0.4)';
       ctx.fillText(camelot ?? '\u00b7', x + CHIP_R, cy + 3);
       x += CHIP_R * 2 + GAP;
 
-      const text = (s: string, width: number, known: boolean) => {
-        ctx.font = `600 10px ${FONT}`;
-        ctx.textAlign = 'left';
-        ctx.fillStyle = known ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.38)';
-        ctx.fillText(s, x, cy + 3.5);
-        if (!known) {
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
-          ctx.setLineDash([2, 2]);
-          ctx.strokeRect(x - 3, cy - 6.5, width + 6, 13);
-          ctx.setLineDash([]);
-        }
-        x += width + GAP;
-      };
-      text(bpmText, bpmW, prof.bpm !== null);
+      x = headFact(incBpmText, incBpmW, prof.bpm !== null, x, cy);
 
       if (showShape) {
         const top = cy - 6;
@@ -627,13 +778,13 @@ export function DjHandover(props: Props) {
           }
         } else {
           ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
-          ctx.setLineDash([2, 2]);
-          ctx.strokeRect(x, top, shapeW, H);
-          ctx.setLineDash([]);
+          ctx.setLineDash(HOLLOW_DASH);
+          ctx.strokeRect(x, top, SHAPE_W, H);
+          ctx.setLineDash(NO_DASH);
         }
-        x += shapeW + GAP;
+        x += SHAPE_W + GAP;
       }
-      if (showLufs) text(lufsText, lufsW, prof.lufs !== null);
+      if (showLufs) headFact(incLufsText, incLufsW, prof.lufs !== null, x, cy);
     };
 
     schedule();
@@ -647,15 +798,28 @@ export function DjHandover(props: Props) {
   }, [sources, seamInfoRef]);
 
   // Read by a screen reader in place of the canvas. Changes with the second,
-  // as progress re-renders, never per frame.
+  // as progress re-renders, never per frame. "Handing over now" only once the
+  // outro is audible: an AI seam is scheduled up to 10 s before that, and
+  // saying so from then announced a handover nobody could hear yet. Until
+  // then the time is the seam's own switch when one is scheduled, on the
+  // stage's clock as the canvas draws it, not the song's natural end.
   const fit = score !== null ? Math.round(score * 100) : null;
-  const seamOn = seamInfoRef.current?.switchAt != null;
-  const switchIn = durationMs > 0 ? switchInMs(progressMs, durationMs) : null;
+  const seam = seamInfoRef.current;
+  const clockNow = clockOf(sources)?.currentTime ?? null;
+  let when = '';
+  if (seam && seam.switchAt !== null && clockNow !== null) {
+    const outroS = (seam.plan?.outroMs ?? 0) / 1000;
+    when =
+      clockNow >= seam.switchAt - outroS
+        ? ', handing over now'
+        : `, switch in ${formatDuration((seam.switchAt - clockNow) * 1000)}`;
+  } else if (durationMs > 0) {
+    const switchIn = switchInMs(progressMs, durationMs);
+    if (switchIn > 0) when = `, switch in ${formatDuration(switchIn)}`;
+  }
   const label = !incoming
     ? 'Handover: no pick yet'
-    : `Handover to ${incoming.track.name}${fit !== null ? `, fit ${fit}` : ''}${
-        seamOn ? ', handing over now' : switchIn !== null && switchIn > 0 ? `, switch in ${formatDuration(switchIn)}` : ''
-      }`;
+    : `Handover to ${incoming.track.name}${fit !== null ? `, fit ${fit}` : ''}${when}`;
 
   return (
     <div className="dj-handover-view">

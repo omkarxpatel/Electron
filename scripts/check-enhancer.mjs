@@ -1950,6 +1950,24 @@ console.log('\nTransitions');
   const endF = plannedLaneValues(f, -1e-6);
   check('handover: with no intro yet the outro end is held indefinitely',
     [0.5, 10, 600].every((d) => eqL(seamLanesAt(waiting, SW + d), { ...endF, send: 0 })));
+  // Who owns a lane decides what is drawn ahead on it. A pad held when the
+  // seam was scheduled is skipped by it, and let go mid-outro it is idle:
+  // the plan's sweep on it is not scheduled, so drawing it would show a
+  // sweep the stage never plays.
+  const { laneAhead } = transitions;
+  const skipped = { plan: fl, switchAt: SW, introAt: SW + INTRO_GAP_S };
+  const midOutro = seamLanesAt(skipped, SW - 3);
+  const echoMid = seamLanesAt({ plan: e, switchAt: SW, introAt: SW + INTRO_GAP_S }, SW - 0.5);
+  check('handover: the plan really sweeps where these are taken', midOutro.cutoffHz > 100 && echoMid.send > 0.5,
+    `${midOutro.cutoffHz.toFixed(0)} Hz, send ${echoMid.send}`);
+  check('handover: a skipped pad lane, let go, draws at rest',
+    laneAhead('filter', 'idle', midOutro, 640) === FILTER_REST_HZ && laneAhead('echo', 'idle', echoMid, 0.3) === 0);
+  check('handover: a lane the AI owns draws the plan',
+    laneAhead('filter', 'ai', midOutro, 640) === midOutro.cutoffHz && laneAhead('echo', 'ai', echoMid, 0.3) === echoMid.send);
+  check('handover: a lane the hand owns draws where the hand has it',
+    laneAhead('filter', 'hand', midOutro, 640) === 640 && laneAhead('echo', 'hand', echoMid, 0.3) === 0.3);
+  check('handover: the volume lane is the plan whoever owns it',
+    ['idle', 'ai', 'hand'].every((o) => laneAhead('volume', o, midOutro, 0.9) === midOutro.dry));
   check('handover: nothing on the stage draws at rest',
     eqL(seamLanesAt(null, SW), REST_LANES) && eqL(seamLanesAt({ plan: f, switchAt: null, introAt: null }, SW), REST_LANES)
     && eqL(seamLanesAt({ plan: null, switchAt: SW, introAt: null }, SW), REST_LANES));

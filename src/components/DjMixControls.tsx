@@ -245,8 +245,9 @@ export function DjMixControls({ mix, onMixNow, mixNowBlocked, mixNowState, sourc
         ))}
       </div>
       {/* Always in the tree, so a screen reader is already watching it when
-          the message lands. Empty, it takes no height. */}
-      <p className="dj-mix-error" role="alert">
+          the message lands. Empty, it takes no height. The title carries the
+          whole message where the full-window stage cuts it to one line. */}
+      <p className="dj-mix-error" role="alert" title={mixNowState.kind === 'error' ? mixNowState.message : undefined}>
         {mixNowState.kind === 'error' ? mixNowState.message : ''}
       </p>
     </div>
