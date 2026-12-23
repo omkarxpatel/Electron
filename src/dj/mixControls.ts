@@ -66,6 +66,8 @@ export function mixReduce(s: MixState, e: MixEvent): MixState {
   switch (e.kind) {
     case 'aiScheduled': {
       // Only idle lanes: a hand lane, held or not, is the user's until handBack.
+      // A seam already in its intro stays 'intro': the schedule is for lanes, and
+      // overwriting the phase would lose the endsAt that hands them back.
       const lanes = { ...s.lanes };
       for (const lane of e.lanes) if (lanes[lane].kind === 'idle') lanes[lane] = { kind: 'ai' };
       return { ...s, lanes, seam: s.seam.kind === 'none' ? { kind: 'scheduled' } : s.seam };
@@ -131,8 +133,8 @@ export function lanesForStyle(style: TransitionStyle): readonly PadLane[] {
 
 /**
  * `switchInMs` is time to the next scheduled switch. Pass `Infinity` when it is
- * unknown (Auto DJ off, no seam, progress unknown): `NaN` would compare false
- * and silently enable the button. A negative value (switch already passed)
+ * unknown (Auto DJ off, no seam, progress unknown). `NaN` blocks as too close:
+ * the test fails closed, so a bad value cannot silently enable the button. A negative value (switch already passed)
  * blocks as too close, which is right. `queuedByHand` counts even with Auto off,
  * since the skip would land on the user's own song.
  */
@@ -165,7 +167,7 @@ export function mixNowBlock(f: MixNowFacts): string | null {
   // A second outro on top of a running one would double-schedule the lanes.
   if (f.mixing) return 'Already mixing';
   // Too late for an outro: the song moves on before it could be heard.
-  if (f.switchInMs < MIX_NOW_MIN_SWITCH_MS) return 'Too close to the end';
+  if (!(f.switchInMs >= MIX_NOW_MIN_SWITCH_MS)) return 'Too close to the end';
   return null;
 }
 

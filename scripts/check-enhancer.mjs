@@ -2043,6 +2043,21 @@ console.log('\nThe changeover line');
   ];
   check('mix now: block reasons in order',
     REASONS.every(([k, v, text]) => mixNowBlock({ ...clear, [k]: v }) === text));
+  {
+    // Cumulative, lowest priority first: each step adds a higher blocker, so
+    // every adjacent pair must resolve to the higher one.
+    let facts = { ...clear };
+    let orderOk = true;
+    for (let i = REASONS.length - 1; i >= 0; i--) {
+      const [k, v, text] = REASONS[i];
+      facts = { ...facts, [k]: v };
+      if (mixNowBlock(facts) !== text) orderOk = false;
+    }
+    check('mix now: with every blocker on, each higher one wins in turn', orderOk);
+  }
+  check('mix now: NaN switch time blocks, it does not enable', mixNowBlock({ ...clear, switchInMs: NaN }) === 'Too close to the end');
+  check('mix: aiScheduled during an intro takes idle lanes and keeps the intro',
+    (() => { const s = run([ev.intro(10), ev.ai('filter')]); return s.lanes.filter.kind === 'ai' && s.seam.kind === 'intro' && s.seam.endsAt === 10; })());
   check('mix now: nothing blocks when all is clear', mixNowBlock(clear) === null);
   check('mix now: two reasons true report the earlier one',
     mixNowBlock({ ...clear, mixing: true, playing: false }) === 'Nothing playing'
