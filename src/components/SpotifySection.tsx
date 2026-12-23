@@ -12,6 +12,7 @@ import type { TrackProfile } from '../audio/trackProfile';
 import type { LiveMeasurement } from './DjPanel';
 import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { useDjSession } from '../dj/useDjSession';
+import { anyLatched, overlayMayClose } from '../dj/mixControls';
 import { useUpNextHandoff } from '../spotify/useUpNextHandoff';
 import type { TransitionNodes } from '../dj/seam';
 import type { AtWorkSources } from './DjAtWork';
@@ -117,6 +118,10 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
     transitionRef: dj.transitionRef,
     learner: dj.learner,
   });
+  const mixLatched = anyLatched(djSession.mix.state);
+  const mixLatchedRef = useRef(false);
+  mixLatchedRef.current = mixLatched;
+  const releaseMix = djSession.mix.releaseAll;
   const autoDjOn = djSession.auto.on;
   /** Uri of whatever the player is playing FROM, so the library can mark that
    *  tile. Memoised on the uri rather than read straight off `playback`: the
@@ -143,13 +148,22 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   const setDjStage = onDjStage;
   const djStageRef = useRef(false);
   djStageRef.current = djStage;
+  // The mix controls live on the DJ view, so leaving it or closing the panel
+  // lets go of every kill and held pad. Left latched, a kill on a hidden
+  // panel is a band missing with nothing to say why.
   const handleDjShowing = useCallback((showing: boolean): void => {
     djShowingRef.current = showing;
-    if (!showing) setDjStage(false);
-  }, [setDjStage]);
+    if (!showing) {
+      setDjStage(false);
+      releaseMix();
+    }
+  }, [setDjStage, releaseMix]);
   useEffect(() => {
-    if (!overlayOpen) setDjStage(false);
-  }, [overlayOpen, setDjStage]);
+    if (!overlayOpen) {
+      setDjStage(false);
+      releaseMix();
+    }
+  }, [overlayOpen, setDjStage, releaseMix]);
   const cancelOverlayClose = useCallback((): void => {
     if (overlayCloseTimerRef.current !== null) {
       window.clearTimeout(overlayCloseTimerRef.current);
@@ -158,11 +172,19 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   }, []);
   const requestOverlayClose = useCallback((): void => {
     cancelOverlayClose();
-    if (autoDjOnRef.current && djShowingRef.current) return;
     // A panel filling the window has nowhere for the pointer to go but the
     // visualizer strip and the player bar; closing it for that would make
     // the stage impossible to use with Auto DJ off.
-    if (djStageRef.current) return;
+    // A latched kill or held pad keeps it open too. Closing lets go of them
+    // (above), and a kill that dropped the moment the pointer wandered to the
+    // player bar would not be a latch.
+    const mayClose = overlayMayClose({
+      autoOn: autoDjOnRef.current,
+      djShowing: djShowingRef.current,
+      stage: djStageRef.current,
+      latched: mixLatchedRef.current,
+    });
+    if (!mayClose) return;
     overlayCloseTimerRef.current = window.setTimeout(() => {
       setOverlayOpen(false);
       overlayCloseTimerRef.current = null;
@@ -177,6 +199,27 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
     setOverlayOpen(false);
   }, [cancelOverlayClose]);
   useEffect(() => () => cancelOverlayClose(), [cancelOverlayClose]);
+
+  // Pointer-out is the only thing that asks to close, and a latch refuses it.
+  // Let go of the latch (a song change clears kills, too) with the pointer
+  // already gone, and nothing would ask again: the panel would sit open
+  // until Esc. The trigger counts as inside, or a latch cleared while the
+  // pointer rests on it would close the panel out from under it.
+  const pointerInsideRef = useRef(false);
+  const enterOverlay = useCallback((): void => {
+    pointerInsideRef.current = true;
+    openOverlay();
+  }, [openOverlay]);
+  const leaveOverlay = useCallback((): void => {
+    pointerInsideRef.current = false;
+    requestOverlayClose();
+  }, [requestOverlayClose]);
+  const mixLatchedBeforeRef = useRef(mixLatched);
+  useEffect(() => {
+    const was = mixLatchedBeforeRef.current;
+    mixLatchedBeforeRef.current = mixLatched;
+    if (was && !mixLatched && overlayOpen && !pointerInsideRef.current) requestOverlayClose();
+  }, [mixLatched, overlayOpen, requestOverlayClose]);
 
   // "Go to album" from a track row. The album view lives inside the overlay,
   // so this opens the panel and hands it the album to drill into. The nonce
@@ -243,12 +286,12 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   );
   const overlayTriggerProps = useMemo(
     () => ({
-      onMouseEnter: openOverlay,
-      onMouseLeave: requestOverlayClose,
+      onMouseEnter: enterOverlay,
+      onMouseLeave: leaveOverlay,
       onClick: () => (overlayOpen ? closeOverlay() : openOverlay()),
       'aria-expanded': overlayOpen,
     }),
-    [overlayOpen, openOverlay, requestOverlayClose, closeOverlay],
+    [overlayOpen, openOverlay, enterOverlay, leaveOverlay, closeOverlay],
   );
 
   // Lyrics prefetch — whenever the current track changes, fetch the queue
@@ -362,8 +405,8 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
       <HoverOverlayPanel
         title="Spotify"
         open={overlayOpen}
-        onMouseEnter={openOverlay}
-        onMouseLeave={requestOverlayClose}
+        onMouseEnter={enterOverlay}
+        onMouseLeave={leaveOverlay}
         onClose={closeOverlay}
         wide={djStage}
       >

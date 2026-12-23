@@ -37,6 +37,8 @@ import {
   type TransitionStyle,
 } from './transitions';
 import { resetSeam, scheduleSeam, startIntroNow, type TransitionNodes } from './seam';
+import { lanesForStyle } from './mixControls';
+import { useMixControls, type MixControls } from './useMixControls';
 import type { OvernightLearner } from './useOvernightLearner';
 
 /** Live key and tempo of the playing track, measured right now by the
@@ -211,6 +213,8 @@ export interface DjSession {
     /** Make this candidate the pick. Only before one is queued. */
     choose: (pick: DjPick) => void;
   };
+  /** The hand controls on the transition stage. */
+  mix: MixControls;
 }
 
 /** The sentence for a pick, as the panel and the voice both say it. */
@@ -426,15 +430,28 @@ export function useDjSession(options: {
   const speakRef = useRef(speakEnabled);
   speakRef.current = speakEnabled;
 
+  // Before the new-song effect below. Effects run in declaration order, so
+  // on a song change the mix clears its kills before that effect starts the
+  // intro; were `songChanged` ever to touch the seam, the other order would
+  // drop the intro it had just been told about.
+  //
+  // Only `dispatch` and `handLanesRef` are used in here, both stable. `mix`
+  // itself changes with every press, and as a dependency it would restart
+  // Auto DJ's tick on each one.
+  const mix = useMixControls({ transitionRef, bpm: from?.bpm ?? null, currentlyPlayingId });
+  const { dispatch: mixDispatch, handLanesRef } = mix;
+
   /** Undo whatever the changeover has scheduled. The song carries on. */
   const cancelSeam = useCallback(() => {
     const seam = seamRef.current;
     if (seam?.switchAt != null) {
-      if (transitionRef.current) resetSeam(transitionRef.current);
+      // A lane held by hand stays where the hand has it.
+      if (transitionRef.current) resetSeam(transitionRef.current, undefined, handLanesRef.current);
       voiceRef.current.stop();
+      mixDispatch({ kind: 'aiCancelled' });
     }
     seamRef.current = seam ? { ...seam, switchAt: null } : null;
-  }, [transitionRef]);
+  }, [transitionRef, handLanesRef, mixDispatch]);
 
   /** The transition for a pick out of what is playing now. */
   const styleFor = useCallback((pick: DjPick, choice: TransitionChoice): TransitionStyle | null => {
@@ -513,7 +530,15 @@ export function useDjSession(options: {
       // Too close to do anything but cut.
       if (switchIn < 300) return;
       const switchAt = ctx.currentTime + switchIn / 1000;
-      if (current.plan && nodes) scheduleSeam(nodes, current.plan, switchAt);
+      if (current.plan && nodes) {
+        // `current.plan`, not the Auto DJ `plan` state: that is a SongPlan.
+        const p = current.plan;
+        // A pad held by hand keeps its lane: the AI neither holds nor
+        // schedules it, so the user's sweep or echo is not yanked away.
+        scheduleSeam(nodes, p, switchAt, { skip: handLanesRef.current });
+        mixDispatch({ kind: 'aiScheduled', lanes: lanesForStyle(p.style) });
+        mixDispatch({ kind: 'introStarted', endsAt: switchAt + p.introMs / 1000 });
+      }
       if (speech) {
         const at = switchAt - (speech.durationMs + VOICE_GAP_MS) / 1000;
         // Resumed from a pause inside the outro, the line may no longer fit
@@ -524,7 +549,7 @@ export function useDjSession(options: {
       if (current.text) setSpoken(current.text);
       seamRef.current = { ...current, switchAt };
     },
-    [transitionRef, duckGainRef, cancelSeam, styleFor, renderLine],
+    [transitionRef, duckGainRef, cancelSeam, styleFor, renderLine, handLanesRef, mixDispatch],
   );
 
   // A new song while a changeover was set up for the last one. Arriving
@@ -537,11 +562,15 @@ export function useDjSession(options: {
     const nodes = transitionRef.current;
     if (seam.switchAt !== null && nodes) {
       const now = nodes.dry.context.currentTime;
-      if (seam.plan && now < seam.switchAt - 0.05) startIntroNow(nodes, seam.plan);
+      if (seam.plan && now < seam.switchAt - 0.05) {
+        startIntroNow(nodes, seam.plan, handLanesRef.current);
+        // Brought forward, so the AI's lanes come back sooner too.
+        mixDispatch({ kind: 'introStarted', endsAt: now + seam.plan.introMs / 1000 });
+      }
       if (now < seam.switchAt - SKIP_MARGIN_S) voiceRef.current.stop();
     }
     seamRef.current = null;
-  }, [currentlyPlayingId, transitionRef]);
+  }, [currentlyPlayingId, transitionRef, handLanesRef, mixDispatch]);
 
   const setAutoOn = useCallback(
     (on: boolean) => {
@@ -779,9 +808,10 @@ export function useDjSession(options: {
       swap,
       choose,
     },
+    mix,
   }), [
     playlists, folderSources, sourceValue, request, speakEnabled, state, from, currentTrack,
     queued, queueNow, spoken, voice.state, transition, setTransition, autoOn, setAutoOn, autoStyle, status, autoPick,
-    swap, choose,
+    swap, choose, mix,
   ]);
 }
