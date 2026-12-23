@@ -58,7 +58,7 @@ writeFileSync(
   `export { createLoudnessTap } from ${JSON.stringify(join(repoRoot, 'src/audio/loudnessTap'))};\n` +
     `export { createOnsetTap } from ${JSON.stringify(join(repoRoot, 'src/audio/onsetTap'))};\n` +
     `export { measureIntegratedLufs } from ${JSON.stringify(join(repoRoot, 'src/audio/loudness'))};\n` +
-    `export { createTransitionStage, scheduleSeam, setKill, echoPadDown, startIntroNow } from ${JSON.stringify(join(repoRoot, 'src/dj/seam'))};\n` +
+    `export { createTransitionStage, scheduleSeam, setKill, echoPadDown, filterPadDown, resetSeam } from ${JSON.stringify(join(repoRoot, 'src/dj/seam'))};\n` +
     `export { planSeam, plannedLaneValues } from ${JSON.stringify(join(repoRoot, 'src/dj/transitions'))};\n`,
   'utf-8',
 );
@@ -100,7 +100,7 @@ writeFileSync(
  */
 writeFileSync(
   join(work, 'probe.js'),
-  `import { createLoudnessTap, createOnsetTap, measureIntegratedLufs, createTransitionStage, scheduleSeam, planSeam, plannedLaneValues, setKill, echoPadDown, startIntroNow } from './tap.js';
+  `import { createLoudnessTap, createOnsetTap, measureIntegratedLufs, createTransitionStage, scheduleSeam, planSeam, plannedLaneValues, setKill, echoPadDown, filterPadDown, resetSeam } from './tap.js';
 
 /** EBU Tech 3341 states its tones by peak amplitude, not RMS — same helper
  *  as check-enhancer, so the two checks are describing the same signal. */
@@ -374,6 +374,22 @@ function rmsDb(out, from, to) {
   return 10 * Math.log10(Math.max(sum / (to - from), 1e-24));
 }
 
+/** Frames each of the first four repeats of a click at the frame "at" lands from its
+ *  whole beat, or null where none is heard. Strongest sample within 2 ms. */
+function echoOffsets(out, at, beat) {
+  const offsets = [];
+  for (let n = 1; n <= 4; n++) {
+    let best = -1, bestV = 0;
+    for (let i = at + n * beat - 96; i <= at + n * beat + 96; i++) {
+      if (Math.abs(out[i]) > bestV) { bestV = Math.abs(out[i]); best = i; }
+    }
+    offsets.push(best < 0 || bestV < 1e-4 ? null : best - (at + n * beat));
+  }
+  return offsets;
+}
+
+const PLAN_TOL_DB = 0.05;
+
 window.__run = async () => {
   const results = [];
   const check = (n, ok, d) => results.push({ n, ok: !!ok, d: d === undefined ? '' : String(d) });
@@ -600,15 +616,7 @@ window.__run = async () => {
       src.start(at / echoRate);
       const out = (await ctx.startRendering()).getChannelData(0);
       const beat = echoRate / 2;
-      const offsets = [];
-      for (let n = 1; n <= 4; n++) {
-        // Strongest sample within 2 ms of where repeat n should be.
-        let best = -1, bestV = 0;
-        for (let i = at + n * beat - 96; i <= at + n * beat + 96; i++) {
-          if (Math.abs(out[i]) > bestV) { bestV = Math.abs(out[i]); best = i; }
-        }
-        offsets.push(best < 0 || bestV < 1e-4 ? null : best - (at + n * beat));
-      }
+      const offsets = echoOffsets(out, at, beat);
       check(
         'echo out: every repeat lands on the outgoing beat',
         offsets.every((o) => o !== null && Math.abs(o) <= 1),
@@ -669,14 +677,7 @@ window.__run = async () => {
         src.start(at / echoRate);
         const out = (await ctx.startRendering()).getChannelData(0);
         const beat = echoRate / 2;
-        const offsets = [];
-        for (let n = 1; n <= 4; n++) {
-          let best = -1, bestV = 0;
-          for (let i = at + n * beat - 96; i <= at + n * beat + 96; i++) {
-            if (Math.abs(out[i]) > bestV) { bestV = Math.abs(out[i]); best = i; }
-          }
-          offsets.push(best < 0 || bestV < 1e-4 ? null : best - (at + n * beat));
-        }
+        const offsets = echoOffsets(out, at, beat);
         check(
           'echo pad: every repeat lands on the beat',
           offsets.every((o) => o !== null && Math.abs(o) <= 1),
@@ -686,13 +687,13 @@ window.__run = async () => {
 
       // A tone held 3 s through an outro-only fade: the incoming half is
       // never scheduled, so the old song must stay down after the switch.
-      const toneThrough = async (hz, schedule) => {
+      const toneThrough = async (hz, schedule, secs = 3) => {
         const r = 48000;
-        const ctx = new OfflineAudioContext({ numberOfChannels: 1, length: 3 * r, sampleRate: r });
+        const ctx = new OfflineAudioContext({ numberOfChannels: 1, length: secs * r, sampleRate: r });
         const stage = createTransitionStage(ctx);
         stage.output.connect(ctx.destination);
         schedule(stage.nodes);
-        const buf = ctx.createBuffer(1, 3 * r, r);
+        const buf = ctx.createBuffer(1, secs * r, r);
         const d = buf.getChannelData(0);
         for (let i = 0; i < d.length; i++) d[i] = 0.5 * Math.sin((2 * Math.PI * hz * i) / r);
         const src = ctx.createBufferSource();
@@ -705,20 +706,47 @@ window.__run = async () => {
       const downDb = rmsDb(downOut, Math.round(1.5 * 48000), 2 * 48000);
       check('an outro without its intro stays down', downDb < -60, downDb.toFixed(1) + ' dBFS over 1.5-2.0 s');
 
-      // 1.9-2.0 s is ten whole cycles of 100 Hz. The dry curve only reaches
-      // its 0.55 floor AT the switch, so a wider window averages in the
-      // louder part and misses -5.2. Compared with the drawn plan as well as
-      // with the figure, so the two cannot drift apart.
+      // 10 s render, switch at 9.5 s: the filter plan's 9 s outro then fits
+      // whole (it starts at 0.5 s) and the dry curve is the one the plan
+      // draws. Squeezed into a 2 s render it started at 0.005 s and the
+      // comparison only held inside a loose tolerance. 9.4-9.5 s is ten whole
+      // cycles of 100 Hz, and the curve only reaches its 0.55 floor AT the
+      // switch, so a wider window averages in the louder part.
       const fplan = planSeam('filter', 120);
-      const skipOut = await toneThrough(100, (nodes) => scheduleSeam(nodes, fplan, 2.0, { skip: new Set(['filter']) }));
-      const skipDb = rmsDb(skipOut, Math.round(1.9 * 48000), 2 * 48000) - 20 * Math.log10(0.5 / Math.SQRT2);
+      const skipOut = await toneThrough(100, (nodes) => scheduleSeam(nodes, fplan, 9.5, { skip: new Set(['filter']) }), 10);
+      const toneDb = 20 * Math.log10(0.5 / Math.SQRT2);
+      const skipDb = rmsDb(skipOut, Math.round(9.4 * 48000), Math.round(9.5 * 48000)) - toneDb;
       let planMs = 0;
       for (let i = 0; i < 100; i++) planMs += Math.pow(plannedLaneValues(fplan, -0.1 + (i + 0.5) / 1000).dry, 2);
       const planDb = 10 * Math.log10(planMs / 100);
       check(
         'a skipped filter lane is left alone',
-        Math.abs(skipDb + 5.2) <= 0.5 && Math.abs(skipDb - planDb) <= 0.3,
+        Math.abs(skipDb + 5.2) <= 0.5 && Math.abs(skipDb - planDb) <= PLAN_TOL_DB,
         'level ' + skipDb.toFixed(2) + ' dB vs plan ' + planDb.toFixed(2) + ' dB',
+      );
+
+      // A held filter pad owns the lane: a seam or a reset that skips it must
+      // leave the cutoff swept up, not walk it back to 5 Hz. The pad sweeps
+      // to 1200 Hz in 1 s at 120 BPM, so a 100 Hz tone is far down by 3.9 s.
+      const padSeamOut = await toneThrough(100, (nodes) => {
+        filterPadDown(nodes, 120);
+        scheduleSeam(nodes, fplan, 4.0, { skip: new Set(['filter']) });
+      }, 5);
+      const padSeamDb = rmsDb(padSeamOut, Math.round(3.9 * 48000), 4 * 48000) - toneDb;
+      check(
+        'a held filter pad survives a seam that skips it',
+        padSeamDb <= -30,
+        'level ' + padSeamDb.toFixed(1) + ' dB over 3.9-4.0 s (dry curve alone would be about -4 dB)',
+      );
+      const padResetOut = await toneThrough(100, (nodes) => {
+        filterPadDown(nodes, 120);
+        resetSeam(nodes, 0.25, new Set(['filter']));
+      }, 3);
+      const padResetDb = rmsDb(padResetOut, 2 * 48000, Math.round(2.5 * 48000)) - toneDb;
+      check(
+        'reset leaves a held filter pad alone',
+        padResetDb <= -30,
+        'level ' + padResetDb.toFixed(1) + ' dB over 2.0-2.5 s',
       );
     }
   } catch (e) {

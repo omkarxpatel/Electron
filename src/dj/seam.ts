@@ -343,6 +343,9 @@ export function filterPadUp(n: TransitionNodes, bpm: number | null): void {
 /** Open the echo send. The tempo is read once, at the press: moving
  *  delayTime under a ringing tail would bend its pitch. */
 export function echoPadDown(n: TransitionNodes, bpm: number): void {
+  // Guarded as planSeam is: a NaN delayTime throws inside a click handler,
+  // and a negative tempo would give a 2.7 ms comb rather than an echo.
+  if (!(bpm > 0) || !Number.isFinite(bpm)) return;
   const now = n.dry.context.currentTime;
   const q = LOOP_LATENCY_FRAMES / n.dry.context.sampleRate;
   const beatS = 60 / bpm;
@@ -350,6 +353,7 @@ export function echoPadDown(n: TransitionNodes, bpm: number): void {
   n.feedback.gain.setValueAtTime(ECHO_FEEDBACK, now);
   hold(n.send.gain, now);
   n.send.gain.setValueAtTime(n.send.gain.value, now);
+  // Same 30 ms edge as the close, for the same click reason.
   n.send.gain.linearRampToValueAtTime(ECHO_PAD_SEND, now + ECHO_SEND_CLOSE_S);
 }
 
