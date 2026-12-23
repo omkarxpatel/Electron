@@ -399,36 +399,45 @@
 }
 
 .dj-side-body {
+  container: dj-side-body / inline-size;
   display: flex;
-  align-items: stretch;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 12px;
   min-width: 0;
 }
 
+/* The rows keep their one-line layout at every width. At 460 px the wheel
+   beside them left each row 300 px: the Pick button dropped under the song
+   and the names cut off. So the list asks for the width a one-line row
+   needs (360 px; rows stayed one line down to 344 px) and the wheel, which takes
+   180 px, wraps ABOVE it when the box cannot give both: the threshold is
+   180 + 12 + 360, about 552 px. Wide, the wheel is left of the rows as the
+   spec says; narrow, it is centred over them. */
 .dj-side-body > .dj-list {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 360px;
+  min-width: min(100%, 340px);
 }
 
-/* The wheel takes the rows' height: its diameter is its box's height, 120 px
-   at the least, and never wider than the column it has. The canvas is laid
-   over the box and the box has no content height of its own (flex-basis 0),
-   so the wheel cannot size the row that sizes it: a canvas has an intrinsic
-   size from its device-pixel attributes, and a wheel that fed that back grew
-   on every resize. */
+/* The diameter is the box's width, 124 px at the least (the canvas leaves 2
+   px each side) and 180 at the most, and never more than the box. The box is
+   square by aspect-ratio and the canvas is laid over it, so the canvas's own
+   size, an intrinsic one from its device-pixel attributes, never reaches the
+   layout: a wheel that did grew on every resize. */
 .dj-wheel {
   flex: none;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
-  width: clamp(124px, 34%, 220px);
+  width: clamp(124px, 100cqw, 180px);
+  margin-inline: auto;
 }
 
 .dj-wheel-box {
   position: relative;
-  flex: 1 1 0;
-  min-height: 120px;
+  flex: none;
+  aspect-ratio: 1;
 }
 
 .dj-wheel-canvas {
