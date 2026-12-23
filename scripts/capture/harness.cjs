@@ -13,12 +13,12 @@
  * Recording permission and can never catch anything else on screen.
  */
 
-const { app, BrowserWindow, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeImage, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const cfg = JSON.parse(process.argv[process.argv.length - 1]);
-const { stageDir, preload, outDir, scenes, appVersion } = cfg;
+const { stageDir, preload, outDir, scenes, appVersion, tourEngine } = cfg;
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
@@ -68,6 +68,10 @@ const INVOKE = [
   // Never answered, so the capture adds nothing back: its synthesised input
   // never went through a volume slider in the first place.
   'capture-volume:watch',
+  // The Core Audio tap. A capture runs on the shim's stream and must never
+  // create a tap: unanswered, the renderer logged a failed stop on every
+  // scene, which buried the errors that matter.
+  'capture-tap:start', 'capture-tap:stop',
 ];
 for (const ch of INVOKE) ipcMain.handle(ch, () => null);
 // The automatic-update switch reads a boolean, and null would leave it in its
@@ -88,18 +92,38 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  scene failed — the two things a capture run exists to tell you. */
 const say = (msg) => process.stderr.write(`${msg}\n`);
 
-function makeWindow(width, height, visible = false) {
+function makeWindow(width, height, visible = false, offscreen = false, pageScale = 1) {
+  // Video renders at 1x, and the only lever that works is zoom. Offscreen
+  // frames come at the display's scale (2x on Retina: 37 MB a frame at
+  // 1920x1200, which no copy loop keeps up with), and
+  // force-device-scale-factor is ignored on macOS — measured, the switch read
+  // back as set and the frames were still 3840x2400. So the window is sized
+  // in DIPs to give exactly width x height pixels, and zoom undoes the
+  // display's scale: the page sees a width x height viewport at
+  // devicePixelRatio 1. `pageScale` enlarges the page within the same frame,
+  // for the notch panel, which is small in a full-size video.
+  const dsf = offscreen ? screen.getPrimaryDisplay().scaleFactor : 1;
+  const zoom = offscreen ? pageScale / dsf : 1;
   const w = new BrowserWindow({
-    width,
-    height,
+    width: Math.round(width / dsf),
+    height: Math.round(height / dsf),
     // Clips need the window composited or captureStream() produces a track
-    // that never delivers a frame. Parked far off-screen so it is still
-    // invisible to whoever is at the machine.
-    show: visible,
-    ...(visible ? { x: -4000, y: -4000 } : {}),
+    // that never delivers a frame. It used to be parked at x: -4000, which
+    // macOS ignores: the window landed on the display at 0,32 and took focus
+    // over whatever the user was doing. Composited but unseen is opacity 0,
+    // unfocusable, click-through and shown inactive.
+    show: false,
+    // macOS clamps a window to the display unless told otherwise, and a
+    // 1920x1200 scene on a 1512-wide laptop panel silently became 1512x950.
+    enableLargerThanScreen: true,
+    ...(visible ? { focusable: false, opacity: 0 } : {}),
     frame: false,
     backgroundColor: '#0a0a0a',
     webPreferences: {
+      // Video scenes render off screen: no window ever exists on the
+      // display, frames arrive as 'paint' events, and the rate is ours to set.
+      offscreen,
+      zoomFactor: zoom,
       preload,
       contextIsolation: true,
       nodeIntegration: false,
@@ -109,6 +133,19 @@ function makeWindow(width, height, visible = false) {
       backgroundThrottling: false,
     },
   });
+  if (visible) {
+    w.setIgnoreMouseEvents(true);
+    w.showInactive();
+  }
+  // Every scene plays real audio through the app's own graph, and with Live
+  // on that graph ends at the speakers. Muting the webContents stops it at
+  // the audio sink: the EQ, analysers, meters and visualiser all still run on
+  // the signal, and nothing comes out of the machine. A capture used to play
+  // its tone at 0.9 out of the default device, usually over the user's music.
+  w.webContents.setAudioMuted(true);
+  // CLAUDE.md and the demos workflow promise sessions this is safe to run
+  // over someone's music. Refuse to go on rather than break that silently.
+  if (!w.webContents.isAudioMuted()) throw new Error('webContents did not mute; refusing to play audio');
   // A blank capture is almost always a renderer exception, and without this
   // the run just reports "never became ready" with no cause.
   w.webContents.on('console-message', (_e, level, msg) => {
@@ -183,6 +220,151 @@ async function recordCanvas(win, scene) {
   return { name: scene.name, file, width: res.w, height: res.h, bytes: fs.statSync(file).size };
 }
 
+/*
+ * Full-window video: the visualiser AND the chrome around it, for the tour.
+ *
+ * An offscreen webContents hands over every frame it paints, including the
+ * canvas the app transferred to a worker.
+ * Frames arrive when something changed, not on a clock, so a 30 fps timer
+ * writes whichever frame is newest: a still UI repeats its last frame rather
+ * than stalling the video, and the output is constant-rate with wall-clock
+ * timing. The raw BGRA goes straight into ffmpeg's stdin.
+ *
+ * `run` (optional) is started once the first frame has arrived and the
+ * recording ends when it resolves, or after `seconds` if there is no `run`.
+ */
+async function recordWindow(win, scene, run) {
+  const { seconds = 10, fps = 30, crf = 26, preset = 'slow' } = scene.video;
+  const { spawn } = require('node:child_process');
+  const file = path.join(outDir, `${scene.name}.mp4`);
+
+  let latest = null;
+  let arrived = 0;
+  const onPaint = (_e, _dirty, image) => {
+    latest = image;
+    arrived++;
+  };
+  win.webContents.setFrameRate(fps);
+  win.webContents.on('paint', onPaint);
+  win.webContents.invalidate();
+  const firstBy = Date.now() + 5000;
+  while (!latest && Date.now() < firstBy) await sleep(20);
+  if (!latest) {
+    win.webContents.off('paint', onPaint);
+    throw new Error('no frame arrived in 5 s');
+  }
+  // An offscreen frame's size is in pixels, which with the zoom in
+  // makeWindow is the scene's own width x height.
+  const { width: w, height: h } = latest.getSize();
+  // libx264 with yuv420p needs even dimensions.
+  const outW = Math.floor(w / 2) * 2;
+  const outH = Math.floor(h / 2) * 2;
+
+  // Two encodes. While recording, a fast near-lossless one that keeps up
+  // with 30 fps on a busy machine; the small final file comes after. Encoding
+  // the final file live was fine on an idle machine (1-2 repeated frames) and
+  // repeated 1374 of 1613 with a few other apps busy: the slow preset fell
+  // under 30 fps, the pipe backed up, and the writer fell behind the clock.
+  const live = path.join(outDir, `${scene.name}.live.mkv`);
+  const ff = spawn('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', `${w}x${h}`, '-r', String(fps), '-i', '-',
+    '-vf', `crop=${outW}:${outH}:0:0`,
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', '-pix_fmt', 'yuv420p', live,
+  ], { stdio: ['pipe', 'ignore', 'pipe'] });
+  let ffErr = '';
+  ff.stderr.on('data', (d) => (ffErr += d));
+  const ffDone = new Promise((r) => ff.on('close', r));
+
+  let done = false;
+  const runner = run ? run().finally(() => (done = true)) : sleep(seconds * 1000).then(() => (done = true));
+  const t0 = Date.now();
+  let written = 0;
+  let dup = 0;
+  while (!done) {
+    const wait = t0 + (written * 1000) / fps - Date.now();
+    if (wait > 0) await sleep(wait);
+    // The frame index comes from the wall clock, not from a count of writes.
+    // Counting writes is what the first version did: at 2880x1800 each copy
+    // took longer than a frame, 6.9 s of real time became 117 frames, and the
+    // video played 1.8x fast. Falling behind now repeats the frame instead,
+    // so a slow tick costs smoothness and never timing.
+    const target = Math.floor(((Date.now() - t0) * fps) / 1000) + 1;
+    const buf = latest.toBitmap();
+    // A resize mid-run would desync ffmpeg's frame size; drop such frames.
+    if (buf.length !== w * h * 4) continue;
+    for (let first = true; written < target; first = false) {
+      if (!first) dup++;
+      if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once('drain', r));
+      written++;
+    }
+  }
+  await runner;
+  win.webContents.off('paint', onPaint);
+  ff.stdin.end();
+  const code = await ffDone;
+  if (code !== 0) throw new Error(`ffmpeg exited ${code}: ${ffErr.slice(0, 300)}`);
+  const secs = (Date.now() - t0) / 1000;
+  const fin = require('node:child_process').spawnSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-y', '-i', live,
+    ...(scene.video.width ? ['-vf', `scale=${scene.video.width}:-2:flags=lanczos`] : []),
+    '-c:v', 'libx264', '-preset', preset, '-crf', String(crf), '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart', file,
+  ], { encoding: 'utf8' });
+  fs.rmSync(live, { force: true });
+  if (fin.status !== 0) throw new Error(`ffmpeg (final) exited ${fin.status}: ${String(fin.stderr).slice(0, 300)}`);
+  say(`[capture] ${scene.name}: ${secs.toFixed(1)}s, ${written} frames written at ${fps} fps, ` +
+      `${(arrived / secs).toFixed(0)} fps arrived from the compositor, ${dup} repeated to keep time, ${w}x${h}`);
+  return { name: scene.name, file, width: outW, height: outH, bytes: fs.statSync(file).size };
+}
+
+/**
+ * Puts the last frame of an earlier video behind a page, blurred and dimmed.
+ * For the notch chapter: the panel is its own window with nothing behind it,
+ * and on a black field it reads as a floating widget rather than something
+ * hanging from the top of the screen over the app.
+ */
+async function setBackdrop(win, scene) {
+  const { spawnSync } = require('node:child_process');
+  const src = path.join(outDir, scene.backdropFrom);
+  const r = spawnSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-sseof', '-0.4', '-i', src, '-frames:v', '1',
+    '-vf', `scale=${scene.width}:${scene.height},boxblur=14:2,eq=brightness=-0.06`,
+    '-f', 'image2', '-c:v', 'mjpeg', '-q:v', '4', 'pipe:1',
+  ], { maxBuffer: 32 * 1024 * 1024 });
+  if (r.status !== 0 || !r.stdout?.length) {
+    say(`[capture] ${scene.name}: FAILED backdrop from ${scene.backdropFrom} — ${String(r.stderr).slice(0, 200)}`);
+    return;
+  }
+  const url = `data:image/jpeg;base64,${r.stdout.toString('base64')}`;
+  await win.webContents.executeJavaScript(
+    `document.body.style.background = 'url(${url}) center / cover no-repeat'; true`);
+}
+
+/** Runs a scene's tour (scripts/demos/tour.mjs) through the in-page engine. */
+async function playTour(win, scene) {
+  await win.webContents.executeJavaScript(fs.readFileSync(tourEngine, 'utf8'));
+  const act = (a) => win.webContents.executeJavaScript(`window.__tour.act(${JSON.stringify(a)})`);
+  for (const chapter of scene.tour) {
+    await act({ do: 'caption', text: chapter.caption, top: chapter.captionTop });
+    for (const a of chapter.actions) {
+      // `send` is the one action the page cannot do: the notch panel opens
+      // when main tells it the pointer arrived, so the tour tells it too.
+      if (a.do === 'send') {
+        win.webContents.send(a.channel, a.payload);
+        continue;
+      }
+      const r = await act(a).catch((e) => e.message);
+      // A selector that stopped matching is the likely break after a UI
+      // change, and it otherwise records as a chapter that silently does
+      // nothing. Logged as FAILED so capture.mjs prints it.
+      if (r !== true) say(`[capture] ${scene.name}: FAILED "${chapter.caption}" — ${r}`);
+    }
+  }
+  await act({ do: 'caption', text: '' });
+  await sleep(scene.tailMs ?? 600);
+}
+
 async function shoot(win, name, scale) {
   let img = await win.webContents.capturePage();
   if (scale && scale !== 1) {
@@ -205,7 +387,7 @@ app.whenReady().then(async () => {
    // Per-scene isolation: one broken scene must not cost the whole run.
    let win = null;
    try {
-    win = makeWindow(scene.width, scene.height, !!scene.clip);
+    win = makeWindow(scene.width, scene.height, !!scene.clip, !!scene.video, scene.video?.pageScale);
     const page = scene.page === 'notch' ? 'notch.html' : 'index.html';
     // Each scene starts from empty storage so a previous scene's seeded
     // settings cannot leak into it.
@@ -240,8 +422,11 @@ app.whenReady().then(async () => {
       if (r === false) say(`[capture] ${scene.name}: prepare returned false (selector matched nothing)`);
     }
 
+    if (scene.backdropFrom) await setBackdrop(win, scene);
     await sleep(scene.settleMs ?? 2500);
-    if (scene.clip) {
+    if (scene.video) {
+      results.push(await recordWindow(win, scene, scene.tour && (() => playTour(win, scene))));
+    } else if (scene.clip) {
       results.push(await recordCanvas(win, scene));
     } else {
       results.push(await shoot(win, scene.name, scene.scale));

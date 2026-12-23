@@ -40,7 +40,11 @@
     return c.toDataURL('image/png');
   }
 
-  const ART = [
+  // Real artwork when capture.mjs staged it (scripts/capture/covers, all
+  // public domain or CC0 — see SOURCES.md there). The gradients are the
+  // fallback, and the reason the covers exist: they read as obviously fake,
+  // and auto-tint drained the palette to near-black from them.
+  const ART = window.__capCovers?.length ? window.__capCovers : [
     cover('#2b6cb0', '#0b1c33', 0.4),
     cover('#b03060', '#25060f', 1.6),
     cover('#1f7a5a', '#06201a', 2.7),
@@ -72,6 +76,12 @@
     images: img(i),
   });
 
+  // One album per cover, so a playlist shows ten different sleeves.
+  const ALBUMS = [
+    'Ceremony', 'Half Light', 'Wintering', 'Foxglove', 'Meridian',
+    'Low Orbit', 'Saltwater', 'Gas Giant', 'Small Hours', 'Solar',
+  ];
+
   const track = (i) => ({
     id: `trk${i}`,
     name: TITLES[i % TITLES.length],
@@ -83,13 +93,13 @@
     is_local: false,
     artists: [artist(i), ...(i % 5 === 0 ? [artist(i + 3)] : [])],
     album: {
-      id: `alb${i % 5}`,
-      name: ['Ceremony', 'Half Light', 'Wintering', 'Foxglove', 'Meridian'][i % 5],
-      uri: `spotify:album:alb${i % 5}`,
+      id: `alb${i % ALBUMS.length}`,
+      name: ALBUMS[i % ALBUMS.length],
+      uri: `spotify:album:alb${i % ALBUMS.length}`,
       album_type: 'album',
       total_tracks: 11,
       release_date: `${2016 + (i % 9)}-0${1 + (i % 9)}-12`,
-      images: img(i % 5),
+      images: img(i % ALBUMS.length),
       artists: [artist(i)],
     },
   });
@@ -115,18 +125,74 @@
     tracks: { total, href: `https://api.spotify.com/v1/playlists/${id}/tracks` },
   }));
 
-  const NOW = {
-    is_playing: true,
-    progress_ms: 96000,
+  // Each playlist is the same catalogue in a different order, so opening
+  // another one visibly changes the list (it used to return identical rows
+  // for every playlist, which made "switch playlists" look like nothing).
+  const playlistTracks = (id) => {
+    const k = Math.max(0, PLAYLISTS.findIndex((x) => x.id === id));
+    return TRACKS.slice(k * 7).concat(TRACKS.slice(0, k * 7));
+  };
+
+  // ── Player ──────────────────────────────────────────────────────────────
+  // Stateful, so the app can be driven: progress advances with the clock,
+  // playing a row changes the track, and pause, next and previous work. A
+  // frozen progress_ms snapped the scrubber and the lyrics back on every poll,
+  // and nothing the tour clicked had any effect.
+
+  const player = {
+    item: TRACKS[2],
+    context: 'spotify:playlist:pl1',
+    playing: true,
+    from: 96000,
+    at: Date.now(),
+  };
+  const progress = () => Math.min(
+    player.item.duration_ms,
+    player.from + (player.playing ? Date.now() - player.at : 0),
+  );
+  const startTrack = (t, ms = 0) => {
+    player.item = t;
+    player.from = ms;
+    player.at = Date.now();
+    player.playing = true;
+  };
+  const nowPlaying = () => ({
+    is_playing: player.playing,
+    progress_ms: progress(),
     timestamp: Date.now(),
     shuffle_state: true,
     repeat_state: 'context',
     currently_playing_type: 'track',
     device: { id: 'dev1', name: 'Demo Mac', type: 'Computer', volume_percent: 68, is_active: true },
-    context: { type: 'playlist', uri: 'spotify:playlist:pl1' },
-    item: TRACKS[2],
+    context: { type: 'playlist', uri: player.context },
+    item: player.item,
     actions: { disallows: {} },
-  };
+  });
+
+  /** Mutations the app sends to the player. Anything else just succeeds. */
+  function command(method, p, search, body) {
+    const list = playlistTracks(player.context.split(':').pop());
+    const at = list.findIndex((t) => t.id === player.item.id);
+    if (p === '/me/player/play') {
+      if (body?.context_uri) player.context = body.context_uri;
+      const ctx = playlistTracks(player.context.split(':').pop());
+      const uri = body?.offset?.uri ?? body?.uris?.[0];
+      const t = uri ? TRACKS.find((x) => x.uri === uri)
+        : Number.isInteger(body?.offset?.position) ? ctx[body.offset.position] : null;
+      if (t) startTrack(t, body?.position_ms ?? 0);
+      else { player.from = progress(); player.at = Date.now(); player.playing = true; }
+    } else if (p === '/me/player/pause') {
+      player.from = progress();
+      player.playing = false;
+    } else if (p === '/me/player/next') {
+      startTrack(list[(at + 1) % list.length]);
+    } else if (p === '/me/player/previous') {
+      startTrack(list[(at - 1 + list.length) % list.length]);
+    } else if (p === '/me/player/seek') {
+      player.from = Number(new URLSearchParams(search).get('position_ms')) || 0;
+      player.at = Date.now();
+    }
+  }
 
   const page = (items, total) => ({
     items,
@@ -146,15 +212,21 @@
       return { id: 'demo', display_name: 'Demo Listener', product: 'premium',
                images: img(3), uri: 'spotify:user:demo' };
     }
-    if (p === '/me/player') return NOW;
-    if (p === '/me/player/queue') return { currently_playing: TRACKS[2], queue: TRACKS.slice(3, 9) };
+    if (p === '/me/player' || p === '/me/player/currently-playing') return nowPlaying();
+    if (p === '/me/player/queue') {
+      const list = playlistTracks(player.context.split(':').pop());
+      const at = list.findIndex((t) => t.id === player.item.id);
+      return { currently_playing: player.item, queue: list.slice(at + 1).concat(list).slice(0, 6) };
+    }
     if (p === '/me/player/recently-played') {
       return page(TRACKS.slice(5, 25).map((t) => ({ track: t, played_at: new Date().toISOString() })));
     }
     if (p === '/me/playlists') return page(PLAYLISTS, PLAYLISTS.length);
     if (p === '/me/tracks') return page(TRACKS.slice(0, 20).map((t) => ({ track: t, added_at: '2026-01-04T10:00:00Z' })), 214);
     if (p === '/me/albums') {
-      return page(TRACKS.slice(0, 12).map((t) => ({ album: { ...t.album, tracks: page(TRACKS.slice(0, 11)) }, added_at: '2026-02-01T10:00:00Z' })), 38);
+      // One entry per album. Slicing past ALBUMS.length repeats album ids,
+      // and duplicate React keys leave orphaned tiles when the grid empties.
+      return page(TRACKS.slice(0, ALBUMS.length).map((t) => ({ album: { ...t.album, tracks: page(TRACKS.slice(0, 11)) }, added_at: '2026-02-01T10:00:00Z' })), 38);
     }
     if (p === '/me/top/artists') return page(Array.from({ length: 10 }, (_, i) => artist(i)));
     if (p === '/me/top/tracks') return page(TRACKS.slice(0, 10));
@@ -165,12 +237,12 @@
     if (/^\/playlists\/[^/]+\/(tracks|items)$/.test(p)) {
       const id = p.split('/')[2];
       const total = PLAYLISTS.find((x) => x.id === id)?.tracks.total ?? 40;
-      return page(TRACKS.map((t) => ({ track: t, item: t, added_at: '2026-03-02T09:00:00Z' })), total);
+      return page(playlistTracks(id).map((t) => ({ track: t, item: t, added_at: '2026-03-02T09:00:00Z' })), total);
     }
     if (/^\/playlists\/[^/]+$/.test(p)) {
       const id = p.split('/')[2];
       const pl = PLAYLISTS.find((x) => x.id === id) ?? PLAYLISTS[0];
-      return { ...pl, tracks: page(TRACKS.map((t) => ({ track: t, item: t })), pl.tracks.total) };
+      return { ...pl, tracks: page(playlistTracks(pl.id).map((t) => ({ track: t, item: t })), pl.tracks.total) };
     }
     if (/^\/albums\/[^/]+$/.test(p)) {
       return { ...TRACKS[0].album, tracks: page(TRACKS.slice(0, 11)) };
@@ -193,6 +265,34 @@
     [21, 'And that was rather the point'],
     [29, 'Hold the note a little longer'],
     [37, 'Let the evening take its time'],
+    // The rest of the song, so lines keep scrolling for as long as anything
+    // is recorded. It used to end at 0:37 while playback sat at 1:36, so
+    // every still showed the last line frozen in place.
+    [45, ''],
+    [50, 'Somewhere past the county line'],
+    [56, 'The radio finds a station of its own'],
+    [63, 'Static turning into song'],
+    [70, 'And neither of us says a word'],
+    [77, ''],
+    [82, 'Orange light on the overpass'],
+    [88, 'Counting exits we will never take'],
+    [94, 'Your hand out the window, riding the air'],
+    [100, 'Like the night could hold us there'],
+    [107, 'Turn it up, turn it up'],
+    [111, 'Let the bassline carry us home'],
+    [117, 'Every mile a little more our own'],
+    [124, 'Turn it up, turn it up'],
+    [128, 'Till the dashboard glows'],
+    [134, ''],
+    [139, 'Morning is a rumour from the east'],
+    [146, 'We can keep it waiting one more song'],
+    [153, 'Headlights painting lines across the glass'],
+    [160, 'Hold the note a little longer'],
+    [167, 'Turn it up, turn it up'],
+    [171, 'Let the bassline carry us home'],
+    [178, 'Every mile a little more our own'],
+    [185, 'Turn the dial until the static clears'],
+    [193, 'Let the evening take its time'],
   ].map(([t, x]) => `[${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}.00] ${x}`).join('\n');
 
   // ── fetch patch ─────────────────────────────────────────────────────────
@@ -208,8 +308,12 @@
 
     if (u.hostname === 'api.spotify.com') {
       const method = (init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
-      // Mutations (play, seek, shuffle…) just succeed. Nothing reads the body.
-      if (method !== 'GET') return new Response(null, { status: 204 });
+      if (method !== 'GET') {
+        let body = null;
+        try { body = init?.body ? JSON.parse(init.body) : null; } catch { /* not JSON */ }
+        command(method, u.pathname.replace(/^\/v1/, ''), u.search, body);
+        return new Response(null, { status: 204 });
+      }
       return json(spotify(u.pathname, u.search));
     }
     if (u.hostname === 'accounts.spotify.com') {

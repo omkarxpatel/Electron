@@ -61,7 +61,7 @@ A few more things about how it works:
 
 ### AI Enhance
 
-<img alt="Electron on a real desktop: the 31-band EQ with AI Enhance holding a recalled curve, its live response over the measured spectrum, the tone knobs and output meter, a playlist with synced lyrics, the particle visualizer and the notch panel in the menu bar" src="docs/media/hero.png" />
+<img alt="The main window: the 31-band EQ with AI Enhance's curve over the measured spectrum, the tone knobs and output meter, a playlist with synced lyrics, and the particle visualizer" src="docs/media/hero.png" />
 
 With AI Enhance on, the app measures the balance of the song that's playing and moves the EQ toward a target curve, so you don't have to set one for every track.
 

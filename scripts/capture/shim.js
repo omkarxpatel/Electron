@@ -107,21 +107,39 @@
     return buf;
   }
 
-  let stream = null;
-  function synthStream() {
-    if (stream) return stream;
+  /** The demo preset's Apple Loops mix, when capture.mjs staged one
+   *  (scripts/demos/audio.mjs). Base64 in a classic script rather than a
+   *  fetch: the page is file://, and Chromium's fetch refuses that scheme. */
+  async function loadMix(ctx) {
+    const b64 = window.__capAudio;
+    if (!b64) return null;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return ctx.decodeAudioData(bytes.buffer);
+  }
+
+  // A promise, not the stream: decoding is async, and a second getUserMedia
+  // during the first decode would otherwise start a second context playing.
+  let streamP = null;
+  const synthStream = () => (streamP ??= makeStream());
+  async function makeStream() {
     const ctx = new AudioContext({ sampleRate: SR });
     const dest = ctx.createMediaStreamDestination();
     const src = ctx.createBufferSource();
-    src.buffer = buildLoop(ctx);
+    // A decode failure falls back to the generated loop, loudly: a scene that
+    // quietly ran on the tone would photograph every flaw the mix fixes.
+    src.buffer = await loadMix(ctx).catch((e) => {
+      console.error(`capture: demo mix failed to decode, using the generated loop: ${e}`);
+      return null;
+    }) || buildLoop(ctx);
     src.loop = true;
     const gain = ctx.createGain();
     gain.gain.value = 0.9;
     src.connect(gain).connect(dest);
     src.start();
     if (ctx.state !== 'running') void ctx.resume();
-    stream = dest.stream;
-    return stream;
+    return dest.stream;
   }
 
   // ── Device API ──────────────────────────────────────────────────────────
