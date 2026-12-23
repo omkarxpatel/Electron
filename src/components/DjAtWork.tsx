@@ -37,9 +37,31 @@ export interface AtWorkSources {
   loudnessTapRef: { current: LoudnessTap | null };
   /** The onset envelope, for the key wheel's pulse on the playing song. */
   onsetTapRef: { current: OnsetTap | null };
-  /** False while the window is hidden or covered: nothing here is worth a
-   *  timer's work when nobody can see it. */
-  activeRef: { current: boolean };
+  /** False while the window is hidden or covered, or the DJ view is not on
+   *  screen (`whileShown`): nothing here is worth a timer's work when nobody
+   *  can see it. */
+  activeRef: { readonly current: boolean };
+}
+
+/**
+ * `sources` live only while `shownRef` is true as well as while the window
+ * is visible. For the Spotify overlay, which closes by going transparent
+ * rather than unmounting: SpotifyOverlay keeps the DJ view as its view until
+ * the next open, so with Auto DJ on (the overlay opens straight onto it) the
+ * handover view and the key wheel kept drawing at 30 fps behind a closed
+ * overlay, with the AI plot, the sampler and the polls, for as long as the
+ * window was visible.
+ */
+export function whileShown(sources: AtWorkSources, shownRef: { readonly current: boolean }): AtWorkSources {
+  const visible = sources.activeRef;
+  return {
+    ...sources,
+    activeRef: {
+      get current() {
+        return visible.current && shownRef.current;
+      },
+    },
+  };
 }
 
 // ── Timing ─────────

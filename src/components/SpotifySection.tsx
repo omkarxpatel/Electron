@@ -15,7 +15,7 @@ import { useDjSession } from '../dj/useDjSession';
 import { anyLatched, overlayMayClose } from '../dj/mixControls';
 import { useUpNextHandoff } from '../spotify/useUpNextHandoff';
 import type { TransitionNodes } from '../dj/seam';
-import type { AtWorkSources } from './DjAtWork';
+import { whileShown, type AtWorkSources } from './DjAtWork';
 
 /** Passed through to SpotifyOverlay's DJ view untouched. Declared here so
  *  App and the overlay agree on one shape rather than two. */
@@ -135,6 +135,14 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   // Overlay state + handlers — see App.tsx's previous comment for the rationale.
   const [overlayOpen, setOverlayOpen] = useState<boolean>(false);
   const overlayCloseTimerRef = useRef<number | null>(null);
+  // What the DJ view draws from, live only while the overlay is open as well
+  // as while the window is visible (whileShown). The full-window stage needs
+  // nothing more: it exists only while the overlay is open, since closing
+  // drops it (below).
+  const overlayOpenRef = useRef(overlayOpen);
+  overlayOpenRef.current = overlayOpen;
+  const appAtWork = dj.atWork;
+  const djAtWork = useMemo(() => whileShown(appAtWork, overlayOpenRef), [appAtWork]);
   // While Auto DJ is on and its screen is showing, moving the mouse away
   // must not close it: the screen is what you watch the DJ work on, and it
   // used to vanish 300 ms after the pointer left for the player bar. The
@@ -435,7 +443,7 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
             artistRequest={artistRequest}
             djSession={djSession}
             learner={dj.learner}
-            atWork={dj.atWork}
+            atWork={djAtWork}
             onDjShowing={handleDjShowing}
             djStage={djStage}
             onDjStage={setDjStage}
