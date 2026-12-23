@@ -73,7 +73,12 @@ export function useMixControls(o: {
   // lane it has to skip.
   const stateRef = useRef<MixState>(INITIAL_MIX);
   const handLanesRef = useRef<ReadonlySet<PadLane>>(handLanes(INITIAL_MIX));
+  // The stage the AI's seam was scheduled or started on, so a rebuild can be
+  // told from it. Whoever dispatches these has just played them on the stage
+  // that is current now.
+  const seamStageRef = useRef<TransitionNodes | null>(null);
   const dispatch = useCallback((e: MixEvent) => {
+    if (e.kind === 'aiScheduled' || e.kind === 'introStarted') seamStageRef.current = transitionRef.current;
     const next = mixReduce(stateRef.current, e);
     // A no-op tick four times a second through every intro would otherwise
     // re-render the session, and the overlay with it.
@@ -81,7 +86,7 @@ export function useMixControls(o: {
     stateRef.current = next;
     handLanesRef.current = handLanes(next);
     reactDispatch(e);
-  }, []);
+  }, [transitionRef]);
 
   // Read at release rather than captured at the press: a filter pad let go
   // returns over the tempo playing now.
@@ -97,6 +102,17 @@ export function useMixControls(o: {
   const actedOnRef = useRef<TransitionNodes | null>(null);
   const currentStage = useCallback((): TransitionNodes | null => {
     const n = transitionRef.current;
+    // The same for the AI's seam. Its intro's end is on the old context's
+    // clock, and a new context's starts again near 0, so the intro would
+    // never be seen to end: the AI's lanes would stay lit as AI-owned, and a
+    // pad taken from one and let go would stay the user's, so the next seam
+    // skips a lane the user let go of. The new stage has nothing scheduled,
+    // so the mirror is cleared without touching the sound; a seam that
+    // really starts on it dispatches again and the mirror follows.
+    if (stateRef.current.seam.kind !== 'none' && n !== seamStageRef.current) {
+      dispatch({ kind: 'aiCancelled' });
+      seamStageRef.current = null;
+    }
     if (n !== actedOnRef.current) {
       // The old stage took its automation with it, so only the state goes.
       if (ownsAnything(stateRef.current)) dispatch({ kind: 'releaseAll' });
@@ -109,6 +125,12 @@ export function useMixControls(o: {
     (lane: PadLane) => {
       const n = currentStage();
       if (!n) return;
+      // Already down: keyboard auto-repeat or a second pointer-down would
+      // restart the filter sweep from wherever it had got to, so a held key
+      // crawls, and retune the echo's delay under its ringing tail, bending
+      // its pitch.
+      const owner = stateRef.current.lanes[lane];
+      if (owner.kind === 'hand' && owner.held) return;
       const tempo = bpmRef.current;
       if (lane === 'echo') {
         if (!tempoKnown(tempo)) return;
@@ -177,10 +199,11 @@ export function useMixControls(o: {
     dispatch({ kind: 'songChanged' });
   }, [currentlyPlayingId, currentStage, dispatch]);
 
-  // While an intro runs, its end hands the AI's lanes back; while the hand
-  // owns anything, a rebuilt stage has to be noticed. Neither needs a timer
-  // otherwise.
-  const watching = state.seam.kind === 'intro' || ownsAnything(state);
+  // While an intro runs, its end hands the AI's lanes back; while a seam is
+  // scheduled or the hand owns anything, a rebuilt stage has to be noticed.
+  // Neither needs a timer otherwise. A tick that changes nothing does not
+  // re-render (see dispatch).
+  const watching = state.seam.kind !== 'none' || ownsAnything(state);
   useEffect(() => {
     if (!watching) return;
     const id = window.setInterval(() => {
