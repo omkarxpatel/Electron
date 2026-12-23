@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { SpotifyTrack } from '../spotify/types';
 import { usePlayback } from '../spotify/SpotifyProvider';
 import { WEIGHT_ENERGY, WEIGHT_HARMONIC, WEIGHT_TEMPO, type HarmonicRelation, type MixScore } from '../audio/mixCompatibility';
+import { RELATION_RUNGS } from '../dj/wheel';
 import { camelotFor, keyLabel } from '../audio/musicalKey';
 import { describeIntent } from '../dj/intent';
 import { hitScanCap, type DjPick } from '../dj/useDjSuggestions';
@@ -16,6 +17,7 @@ import { LearnSheet } from './LearnSheet';
 import { LearnStatus } from './LearnStatus';
 import { DjAtWork, type AtWorkSources } from './DjAtWork';
 import { DjHandover } from './DjHandover';
+import { DjKeyWheel } from './DjKeyWheel';
 import { DjMixControls } from './DjMixControls';
 import { NowPlayingBar } from './NowPlayingBar';
 import { DjAvatar, type DjMood } from './DjAvatar';
@@ -52,15 +54,6 @@ interface Props {
  * that is merely sorted says a track is better than the one below it, never
  * why, and "why" is the whole job of this view.
  */
-const RELATION_RUNGS: Record<HarmonicRelation, number> = {
-  same: 4,
-  relative: 4,
-  neighbour: 3,
-  near: 2,
-  clash: 1,
-  unknown: 0,
-};
-
 function relationPhrase(relation: HarmonicRelation, steps: number | null): string {
   switch (relation) {
     case 'same':
@@ -201,6 +194,30 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
   const manualStatus = next ? session.queued[next.track.id] : undefined;
   const canSwap = auto.on && auto.status.kind === 'picked';
   const committed = auto.status.kind === 'queued' || auto.status.kind === 'queueing';
+
+  // One rule for the row's button and the wheel's dot. A canvas click does
+  // not go through a button's `disabled`, so without this a dot would queue
+  // a song that is already queued or pending, or swap in a pick after one
+  // was committed.
+  const isChoosable = (pick: DjPick): boolean => {
+    if (auto.on) return !committed;
+    const status = session.queued[pick.track.id];
+    return status !== 'pending' && status !== 'done';
+  };
+  const choosePick = (pick: DjPick): void => {
+    if (!isChoosable(pick)) return;
+    if (auto.on) auto.choose(pick);
+    else void session.queueNow(pick.track, pickSentence(pick));
+  };
+
+  // Which song the pointer is on, in the list or on the wheel.
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const shownIds = [next?.track.id, ...runnersUp.map((p) => p.track.id)];
+  // A track that left the list (a new song changed the ranking) must not
+  // leave a dot or row lit for something no longer there.
+  useEffect(() => {
+    if (hoveredId !== null && !shownIds.includes(hoveredId)) setHoveredId(null);
+  });
 
   const outroMs = auto.style ? planSeam(auto.style, from?.bpm ?? null).outroMs : 0;
   const statusText = (s: AutoStatus) => autoStatusLine(s, progress.ms, progress.durationMs, auto.style, outroMs);
@@ -580,6 +597,19 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
             <p className="dj-side-empty">Nothing else here has been heard yet.</p>
           )}
 
+          <div className="dj-side-body">
+          {state.kind === 'ready' && (
+            <DjKeyWheel
+              nowKey={from?.key ?? null}
+              pick={next}
+              runners={runnersUp}
+              hoveredId={hoveredId}
+              onHover={setHoveredId}
+              onChoose={choosePick}
+              canChoose={isChoosable}
+              sources={atWork}
+            />
+          )}
           {runnersUp.length > 0 && (
             <ul className="dj-list">
               {runnersUp.map((pick) => {
@@ -590,7 +620,16 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
                 const relation = pick.result.known.harmonic ? pick.result.harmonic.relation : 'unknown';
                 const rungs = RELATION_RUNGS[relation];
                 return (
-                  <li key={pick.track.id} className="dj-row" data-relation={relation}>
+                  <li
+                    key={pick.track.id}
+                    className="dj-row"
+                    data-relation={relation}
+                    data-hover={hoveredId === pick.track.id ? 'true' : 'false'}
+                    onMouseEnter={() => setHoveredId(pick.track.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onFocus={() => setHoveredId(pick.track.id)}
+                    onBlur={() => setHoveredId(null)}
+                  >
                     <span className="dj-ladder" aria-hidden>
                       {[4, 3, 2, 1].map((rung) => (
                         <span key={rung} className="dj-rung" data-lit={rung <= rungs ? 'true' : 'false'} />
@@ -622,8 +661,8 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
                       <button
                         type="button"
                         className="dj-queue-btn"
-                        onClick={() => auto.choose(pick)}
-                        disabled={committed}
+                        onClick={() => choosePick(pick)}
+                        disabled={!isChoosable(pick)}
                         title={committed ? 'A pick is already queued for this song' : 'Make this the next song'}
                       >
                         Pick
@@ -632,8 +671,8 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
                       <button
                         type="button"
                         className="dj-queue-btn"
-                        onClick={() => void session.queueNow(pick.track, rowSentence)}
-                        disabled={status === 'pending' || status === 'done'}
+                        onClick={() => choosePick(pick)}
+                        disabled={!isChoosable(pick)}
                         title={rowSentence}
                       >
                         {status === 'done' ? 'Queued' : status === 'pending' ? '…' : 'Queue'}
@@ -647,6 +686,7 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
               })}
             </ul>
           )}
+          </div>
         </aside>
       </div>
     </div>

@@ -375,3 +375,61 @@
 .dj-stage .dj-transport .sp-progress-input {
   min-width: 0;
 }
+
+/* ── Key wheel ──
+   The wheel sits left of the runners-up rows. .dj-side is a column that
+   already scrolls inside the stage (App.css) and grows with the page when
+   stacked, so the row lives in its own box here rather than in App.css. */
+.dj-side-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dj-side-body > .dj-list {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.dj-wheel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 150px;
+  position: sticky;
+  top: 0;
+}
+
+/* The canvas must not size its own box: a canvas has an intrinsic size from
+   its width and height attributes, which are device pixels, and a wheel that
+   sized the row that sizes the wheel grew on every resize. Square by
+   aspect-ratio, 120 px at the least, with the canvas laid over it. */
+.dj-wheel-box {
+  position: relative;
+  align-self: stretch;
+  aspect-ratio: 1;
+  min-height: 120px;
+}
+
+.dj-wheel-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.dj-wheel-caption {
+  font-size: 11px;
+  opacity: 0.55;
+  text-align: center;
+}
+
+/* A hovered dot lights its row; the row's own hover does the same for the dot. */
+.dj-row[data-hover='true'] {
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+}

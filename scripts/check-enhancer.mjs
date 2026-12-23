@@ -109,6 +109,7 @@ async function loadModules() {
       'src/dj/autoDj.ts',
       'src/dj/transitions.ts',
       'src/dj/mixControls.ts',
+      'src/dj/wheel.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable. Without it tsc derives a
       // root from the common prefix of the inputs, so adding the first file
@@ -134,11 +135,12 @@ async function loadModules() {
   const autodj = await import(pathToFileURL(join(out, 'dj/autoDj.js')).href);
   const transitions = await import(pathToFileURL(join(out, 'dj/transitions.js')).href);
   const mixControls = await import(pathToFileURL(join(out, 'dj/mixControls.js')).href);
+  const wheel = await import(pathToFileURL(join(out, 'dj/wheel.js')).href);
   const loudness = await import(pathToFileURL(join(out, 'audio/loudness.js')).href);
-  return { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  return { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, wheel, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
-const { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, cleanup } = await loadModules();
+const { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, wheel, cleanup } = await loadModules();
 const { buildBandCoefs, responseCurveDb, buildCurveSolver, solveBandGains, logSpacedFrequencies } =
   biquad;
 const { ENHANCE_PROFILES, ISO_10 } = profiles;
@@ -1995,6 +1997,66 @@ console.log('\nThe changeover line');
   check('line: names the song and its artist', line.startsWith('Next, Fade by Alex Lustig'), line);
   check('line: gives the key and tempo facts', line.includes('same key') && line.includes('seven BPM down'), line);
   check('line: is one sentence', (line.match(/\./g) || []).length === 1 && line.endsWith('.'), line);
+}
+
+// ── Key wheel ────────────────────────────────────────────────────────────
+{
+  const { parseCamelot, wheelAngleRad, wheelPath, wheelPulseLevel, RELATION_RUNGS, relationAlpha } = wheel;
+  const P = (c) => parseCamelot(c);
+  const names = (path) => (path ? path.map((p) => `${p.num}${p.letter}`) : null);
+  const pathIs = (a, b, want) => {
+    const got = names(wheelPath(P(a), P(b)));
+    return JSON.stringify(got) === JSON.stringify(want);
+  };
+  const pathOf = (a, b) => JSON.stringify(names(wheelPath(P(a), P(b))));
+
+  const p11 = P('11A');
+  check('wheel: parses 11A', p11 && p11.num === 11 && p11.letter === 'A');
+  check('wheel: parses 1B and 12B', P('1B')?.num === 1 && P('12B')?.letter === 'B');
+  check('wheel: rejects 13A', parseCamelot('13A') === null);
+  check('wheel: rejects 0A, 11C, empty, 1.5A, 11a, 01A',
+    ['0A', '11C', '', '1.5A', '11a', '01A'].every((c) => parseCamelot(c) === null));
+  check('wheel: rejects a non-string', parseCamelot(null) === null && parseCamelot(8) === null);
+
+  check('wheel: 12 is at the top', wheelAngleRad(12) === -Math.PI / 2);
+  check('wheel: 3 is at the right and 6 at the bottom (clockwise)',
+    Math.abs(wheelAngleRad(3)) < 1e-12 && Math.abs(wheelAngleRad(6) - Math.PI / 2) < 1e-12);
+
+  check('wheel: one step clockwise', pathIs('11A', '12A', ['11A', '12A']), pathOf('11A', '12A'));
+  check('wheel: wraps past 12', pathIs('12A', '1A', ['12A', '1A']), pathOf('12A', '1A'));
+  check('wheel: the relative key is one letter change', pathIs('8A', '8B', ['8A', '8B']), pathOf('8A', '8B'));
+  check('wheel: the relative key the other way', pathIs('8B', '8A', ['8B', '8A']), pathOf('8B', '8A'));
+  check('wheel: the same key is that key alone', pathIs('5B', '5B', ['5B']), pathOf('5B', '5B'));
+  check('wheel: a tie goes clockwise 3A to 9A',
+    pathIs('3A', '9A', ['3A', '4A', '5A', '6A', '7A', '8A', '9A']), pathOf('3A', '9A'));
+  check('wheel: a tie goes clockwise 9A to 3A, across 12',
+    pathIs('9A', '3A', ['9A', '10A', '11A', '12A', '1A', '2A', '3A']), pathOf('9A', '3A'));
+  check('wheel: counter-clockwise when shorter', pathIs('3A', '1A', ['3A', '2A', '1A']), pathOf('3A', '1A'));
+  check('wheel: counter-clockwise across 12', pathIs('2B', '11B', ['2B', '1B', '12B', '11B']), pathOf('2B', '11B'));
+  check('wheel: steps then the letter', pathIs('11A', '1B', ['11A', '12A', '1A', '1B']), pathOf('11A', '1B'));
+  check('wheel: letter change keeps the walk on the first ring',
+    pathIs('11B', '1A', ['11B', '12B', '1B', '1A']), pathOf('11B', '1A'));
+  check('wheel: path is never longer than 7 numbers plus a letter step', (() => {
+    for (let a = 1; a <= 12; a++) for (let b = 1; b <= 12; b++)
+      if (wheelPath({ num: a, letter: 'A' }, { num: b, letter: 'B' }).length > 8) return false;
+    return true;
+  })());
+
+  const ramp = new Float64Array(100).map((_, i) => (i % 10 === 0 ? 4 : 0.2));
+  const spiking = Float64Array.from(ramp); spiking.fill(0.1, 95); spiking[99] = 4;
+  const lateQuiet = Float64Array.from(ramp); lateQuiet.fill(0.1, 90);
+  check('wheel pulse: null envelope is no pulse', wheelPulseLevel(null) === null);
+  check('wheel pulse: a silent buffer is no pulse', wheelPulseLevel(new Float64Array(50)) === null);
+  check('wheel pulse: a fresh onset reads full', wheelPulseLevel(spiking) === 1);
+  check('wheel pulse: a decayed tail reads low', wheelPulseLevel(lateQuiet) < 0.05, String(wheelPulseLevel(lateQuiet)));
+  check('wheel pulse: an empty array is no pulse', wheelPulseLevel(new Float64Array(0)) === null);
+
+  check('wheel: rung counts are the row ladder\'s',
+    RELATION_RUNGS.same === 4 && RELATION_RUNGS.relative === 4 && RELATION_RUNGS.neighbour === 3
+    && RELATION_RUNGS.near === 2 && RELATION_RUNGS.clash === 1 && RELATION_RUNGS.unknown === 0);
+  check('wheel: closer relations are brighter and a clash is dimmest placed',
+    relationAlpha('same') > relationAlpha('neighbour') && relationAlpha('neighbour') > relationAlpha('near')
+    && relationAlpha('near') > relationAlpha('clash') && relationAlpha('clash') > 0);
 }
 
 // ── Mix controls ─────────────────────────────────────────────────────────
