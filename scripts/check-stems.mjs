@@ -472,7 +472,9 @@ async function passthroughAt(rate) {
   test(`contiguous (${rate} Hz)`, () => expectTiling(stems, ORIGIN_FRAME));
   test(`passthrough-exact (${rate} Hz)`, () => {
     if (rate === 44100) {
-      expectExact(stems, signal, ORIGIN_FRAME, 1e-5);
+      // 1e-6 catches a crossfade ramp one frame out, which is off by up to
+      // 9.4e-6 and passed at 1e-5. A correct helper is within 3e-8.
+      expectExact(stems, signal, ORIGIN_FRAME, 1e-6);
       return;
     }
     // Resampled: compared by error power, away from the edges, where the
@@ -526,7 +528,8 @@ async function resetStartsNewTimeline() {
     await quiet(h);
     await finish(h);
     expectTiling(stemsOf(h, 2), 0);
-    expectExact(stemsOf(h, 2), second, 0, 1e-5);
+    // 1e-6, as in passthrough-exact: catches a crossfade ramp one frame out.
+    expectExact(stemsOf(h, 2), second, 0, 1e-6);
     const stems = h.frames.filter((f) => f.kind === 'stems');
     const late = stems.slice(stems.findIndex((f) => f.generation === 2)).find((f) => f.generation === 1);
     if (late) fail(`generation 1's stems from frame ${late.start} arrived after generation 2's`);
