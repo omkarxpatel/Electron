@@ -15,6 +15,8 @@ import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { LearnSheet } from './LearnSheet';
 import { LearnStatus } from './LearnStatus';
 import { DjAtWork, type AtWorkSources } from './DjAtWork';
+import { DjHandover } from './DjHandover';
+import { DjMixControls } from './DjMixControls';
 import { NowPlayingBar } from './NowPlayingBar';
 import { DjAvatar, type DjMood } from './DjAvatar';
 
@@ -202,7 +204,7 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
 
   const outroMs = auto.style ? planSeam(auto.style, from?.bpm ?? null).outroMs : 0;
   const statusText = (s: AutoStatus) => autoStatusLine(s, progress.ms, progress.durationMs, auto.style, outroMs);
-  const { savedCurrent, toggleSaveCurrent } = usePlayback();
+  const { playback, savedCurrent, toggleSaveCurrent } = usePlayback();
 
   // The avatar's mood, from the same facts the status line reads: the voice
   // is playing, the outro window autoStatusLine calls "Mixing" is open, or
@@ -327,13 +329,18 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
           )}
         </div>
 
-        <div className="dj-handover" aria-hidden>
-          <span className="dj-handover-score">{next ? Math.round(next.result.score * 100) : '—'}</span>
-          <span className="dj-handover-label">fit</span>
-          <svg className="dj-handover-arrow" viewBox="0 0 48 12" width="48" height="12">
-            <path d="M0 6h44M38 1l6 5-6 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </div>
+        <DjHandover
+          sources={atWork}
+          seamInfoRef={session.seamInfoRef}
+          mix={session.mix}
+          progressMs={progress.ms}
+          durationMs={progress.durationMs}
+          playing={playback?.is_playing === true}
+          trackId={currentTrack?.id ?? null}
+          incoming={next}
+          bpm={from?.bpm ?? null}
+          score={next ? next.result.score : null}
+        />
 
         <div className="dj-deck2" data-role="next" data-status={auto.status.kind}>
           <span className="dj-deck2-label">{auto.on ? 'Up next' : 'Best next'}</span>
@@ -373,6 +380,17 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
             </div>
           </div>
         </div>
+
+        <DjMixControls
+          mix={session.mix}
+          // The same pick the Up next deck shows: mixNow refuses any other.
+          onMixNow={() => {
+            if (next) void session.mixNow(next);
+          }}
+          mixNowBlocked={session.mixNowBlocked}
+          mixNowState={session.mixNowState}
+          sources={atWork}
+        />
       </section>
 
       {/* The DJ gets a card of its own, apart from the songs it is choosing

@@ -308,6 +308,8 @@ function AppContent() {
       duckGainRef,
       analyserRef,
       compensationDbRef,
+      loudnessTapRef,
+      onsetTapRef,
       activeRef: visibleRef,
     }),
     [transitionRef, duckGainRef],

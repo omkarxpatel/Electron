@@ -1,0 +1,246 @@
+/* ── Mix deck: the handover view between the decks, and the controls under
+   them ──
+   Kept out of App.css, which another line of work edits at the same time.
+   Rules that must beat App.css's own .dj-stage rules are written one class
+   heavier (.dj-wrap .dj-stage) rather than relying on load order: this file
+   arrives with the overlay's lazy chunk in a build and in a different order
+   under the dev server, and at equal weight the later file wins. */
+
+/* The canvas must not size its own cell. .dj-stage stretches its items, and
+   a canvas whose width and height attributes are set in device pixels
+   becomes the cell's intrinsic size, so the row grew on every resize. */
+.dj-handover-view {
+  position: relative;
+  min-width: 0;
+  min-height: 96px;
+}
+
+.dj-handover-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── Controls ── */
+
+/* Pulled up into the stage's 18 px row gap. The full-window stage has to
+   fit 872 px (982 less the visualizer strip) and the right-hand column under
+   it cannot give height up the way the AI's plot can: with the full gap the
+   view scrolled by 3 px at 1051 x 982. */
+.dj-mix {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: -8px;
+}
+
+/* At most 44 px: on a 982 px window every pixel this row takes comes out of
+   the AI's plot. */
+.dj-mix-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-height: 44px;
+  min-width: 0;
+}
+
+.dj-mix-sep {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--dj-rule);
+}
+
+.dj-mix-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--dj-rule);
+  border-radius: 9px;
+  background: var(--dj-surface);
+  color: rgba(255, 255, 255, 0.85);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  /* A pad held on a trackpad must stay a hold, not turn into a scroll that
+     cancels the pointer and drops the release. */
+  touch-action: none;
+  transition: border-color 100ms ease, background 100ms ease, color 100ms ease;
+}
+
+.dj-mix-btn:hover:not(:disabled) {
+  border-color: var(--accent-border);
+}
+
+.dj-mix-btn:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 2px;
+}
+
+.dj-mix-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Mix now is the one button that changes the song, so it carries the
+   accent at rest. While its handover runs it stays lit, not greyed: it is
+   disabled because it is busy, and dimming it would read as broken. */
+.dj-mix-btn[data-kind='mixnow'] {
+  padding: 0 18px;
+  border-color: var(--accent-border);
+  background: var(--accent-soft-bg);
+  color: var(--accent-bright);
+}
+
+.dj-mix-btn[data-kind='mixnow'][data-state='queueing'],
+.dj-mix-btn[data-kind='mixnow'][data-state='mixing'] {
+  opacity: 1;
+  border-color: var(--accent-bright);
+  background: var(--accent-glow);
+  color: #fff;
+}
+
+/* Pads take the colour of whoever owns the lane: cyan for the AI, the
+   album accent for the hand. data-active says something is moving it now.
+   An AI lane with nothing moving yet (the seam scheduled, its outro still
+   seconds off) is only outlined, or the AI would look like it was pressing
+   a pad it has not touched. */
+.dj-mix-btn[data-kind='pad'][data-owner='idle'][data-active='true'] {
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.dj-mix-btn[data-kind='pad'][data-owner='ai'] {
+  border-color: rgba(73, 214, 255, 0.55);
+  color: rgb(73, 214, 255);
+}
+
+.dj-mix-btn[data-kind='pad'][data-owner='ai'][data-active='true'] {
+  border-color: rgba(73, 214, 255, 0.95);
+  background: rgba(73, 214, 255, 0.24);
+  color: #e6f9ff;
+}
+
+.dj-mix-btn[data-kind='pad'][data-owner='hand'] {
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.dj-mix-btn[data-kind='pad'][data-owner='hand'][data-active='true'] {
+  border-color: var(--accent-bright);
+  background: var(--accent-glow);
+  color: #fff;
+}
+
+/* A latched kill is the hand's, and stays lit for as long as the band is
+   gone: the one thing a forgotten kill must never be is invisible. */
+.dj-mix-btn[data-kind='kill'][aria-pressed='true'] {
+  border-color: var(--accent-bright);
+  background: var(--accent-glow);
+  color: #fff;
+}
+
+/* Always in the tree for the screen reader; takes no room until it has
+   something to say. */
+.dj-mix-error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+  color: #fbbf24;
+}
+
+.dj-mix-error:not(:empty) {
+  margin-top: 4px;
+}
+
+/* On the full-window stage the message hangs in the stage's bottom padding
+   rather than adding a line: in flow it pushed the view 18 px past one
+   screen at 1051 x 982 for as long as it showed. The panel scrolls anyway,
+   so there it stays in flow and wraps. */
+.dj-wrap[data-stage='true'] .dj-mix {
+  position: relative;
+}
+
+.dj-wrap[data-stage='true'] .dj-mix-error {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dj-wrap[data-stage='true'] .dj-mix-error:not(:empty) {
+  margin-top: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dj-mix-btn {
+    transition: none;
+  }
+}
+
+/* ── Narrow: the handover gets a row of its own ──
+   Below 760 px a 320 px middle column leaves the decks too little to show a
+   title. The decks share row 1, the handover takes row 2 below them, the
+   controls row 3. Every item is placed explicitly: left to auto-placement,
+   the wide handover would push Up next into a row of its own. */
+@container (max-width: 760px) {
+  .dj-wrap .dj-stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .dj-stage > .dj-deck2[data-role='now'] {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .dj-stage > .dj-deck2[data-role='next'] {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  /* Its own row has nothing else to set its height. At 120 px each lane
+     came out 13 px, under its own label. */
+  .dj-stage > .dj-handover-view {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    min-height: 140px;
+  }
+
+  .dj-stage > .dj-mix {
+    grid-row: 3;
+  }
+
+  /* One column, restated here as App.css's own 640 px rule states it, so
+     the result is the same whichever file the browser read last. */
+  @container (max-width: 640px) {
+    .dj-wrap .dj-stage {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .dj-stage > .dj-deck2[data-role='next'] {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .dj-stage > .dj-handover-view {
+      grid-row: 3;
+    }
+
+    .dj-stage > .dj-mix {
+      grid-row: 4;
+    }
+  }
+}

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AiEffectTargets, AiEnhancerStatus } from '../audio/useAiEnhancer';
+import type { LoudnessTap } from '../audio/loudnessTap';
+import type { OnsetTap } from '../audio/onsetTap';
 import { logSpacedFrequencies } from '../audio/biquadResponse';
 import { frequenciesFor, type EQState } from '../state/eq';
 import type { TransitionNodes } from '../dj/seam';
@@ -29,6 +31,12 @@ export interface AtWorkSources {
    *  sits on the uncompensated sound path, so the echo meter adds this back
    *  or it would read 30 dB low at half volume. */
   compensationDbRef: { current: number };
+  /** The BS.1770 tap on the raw input, for the handover view's loudness
+   *  trace. Upstream of the transition stage, so a fade or a kill never
+   *  shows as the song getting quieter: the lanes show those. */
+  loudnessTapRef: { current: LoudnessTap | null };
+  /** The onset envelope, for the key wheel's pulse on the playing song. */
+  onsetTapRef: { current: OnsetTap | null };
   /** False while the window is hidden or covered: nothing here is worth a
    *  timer's work when nobody can see it. */
   activeRef: { current: boolean };
@@ -174,7 +182,7 @@ const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
 /** Turn whatever CSS gave us (#hex, rgb()) into an rgba() builder, via the
  *  canvas's own parser so every colour syntax the palette might use works. */
-function rgbaOf(probe: CanvasRenderingContext2D, css: string): (a: number) => string {
+export function rgbaOf(probe: CanvasRenderingContext2D, css: string): (a: number) => string {
   probe.fillStyle = '#000';
   probe.fillStyle = css || '#c98a7a';
   const v = String(probe.fillStyle);

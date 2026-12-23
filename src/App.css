@@ -7872,7 +7872,7 @@
 
 .dj-stage {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 0.8fr) minmax(320px, 1.4fr) minmax(0, 0.8fr);
   align-items: stretch;
   gap: 18px;
   padding: 18px 20px;
