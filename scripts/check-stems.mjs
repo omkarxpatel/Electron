@@ -41,8 +41,15 @@ for (let i = 0; i < args.length; i++) {
       console.error(`--only needs a comma-separated list of parts (parts are ${ALL_PARTS.join(', ')})`);
       process.exit(1);
     }
-  } else if (arg === '--model-dir') options.modelDir = args[++i] ?? null;
-  else if (arg === '--fetch-model') options.fetchModel = true;
+  } else if (arg === '--model-dir') {
+    options.modelDir = args[++i] ?? null;
+    // With nothing after it the flag would read as absent, and part C would
+    // search on to a model nobody named.
+    if (!options.modelDir) {
+      console.error('--model-dir needs a directory');
+      process.exit(1);
+    }
+  } else if (arg === '--fetch-model') options.fetchModel = true;
   else {
     console.error(`unknown argument: ${arg}`);
     process.exit(1);
@@ -800,12 +807,21 @@ async function fetchModel(work) {
   console.log(`model ready in ${((performance.now() - startMs) / 1000).toFixed(1)} s`);
 }
 
-/** The first directory holding the model, compiled or not. */
+const holdsModel = (dir) => MODEL_FILES.some((name) => existsSync(join(dir, name)));
+
+/** A directory the user names is used or fails, never searched past:
+ *  searching on could compile the app's own model folder in place, and would
+ *  measure a model nobody asked for. Only the two defaults fall through to
+ *  each other. */
 function findModel() {
-  const dirs = [options.modelDir, process.env.STEMS_MODEL_DIR, MODEL_CACHE_DIR, APP_MODEL_DIR].filter(Boolean);
-  const found = dirs.find((dir) => MODEL_FILES.some((name) => existsSync(join(dir, name))));
+  for (const [name, dir] of [['--model-dir', options.modelDir], ['$STEMS_MODEL_DIR', process.env.STEMS_MODEL_DIR]]) {
+    if (!dir) continue;
+    if (!holdsModel(dir)) fail(`${name} ${dir} holds no ${MODEL_FILES.join(' or ')}`);
+    return resolve(dir);
+  }
+  const found = [MODEL_CACHE_DIR, APP_MODEL_DIR].find(holdsModel);
   if (!found) fail('part C needs the model: rerun with --fetch-model (downloads 287 MB) or --model-dir <dir>');
-  return resolve(found);
+  return found;
 }
 
 /** The samples of a WAV afconvert wrote as LEF32: its data chunk, interleaved L,R. */
