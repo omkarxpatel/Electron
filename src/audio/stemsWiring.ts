@@ -55,6 +55,15 @@ export function wireStems(nodes: StemsWiringNodes, player: StemsPlayer): StemsWi
   const { ctx, inputGain, autoLevel, abRaw, measureTap, preEqTap, preamp, preEqAttached } = nodes;
   const node = player.node;
 
+  // preamp carries the stem mix once wired. Left on preEqTap, it would add a
+  // soloed part to what AI Enhance measures as the track. Taken off first: of
+  // every call here it is the one that trusts a flag, and if preamp is not on
+  // preEqTap after all it throws. Last, that throw left the live feeds cut
+  // with no wiring to put them back, and the player's dispose then silenced
+  // the sound path until a rebuild. First, it leaves the live graph as it
+  // found it.
+  if (preEqAttached) preamp.disconnect(preEqTap);
+
   // Started at the live values, and the engine mirrors every write after this.
   const autoLevelCopy = ctx.createGain();
   autoLevelCopy.gain.value = autoLevel.gain.value;
@@ -86,12 +95,8 @@ export function wireStems(nodes: StemsWiringNodes, player: StemsPlayer): StemsWi
     else preampCopy.disconnect(preEqTap);
     attached = on;
   };
-  // preamp carries the stem mix now. Left on preEqTap, it would add a soloed
-  // part to what AI Enhance measures as the track.
-  if (preEqAttached) {
-    preamp.disconnect(preEqTap);
-    setPreEqAttached(true);
-  }
+  // The copies take preamp's place on preEqTap, carrying the raw capture.
+  if (preEqAttached) setPreEqAttached(true);
 
   return {
     autoLevelCopy,
