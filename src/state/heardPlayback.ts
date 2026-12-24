@@ -92,12 +92,12 @@ interface Positioned {
  * When the delay changes, the snapshot handed over was not heard delayMs after
  * it arrived, so its own progress_ms is wrong by the difference, and it is
  * re-anchored to the position heard now. That is Stems opening (0 to D) and
- * closing (D to 0, which error and too-slow do too). When only the open
- * re-anchored, every close handed over the newest live snapshot with a
- * progress_ms up to one poll (1.5 s) old, and consumers anchor on a new
- * snapshot as it arrives, so lyrics and progress trailed the sound by up to
- * that much until the next poll. A null snapshot or a null position is passed
- * through, not invented.
+ * closing (D to 0, as an error or unsupported does while filling or running).
+ * When only the open re-anchored, every close handed over the newest live
+ * snapshot with a progress_ms up to one poll (1.5 s) old, and consumers anchor
+ * on a new snapshot as it arrives, so lyrics and progress trailed the sound by
+ * up to that much until the next poll. A null snapshot or a null position is
+ * passed through, not invented.
  */
 export function heardAt<T extends Positioned | null>(
   prev: HeardMemo<T> | null,
