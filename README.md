@@ -112,7 +112,7 @@ Move the pointer to your MacBook's notch and a panel drops down with the artwork
 
 ### Stems
 
-Press **Stems** in the top bar and the song splits into drums, bass, vocals and everything else as it plays. Each part gets a level slider, solo and mute, a lane that scrolls with the music, its own layer in one spectrum, and a stage beside it where each part is a cloud of dots placed by stereo position, pitch and width. **Esc** or **Exit stems** brings the normal sound straight back.
+Press **Stems** in the top bar and the song splits into drums, bass, vocals and everything else as it plays. Each part gets a level slider, solo and mute, a lane that scrolls with the music and its own layer in one spectrum. Beside the spectrum, one stage shows all the parts together as clouds of dots, placed across by stereo position and up from low sounds at the bottom to high at the top, and spread as wide as each part sounds. **Esc** or **Exit stems** brings the normal sound straight back.
 
 - **It runs on your Mac.** The separation is HT-Demucs, Meta's open-source model, run through Core ML. The first time you open Stems, the app downloads the model: 287 MB, once. After that it needs about 850 MB of disk, the model plus the cache macOS builds the first time it loads it. Nothing about the music leaves your Mac.
 - **The sound runs a few seconds late.** Separating needs a few seconds of music in hand, so while Stems is open you hear everything that far behind Spotify. Lyrics, the progress bar, the artwork and the title follow what you hear. Play, pause and skip still reach Spotify straight away; you hear them a few seconds later.

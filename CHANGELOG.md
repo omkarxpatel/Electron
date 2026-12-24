@@ -10,10 +10,10 @@ section here.
 
 ## 1.6.4 (prompt)
 
-- The Stems screen has a stage beside the spectrum. Each part is a cloud of dots in its own colour, with its name beside it. Across is where the part sits in the stereo mix, from Left through Centre to Right. Up is pitch, from low notes at the bottom to high at the top, marked at 100 Hz, 1 kHz and 10 kHz. Spread is how wide the part sounds: a part recorded in mono is a narrow column, and one with a wide stereo image spreads across. Muting a part, or soloing another, takes it off the stage, as it does from the spectrum.
+- A stage beside the Stems spectrum shows each part as a cloud of dots, labelled with its name: across by stereo position, Left to Right, and up from low sounds at the bottom to high at the top. Mono parts are narrow columns; wide ones spread out. Muting a part or soloing another takes it off the stage.
 - On a song without synced lyrics, the Stems screen no longer keeps empty room at the bottom for the lyric line. The panel takes that space. Room is still kept while lyrics are loading.
 - The meters beside each part's name now use the same scale as its lane, so a quiet part no longer looks empty. A white tick holds the recent peak for a second, then falls back.
-- The Stems meters, lanes and spectrum now look the same whatever the Mac's volume is set to. Before, they shrank as the volume went down: at half volume, everything read far lower than the music actually is. The new stage was built to ignore the volume from the start.
+- The Stems meters, lanes and spectrum now look the same whatever the Mac's volume is set to. Before, they shrank as the volume went down: at half volume, everything read far lower than the music actually is. The new stage was built to ignore the Mac's volume setting from the start.
 
 - The lyric line in full-screen visuals and on the Stems screen now moves with the song. Each word lights up as it is sung, the word being sung lifts a little, and the line grows when the music gets louder. To turn it off, go to Settings, Display, Kinetic lyrics.
 - Word timing is a best guess from when each line starts, unless the lyrics come with their own word timing. While Stems is open, it follows the singer's voice instead.
