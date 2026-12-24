@@ -1100,6 +1100,12 @@ const LATE_FROM = frameAt(STOP_S) + D;
 const LATE_TO = frameAt(RESUME_S) + D;
 const UNITY = [1, 1, 1, 1];
 const CUT = [1, 1, 0.5, 1];
+// Unity is every gain exactly 1. 0.9999 is a slider left a hair off it. The
+// nearest float32 below 1 is as close as a gain can come without being 1: an
+// epsilon compare, the usual way to make an exact float compare "safe",
+// treats it as unity where the session's own verdict does not.
+const NEAR_UNITY = [1, 1, 1, 0.9999];
+const NEAREST_BELOW_UNITY = [1, 1, 1, 1 - 2 ** -24];
 // The most batches the player holds for a listener not yet registered: D + 1 s.
 const INPUT_QUEUE_BATCHES = Math.ceil((D + RATE_HZ) / BATCH_FRAMES);
 
@@ -1172,10 +1178,13 @@ function planar(start, frames, sign) {
  * registers them a React commit after the player exists, while the processor
  * posts from its first quantum. flushed and eventsFlushed count what was
  * handed over at registration: the queue flushes inside the call.
+ *
+ * latePush(t) names stems pushed at t as well, { fromS, seconds } of source,
+ * as a helper that fell behind delivers them: partly played already.
  */
 async function render(name, {
   pushFor = () => GENERATION, gainsAt = () => null, startS = 0, disconnectS = null,
-  inputListenS = startS, eventListenS = startS,
+  inputListenS = startS, eventListenS = startS, latePush = () => null,
 } = {}) {
   const ctx = new OfflineAudioContext({ numberOfChannels: OUTPUTS * CHANNELS, length: LENGTH, sampleRate: RATE_HZ });
   ctx.destination.channelInterpretation = 'discrete';
@@ -1242,6 +1251,11 @@ async function render(name, {
         const generation = pushFor(t);
         if (generation !== null) {
           player.pushStems(generation, frameAt(t), frameAt(1), planar(frameAt(t), frameAt(1), generation === GENERATION ? 1 : -1));
+        }
+        const behind = latePush(t);
+        if (behind) {
+          const from = frameAt(behind.fromS);
+          player.pushStems(GENERATION, from, frameAt(behind.seconds), planar(from, frameAt(behind.seconds), 1));
         }
         const gains = gainsAt(t);
         if (gains) player.setGains(gains, gains.every((g) => g === 1));
@@ -1404,8 +1418,21 @@ window.__run = async () => {
     const lateListener = await render('late-listener', { pushFor: skipStop, inputListenS: 4, eventListenS: 11 });
     // Nobody listening to the input until 10 s: 234 batches, more than the cap.
     const pastCap = await render('listener-past-cap', { inputListenS: 10 });
+    // Source [5, 7 s) skipped, then pushed whole at 9 s: a helper that fell
+    // behind and caught up. late-chunk-plays-its-tail says when it lands.
+    const straddle = await render('late-chunk-straddles', {
+      pushFor: (t) => (t === STOP_S || t === RESUME_S ? null : GENERATION),
+      latePush: (t) => (t === 9 ? { fromS: STOP_S, seconds: 2 } : null),
+    });
+    // Late at 0.9999, then from 9 s, still late, at the nearest float32 below 1.
+    const nearUnity = await render('late-near-unity', {
+      pushFor: skipStop, gainsAt: (t) => (t === 0 ? NEAR_UNITY : t === 9 ? NEAREST_BELOW_UNITY : null),
+    });
+    // Gains ramping to and from unity inside the late window, at 9 s.
+    const toUnity = await render('ramp-to-unity-while-late', { pushFor: skipStop, gainsAt: (t) => (t === 0 ? CUT : t === 9 ? UNITY : null) });
+    const fromUnity = await render('ramp-from-unity-while-late', { pushFor: skipStop, gainsAt: (t) => (t === 9 ? CUT : null) });
     const concurrent = await createTwoAtOnce();
-    const runs = [unity, solo, lateUnity, lateCut, stale, midStart, unplugged, lateListener, pastCap];
+    const runs = [unity, solo, lateUnity, lateCut, stale, midStart, unplugged, lateListener, pastCap, straddle, nearUnity, toUnity, fromUnity];
 
     check('fill-is-silent', () => {
       for (const run of runs) for (let k = 0; k < OUTPUTS; k++) expectSilent(run, k, 0, run.f0 + D, 'output ' + k + ' in the fill');
@@ -1465,6 +1492,35 @@ window.__run = async () => {
         expectOutput(run, 0, LATE_TO, LENGTH, (c, s) => mixOf(gains, c, s), 'output 0 once the stems resume');
         expectStems(run, LATE_TO, LENGTH, 'once the stems resume');
       }
+    });
+    check('late-chunk-plays-its-tail', () => {
+      // A chunk's unplayed tail is the player's way back from a helper that
+      // fell behind. Dropped, the stems would stay away until source 7 s's
+      // chunk, at 10.53 s. Measured on Electron 33, a port message posted in
+      // an offline suspend lands before rendering resumes or at the next
+      // suspend, never in between, and with megabytes of stems in flight it
+      // was the next one about half the time. So source [5, 7 s) lands at 9 s
+      // or 10 s, when the playhead is at 5.47 or 6.47 s: straddling it either
+      // way, with the only stems for what is left of it.
+      for (let i = 0; i < STEMS; i++) expectSilent(straddle, 2 + i, LATE_FROM, frameAt(9), 'output ' + (2 + i) + ' before the late chunk lands');
+      if (outputAt(straddle, 2, 0, frameAt(9)) !== 0) expectStems(straddle, frameAt(9), frameAt(10), 'once the late chunk landed at 9 s');
+      else for (let i = 0; i < STEMS; i++) expectSilent(straddle, 2 + i, frameAt(9), frameAt(10), 'output ' + (2 + i) + ' until the late chunk lands at 10 s');
+      expectStems(straddle, frameAt(10), LENGTH, 'once the late chunk has landed');
+      expectLateEvents(straddle, [true, false]);
+    });
+    check('near-unity-is-a-cut', () => {
+      // At a cut the late path is silent, and a gain short of 1 by any amount is a cut.
+      expectSilent(nearUnity, 0, LATE_FROM, LATE_TO, 'output 0 while late a hair below unity');
+    });
+    check('unity-switches-on-the-ramp-frame', () => {
+      // The ramp from CUT reaches exactly 1 on its last frame, RAMP_FRAMES after 9 s.
+      const reached = frameAt(9) + RAMP_FRAMES;
+      expectSilent(toUnity, 0, LATE_FROM, reached, 'output 0 while late, before the ramp reaches 1');
+      expectOutput(toUnity, 0, reached, LATE_TO, (c, s) => input[c][s], 'output 0 while late, once every gain is exactly 1');
+      // The ramp to CUT leaves 1 on the frame after 9 s.
+      const left = frameAt(9) + 1;
+      expectOutput(fromUnity, 0, LATE_FROM, left, (c, s) => input[c][s], 'output 0 while late at unity');
+      expectSilent(fromUnity, 0, left, LATE_TO, 'output 0 while late, once a gain has left 1');
     });
     check('stems-started-once', () => {
       for (const run of runs) {
@@ -1561,7 +1617,8 @@ window.__run = async () => {
  *  renamed by mistake, would otherwise pass by reporting nothing. */
 const PLAYER_TESTS = [
   'fill-is-silent', 'delay-exact', 'unity-reconstructs', 'solo-exact', 'mute-exact', 'late-unity-plays-raw',
-  'late-not-unity-silent', 'late-recovers', 'stems-started-once', 'input-batches', 'stale-generation-ignored', 'envelope',
+  'late-not-unity-silent', 'late-recovers', 'late-chunk-plays-its-tail', 'near-unity-is-a-cut',
+  'unity-switches-on-the-ramp-frame', 'stems-started-once', 'input-batches', 'stale-generation-ignored', 'envelope',
   'late-listener-loses-nothing', 'input-queue-capped', 'concurrent-create-ok',
 ];
 
