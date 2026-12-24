@@ -1170,7 +1170,7 @@ async function partC() {
 
 /** The page's script. It returns the results; it never decides pass or fail. */
 const PLAYER_PROBE = `import {
-  createStemsPlayer, delayFrames, scheduleCompensation, wireStems,
+  createStemsPlayer, delayFrames, scheduleCompensation, wireStems, createCaptureProbe,
   createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps,
 } from './player.js';
 
@@ -1219,6 +1219,15 @@ const SPECTRUM_ATTACH_S = 6;
 const SPECTRUM_READ_S = 8;
 const SPECTRUM_DETACH_S = 9;
 const SPECTRUM_FFT = 4096;
+// The capture probe's run: read in the fill, then with the fill over and every
+// part at 0, then after the capture wedges into zeros with the parts at unity.
+const ZERO_GAINS = [0, 0, 0, 0];
+const PROBE_FILL_S = 2;
+const PROBE_ZEROED_S = 5;
+const PROBE_UNITY_S = 6;
+const WEDGE_S = 7;
+const PROBE_WEDGED_S = 8;
+const PROBE_READS_S = [PROBE_FILL_S, PROBE_ZEROED_S, PROBE_WEDGED_S];
 const ATTACH_S = 9;
 const UNWIRE_DETACHED_S = 10;
 // autoLevel and preamp at wire time. preEqTap sits behind both: 0.4.
@@ -1515,9 +1524,10 @@ async function createTwoAtOnce() {
  * off inputGain and preEqTap off preamp when attached. Every gain is 1 unless
  * named. Each of TAPS lands on its own pair of destination channels.
  *
- * At each 1 s boundary t it suspends, runs at(t, rig), where rig.wire() makes
- * a player at CUT and wires it in, then pushes the stems for [t, t + 1 s) to
- * every player made so far. CUT, not unity: the input is the stems' sum, so
+ * At each 1 s boundary t it suspends, runs at(t, rig), where rig.wire(gains)
+ * makes a player at gains, CUT unless named, and wires it in, then pushes the
+ * stems for [t, t + 1 s) to every player made so far. rig.nodes and rig.source
+ * are the graph's own. CUT, not unity: the input is the stems' sum, so
  * at unity output 0 and output 1 carry the same samples, and no tap could
  * tell which of the two it hears. A player that has been unwired keeps
  * getting its stems and is disposed only after the render, so whatever
@@ -1558,14 +1568,16 @@ async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached =
   const batches = [];
   const rig = {
     ctx,
+    nodes,
+    source,
     players,
     // What a case records in its at callback, handed back on the run.
     found: {},
     wiring: null,
-    async wire() {
+    async wire(gains = CUT) {
       const player = await createStemsPlayer(ctx, { delayFrames: D, generation: GENERATION });
       // Its 20 ms ramp ends inside the fill, long before output 0 plays.
-      player.setGains(CUT, false);
+      player.setGains(gains, gains.every((g) => g === 1));
       const own = [];
       player.onInput((startFrame, interleaved) => own.push({ startFrame, interleaved }));
       batches.push(own);
@@ -1770,6 +1782,30 @@ window.__run = async () => {
           });
         }
         if (t === SPECTRUM_DETACH_S) disconnectSpectrumTaps(rig.players[0].node, rig.found.analysers);
+      },
+    });
+    // The capture probe goes on with the graph, as the engine builds it, and
+    // Stems opens at 1 s with every part at 0. Read in the fill and with every
+    // part at 0, where the sound path is exact zeros. The parts go to unity at
+    // 6 s, and at 7 s the capture wedges as the watchdog's device does: still
+    // connected, delivering exact zeros. Read again at 8 s, while the sound
+    // path still plays the music the player holds.
+    const probed = await renderWired('capture-probe', {
+      at: async (t, rig) => {
+        if (t === 0) rig.found.probe = createCaptureProbe(rig.nodes.inputGain);
+        if (t === WIRE_S) await rig.wire(ZERO_GAINS);
+        if (t === PROBE_UNITY_S) rig.players[0].setGains(UNITY, true);
+        if (t === WEDGE_S) {
+          rig.source.disconnect(rig.nodes.inputGain);
+          const zeros = new ConstantSourceNode(rig.ctx, { offset: 0 });
+          zeros.connect(rig.nodes.inputGain);
+          zeros.start();
+        }
+        if (PROBE_READS_S.includes(t)) {
+          const data = new Float32Array(rig.found.probe.fftSize);
+          rig.found.probe.getFloatTimeDomainData(data);
+          (rig.found.reads ??= []).push({ t, endFrame: Math.round(rig.ctx.currentTime * RATE_HZ), data });
+        }
       },
     });
     const compensation = await renderCompensation();
@@ -2045,6 +2081,43 @@ window.__run = async () => {
         if (!(worst <= TOLERANCE)) throw new Error('spectrum: analyser ' + i + ' is off its own stem by ' + worst + '; limit ' + TOLERANCE);
       });
     });
+    check('capture-probe-hears-the-capture', () => {
+      // The stall watchdog reads this while Stems is open, for exact zeros.
+      // It must hear the input at the same frames, not D later and not under
+      // the part gains. Each read below sits where a probe on the sound path,
+      // as the engine's analyser is, gives the opposite answer, and the case
+      // asserts that too, so it cannot pass on a read the two would agree on.
+      const reads = probed.found.reads ?? [];
+      if (reads.map((r) => r.t).join() !== PROBE_READS_S.join()) {
+        throw new Error('capture-probe: read at [' + reads.map((r) => r.t).join(', ') + '] s, expected [' + PROBE_READS_S.join(', ') + ']');
+      }
+      for (const { t, endFrame, data } of reads) {
+        const from = endFrame - data.length;
+        if (t === PROBE_WEDGED_S) {
+          // A capture wedged into zeros reads as zeros at once, while the
+          // sound path plays music for D more.
+          const k = data.findIndex((v) => v !== 0);
+          if (k >= 0) {
+            throw new Error('capture-probe: ' + data[k] + ' at frame ' + (from + k) + ', ' + (t - WEDGE_S)
+              + ' s after the capture wedged into zeros, so the watchdog would give up');
+          }
+          expectOutput(probed, tap('preamp'), from, endFrame, (c, s) => mixOf(UNITY, c, s), 'preamp after the capture wedged');
+          continue;
+        }
+        // A healthy capture reads as sound where the sound path is exact zeros.
+        expectSilent(probed, tap('preamp'), from, endFrame, 'preamp at ' + t + ' s');
+        let worst = 0;
+        let energy = 0;
+        for (let j = 0; j < data.length; j++) {
+          // The analyser downmixes to mono.
+          const want = (input[0][from + j] + input[1][from + j]) / 2;
+          worst = Math.max(worst, Math.abs(data[j] - want));
+          energy += data[j] * data[j];
+        }
+        if (!(energy > 0)) throw new Error('capture-probe: heard silence at ' + t + ' s from a healthy capture, so the watchdog would rebuild');
+        if (!(worst <= TOLERANCE)) throw new Error('capture-probe: off the input at the same frames by ' + worst + ' at ' + t + ' s; limit ' + TOLERANCE);
+      }
+    });
     check('compensation-lands-d-later', () => {
       // Scheduled for audio captured 3.53 s before: untouched until 3.53 s
       // after the call, then the same glide as with the screen closed.
@@ -2087,7 +2160,7 @@ const PLAYER_TESTS = [
   'unity-switches-on-the-ramp-frame', 'stems-started-once', 'input-batches', 'stale-generation-ignored', 'envelope',
   'late-listener-loses-nothing', 'input-queue-capped', 'concurrent-create-ok',
   'routes-stem-mix-to-sound-path', 'pre-eq-sees-raw-through-copies', 'unwire-restores-live', 'rewire-not-doubled',
-  'spectrum-taps-leave-sound-path',
+  'spectrum-taps-leave-sound-path', 'capture-probe-hears-the-capture',
   'compensation-lands-d-later', 'close-cancels-pending-compensation',
 ];
 
@@ -2116,7 +2189,7 @@ async function partD() {
       join(work, 'entry.ts'),
       `export { createStemsPlayer } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsPlayer'))};\n`
         + `export { delayFrames } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsTiming'))};\n`
-        + `export { scheduleCompensation, wireStems } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsWiring'))};\n`
+        + `export { scheduleCompensation, wireStems, createCaptureProbe } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsWiring'))};\n`
         + `export { createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemSpectrumTaps'))};\n`,
     );
     execFileSync(ESBUILD, [join(work, 'entry.ts'), '--bundle', '--format=esm', '--platform=browser', `--outfile=${join(work, 'player.js')}`], { stdio: 'pipe' });

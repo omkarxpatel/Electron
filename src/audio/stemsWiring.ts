@@ -121,6 +121,33 @@ export function wireStems(nodes: StemsWiringNodes, player: StemsPlayer): StemsWi
   };
 }
 
+// ── Capture probe ─────────────────────────────────────────────────────────
+
+/**
+ * A leaf on inputGain for the capture-stall watchdog (useCaptureStall) while
+ * Stems is open. The engine's analyser sits behind the player then, so it
+ * hears the stem mix D late and under the part gains, and the watchdog went
+ * wrong both ways. A capture that wedged into zeros with music playing still
+ * read as sound for D, so the watchdog gave up, and the sound went silent
+ * behind a screen that said running. A healthy capture read as zeros in a
+ * fill, with every part at 0 or late on a cut, so a device change rebuilt the
+ * graph and started the fill over.
+ *
+ * Here it hears the capture as it arrives: wireStems moves only its three
+ * named feeds off inputGain, never this one. It misses the capture
+ * compensation the analyser carries, which changes no answer: the watchdog
+ * tests for exact zeros, and no gain turns zeros into sound or sound into
+ * zeros. fftSize is the analyser's, so each probe reads the same window.
+ * Nothing downstream pulls it, and nothing has to: Chromium processes an
+ * AnalyserNode with no outputs, as it does the engine's analyser.
+ */
+export function createCaptureProbe(inputGain: GainNode): AnalyserNode {
+  const probe = inputGain.context.createAnalyser();
+  probe.fftSize = 2048;
+  inputGain.connect(probe);
+  return probe;
+}
+
 // ── Capture compensation ──────────────────────────────────────────────────
 
 /**

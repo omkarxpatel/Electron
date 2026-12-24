@@ -225,7 +225,7 @@ function AppContent() {
   const {
     analyser, analyserL, analyserR, visualAnalyserL, visualAnalyserR, preEqAnalyserL, preEqAnalyserR,
     chromaAnalyser, limiter, loudnessTapRef, onsetTapRef, duckGainRef, voiceGainRef, transitionRef, setLearnMuted,
-    stemsPlayerState,
+    stemsPlayerState, captureProbe,
   } =
     useAudioEngine(
     audioSource.stream,
@@ -252,8 +252,16 @@ function AppContent() {
   // no event fires, so neither watchdog in useAudioSource sees it and the
   // input has to be picked again by hand. Needs the analyser to tell silence
   // from sound, so it is wired here rather than inside useAudioSource.
+  //
+  // While the Stems player may be in the graph, the analyser hears its stem
+  // mix, D late and under the part gains, so the watchdog reads the capture
+  // probe instead: see createCaptureProbe. That runs from the open until the
+  // engine has unwired: stemsPlayerState goes back to none in the cleanup
+  // that unwires, which runs after the render that closes. Closed, it reads
+  // the analyser as it always has. With Stems open a rebuild still loses what
+  // the player holds, up to D of sound captured before the silence.
   useCaptureStall({
-    probe: analyser,
+    probe: stemsEngineDelayS(stems) !== null || stemsPlayerState.kind !== 'none' ? captureProbe : analyser,
     stream: audioSource.stream,
     deviceId: audioSource.mode === 'device' ? audioSource.deviceId : null,
     reacquire: audioSource.useDevice,

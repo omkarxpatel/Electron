@@ -13,7 +13,7 @@ import { useDeviceReturn } from './useDeviceReturn';
 import { createTransitionStage, type TransitionNodes, type TransitionStage } from '../dj/seam';
 import { createStemsPlayer, type StemsPlayer } from './stemsPlayer';
 import { delayFrames } from './stemsTiming';
-import { scheduleCompensation, wireStems, type StemsWiring } from './stemsWiring';
+import { createCaptureProbe, scheduleCompensation, wireStems, type StemsWiring } from './stemsWiring';
 
 /** The Stems screen's player as the engine holds it: wired in and ready, or
  *  what the screen should say instead. See `stemsDelayS`. */
@@ -24,6 +24,9 @@ export type StemsPlayerState =
 
 interface AudioEngineState {
   analyser: AnalyserNode | null;
+  /** The capture as it arrives, upstream of the Stems player, for the
+   *  capture-stall watchdog while Stems is open. See createCaptureProbe. */
+  captureProbe: AnalyserNode | null;
   analyserL: AnalyserNode | null;
   analyserR: AnalyserNode | null;
   /** Per-channel analysers for the visualizer's stereo styles. Unlike
@@ -158,6 +161,7 @@ export function useAudioEngine(
   stemsDelayS: number | null = null,
 ): AudioEngineState {
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const [captureProbe, setCaptureProbe] = useState<AnalyserNode | null>(null);
   const [analyserL, setAnalyserL] = useState<AnalyserNode | null>(null);
   const [analyserR, setAnalyserR] = useState<AnalyserNode | null>(null);
   const [visualAnalyserL, setVisualAnalyserL] = useState<AnalyserNode | null>(null);
@@ -280,6 +284,7 @@ export function useAudioEngine(
   useEffect(() => {
     if (!stream) {
       setAnalyser(null);
+      setCaptureProbe(null);
       setAnalyserL(null);
       setAnalyserR(null);
       setVisualAnalyserL(null);
@@ -520,6 +525,7 @@ export function useAudioEngine(
         inputGain.connect(autoLevel);
         autoLevel.connect(preamp);
         inputGain.connect(measureTap);
+        const captureProbeNode = createCaptureProbe(inputGain);
 
         /* BS.1770 tap, fed from inputGain through measureTap — deliberately
          * upstream of every gain this measurement could ever drive. Measuring
@@ -707,6 +713,7 @@ export function useAudioEngine(
         );
 
         setAnalyser(analyserNode);
+        setCaptureProbe(captureProbeNode);
         setAnalyserL(analyserLNode);
         setAnalyserR(analyserRNode);
         setVisualAnalyserL(visualAnalyserLNode);
@@ -1249,6 +1256,7 @@ export function useAudioEngine(
 
   return {
     analyser,
+    captureProbe,
     analyserL,
     analyserR,
     visualAnalyserL,
