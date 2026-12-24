@@ -236,6 +236,9 @@ async function partA() {
         eq(isStemsOpen(t), true);
       }
       eq(isStemsOpen(STEMS_CLOSED), false);
+      // the engine unwires to live in anything but filling and running
+      eq(stemsEngineDelayS({ kind: 'running', delayS: 3.53, late: true }), 3.53);
+      eq(stemsEngineDelayS({ kind: 'error', message: 'x' }), null);
     });
     test('stemsButtonState', () => {
       const base = { supported: true, hasInput: true, live: true, learnerActive: false, autoDjOn: false };

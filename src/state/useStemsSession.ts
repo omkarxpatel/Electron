@@ -47,23 +47,34 @@ export function useStemsSession(
   mixRef.current = mix;
   const playerRef = useRef<StemsPlayer | null>(null);
   const wiredRef = useRef<StemsPlayer | null>(null);
-  const seenNonIdleRef = useRef(false);
+  const closesInFlightRef = useRef(0);
+
+  // Every close goes through here so its idle can be told from a crash.
+  const closeHelper = useCallback(() => {
+    closesInFlightRef.current++;
+    window.api.stems.close().catch(() => {}).finally(() => {
+      closesInFlightRef.current--;
+    });
+  }, []);
 
   // ── Helper ──────────────────────────────────────────────────────────────
   useEffect(() => {
     const offState = window.api.stems.onState((h: StemsHelperState) => {
-      if (h.kind !== 'idle') seenNonIdleRef.current = true;
       switch (h.kind) {
         case 'ready':
           dispatch({ kind: 'measured', delay: computeStemsDelay(h.warmupMs) });
           break;
         case 'idle':
-          // `close` sends idle synchronously and the next `open` sends
-          // `starting` synchronously, so a reopen inside one IPC round trip
-          // would meet the previous close's idle first. Taken for a crash it
-          // would show "Separation stopped unexpectedly" on a healthy open.
-          // Only an idle after this open has seen the helper come up counts.
-          if (isStemsOpen(stateRef.current) && seenNonIdleRef.current) {
+          // `close` sends its idle before its invoke reply, on one ordered
+          // channel, so every idle a close causes is handled while that close
+          // is still pending. Counting our own pending closes tells it from a
+          // crash. A flag set by "any non-idle message" cannot: a stale
+          // `starting` or `downloading` from the previous session, handled
+          // after a fast reopen, sets it and the close's idle then shows
+          // "Separation stopped unexpectedly" on a healthy open. An idle with
+          // no close pending is the helper going away on its own (a crash, or
+          // a takeover) and counts.
+          if (closesInFlightRef.current === 0 && isStemsOpen(stateRef.current)) {
             dispatch({ kind: 'failed', message: 'Separation stopped unexpectedly' });
           }
           break;
@@ -92,17 +103,17 @@ export function useStemsSession(
       // never open, and a second cleanup cannot close one twice.
       if (isStemsOpen(stateRef.current)) {
         stateRef.current = { kind: 'closed' };
-        window.api.stems.close().catch(() => {});
+        closeHelper();
       }
     };
-  }, [dispatch]);
+  }, [dispatch, closeHelper]);
 
   // A slow Mac cannot separate in real time. Keep the message up and free the
   // GPU. The idle that follows is ignored: too-slow ignores all but close.
   const tooSlow = state.kind === 'too-slow';
   useEffect(() => {
-    if (tooSlow) window.api.stems.close().catch(() => {});
-  }, [tooSlow]);
+    if (tooSlow) closeHelper();
+  }, [tooSlow, closeHelper]);
 
   // ── Player ──────────────────────────────────────────────────────────────
   // A graph rebuild while open makes a new player: a new object, generation
@@ -148,7 +159,10 @@ export function useStemsSession(
 
   // ── Controls ────────────────────────────────────────────────────────────
   const open = useCallback(() => {
-    seenNonIdleRef.current = false;
+    // A second open must not reset the mix under a playing player or clear the lanes.
+    if (isStemsOpen(stateRef.current)) return;
+    // Ahead of the next render, so a close or open in the same tick sees it.
+    stateRef.current = { kind: 'preparing' };
     dispatch({ kind: 'open' });
     setMix(UNITY_MIX);
     // In place: the screen holds this object. laneValue reads 0 past count.
@@ -161,9 +175,10 @@ export function useStemsSession(
   }, [dispatch]);
 
   const close = useCallback(() => {
+    stateRef.current = { kind: 'closed' };
     dispatch({ kind: 'close' });
-    window.api.stems.close().catch(() => {});
-  }, [dispatch]);
+    closeHelper();
+  }, [dispatch, closeHelper]);
 
   const setPart = useCallback((stem: StemName, patch: Partial<StemPart>) => {
     setMix((m) => ({ ...m, [stem]: { ...m[stem], ...patch } }));
