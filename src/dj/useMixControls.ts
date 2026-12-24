@@ -234,9 +234,16 @@ export function useMixControls(o: {
       const on = !stateRef.current.kills[band];
       setKill(n, band, on);
       // Latched while the AI's intro is still to come: it comes back with
-      // the others. Released, setKill has already dropped its return.
+      // the others. Released, setKill has already dropped its return. Inside
+      // the kill's own ramp before the intro, the return goes straight after
+      // that ramp instead (scheduleKillReturn needs `at` past it): skipped
+      // there, the band stayed killed through the new song while the tick
+      // cleared its button at the intro. settleKillReturn has already
+      // dropped a return whose time has passed, so `r` is still to come.
       const r = killReturnRef.current;
-      if (on && r && r.stage === n && r.at > n.dry.context.currentTime + KILL_RAMP_S) scheduleKillReturn(n, band, r.at);
+      if (on && r && r.stage === n) {
+        scheduleKillReturn(n, band, Math.max(r.at, n.dry.context.currentTime + KILL_RAMP_S));
+      }
       actedOnRef.current = n;
       dispatch({ kind: 'toggleKill', band });
     },
