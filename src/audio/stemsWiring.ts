@@ -128,26 +128,34 @@ export function wireStems(nodes: StemsWiringNodes, player: StemsPlayer): StemsWi
 // ── Capture compensation ──────────────────────────────────────────────────
 
 /**
- * Applies a capture compensation change to the measurement taps.
+ * Applies a capture compensation change to the measurement taps, as the glide
+ * the closed screen has always made: a volume key sends a burst of small
+ * steps, and the visuals should glide through them. tauS is its time
+ * constant, the engine's PARAM_RAMP, passed in because importing it would
+ * make this module depend on the hook that uses it.
  *
  * While Stems is open (delayS is D) the taps hear audio captured D ago, under
- * the slider as it was then, so the change lands D later. Applied at once, a
+ * the slider as it was then, so the glide starts D later. Started at once, a
  * slider move would put a D-long step into the loudness reading. With delayS
- * null the screen is closed: anything still pending is cancelled and the value
- * set at once, so no delayed change outlives the screen (anti-goal 1).
+ * null the screen is closed: changes still pending are dropped, so none
+ * outlives the screen (anti-goal 1), and the glide starts now. The cancel runs
+ * from now, not from 0, so only what is still pending goes: a glide already
+ * under way keeps going, and with nothing pending this is exactly the closed
+ * screen's glide.
  */
 export function scheduleCompensation(
   params: readonly AudioParam[],
   linear: number,
   ctx: BaseAudioContext,
   delayS: number | null,
+  tauS: number,
 ): void {
   for (const param of params) {
     if (delayS !== null) {
-      param.setValueAtTime(linear, ctx.currentTime + delayS);
+      param.setTargetAtTime(linear, ctx.currentTime + delayS, tauS);
     } else {
-      param.cancelScheduledValues(0);
-      param.setValueAtTime(linear, ctx.currentTime);
+      param.cancelScheduledValues(ctx.currentTime);
+      param.setTargetAtTime(linear, ctx.currentTime, tauS);
     }
   }
 }

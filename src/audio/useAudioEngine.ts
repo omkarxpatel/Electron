@@ -794,11 +794,9 @@ export function useAudioEngine(
     };
   }, [stream, eqState.bandCount]);
 
-  // Follow the slider as it moves. While Stems is open the taps hear audio
-  // captured D ago, so a change lands D later. With it closed, any change
-  // still pending is cancelled and the current value set at once, so no
-  // delay outlives the screen. Steps rather than ramps, so each lands on the
-  // frame it was scheduled for: see scheduleCompensation.
+  // Follow the slider as it moves. A ramp rather than a jump: a volume key
+  // sends a burst of small steps, and the visuals should glide through them.
+  // While Stems is open the glide starts D later: see scheduleCompensation.
   //
   // The DJ's voice gets the opposite. The music reaches us already turned
   // down by the slider; the voice is made in here at full scale, so the
@@ -820,6 +818,7 @@ export function useAudioEngine(
       linear,
       ctx,
       stemsPlayerState.kind === 'ready' ? stemsPlayerState.player.delayFrames / ctx.sampleRate : null,
+      PARAM_RAMP,
     );
     voiceGainRef.current?.gain.setTargetAtTime(1 / linear, ctx.currentTime, PARAM_RAMP);
   }, [captureCompensationDb, analyser, stemsPlayerState]);

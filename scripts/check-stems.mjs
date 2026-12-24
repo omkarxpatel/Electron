@@ -1124,6 +1124,9 @@ const ATTACH_S = 9;
 // autoLevel and preamp at wire time. preEqTap sits behind both: 0.4.
 const AUTO_LEVEL_GAIN = 0.5;
 const PREAMP_GAIN = 0.8;
+// The capture compensation glide's time constant, as the engine passes it:
+// its PARAM_RAMP.
+const COMPENSATION_TAU_S = 0.02;
 
 /** mulberry32: seeded, so every run renders the same stems. */
 function noise(seed, amplitude) {
@@ -1487,16 +1490,21 @@ async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached =
 /**
  * scheduleCompensation on its own. Each param is the gain on a constant 1
  * into its own channel, so the render reads its value back frame by frame.
- * At 1 s both get 2 with the D of the probe's player, 3.53 s; at 2 s a close
- * sets the second to 3.
+ * At 1 s the first two get 2 with the D of the probe's player, 3.53 s; at 2 s
+ * a close sends the second to 3. The third has the screen closed throughout:
+ * 2 at 1 s, then 3 at 1.008 s, while the glide to 2 is still under way.
+ *
+ * Returns each param and the context's time at each call. A suspend lands on
+ * a render quantum boundary, which need not be the second asked for, so the
+ * checks measure from these and not from the round numbers.
  */
 async function renderCompensation() {
-  const ctx = new OfflineAudioContext({ numberOfChannels: 2, length: LENGTH, sampleRate: RATE_HZ });
+  const ctx = new OfflineAudioContext({ numberOfChannels: 3, length: LENGTH, sampleRate: RATE_HZ });
   ctx.destination.channelInterpretation = 'discrete';
-  const merger = ctx.createChannelMerger(2);
+  const merger = ctx.createChannelMerger(3);
   merger.connect(ctx.destination);
   const one = new ConstantSourceNode(ctx, { offset: 1 });
-  const [landed, cancelled] = [0, 1].map((ch) => {
+  const [landed, cancelled, burst] = [0, 1, 2].map((ch) => {
     const gain = new GainNode(ctx);
     one.connect(gain);
     gain.connect(merger, 0, ch);
@@ -1512,24 +1520,46 @@ async function renderCompensation() {
     }
     return ctx.resume();
   }).catch((e) => errors.push('the suspend at ' + t + ' s failed: ' + e));
+  const times = {};
   at(1, () => {
-    scheduleCompensation([landed], 2, ctx, 3.53);
-    scheduleCompensation([cancelled], 2, ctx, 3.53);
+    times.scheduledS = ctx.currentTime;
+    scheduleCompensation([landed], 2, ctx, 3.53, COMPENSATION_TAU_S);
+    scheduleCompensation([cancelled], 2, ctx, 3.53, COMPENSATION_TAU_S);
+    scheduleCompensation([burst], 2, ctx, null, COMPENSATION_TAU_S);
   });
-  at(2, () => scheduleCompensation([cancelled], 3, ctx, null));
+  at(1.008, () => {
+    times.burstS = ctx.currentTime;
+    scheduleCompensation([burst], 3, ctx, null, COMPENSATION_TAU_S);
+  });
+  at(2, () => {
+    times.closedS = ctx.currentTime;
+    scheduleCompensation([cancelled], 3, ctx, null, COMPENSATION_TAU_S);
+  });
   const rendered = await ctx.startRendering();
   if (errors.length > 0) throw new Error('compensation: ' + errors.join('; '));
-  return { landed: rendered.getChannelData(0), cancelled: rendered.getChannelData(1) };
+  return { landed: rendered.getChannelData(0), cancelled: rendered.getChannelData(1), burst: rendered.getChannelData(2), ...times };
 }
 
-/** Every frame in [from, to) of a param read back is exactly want. */
-function expectParam(values, what, from, to, want) {
+/** Every frame in [from, to) of a param read back is within tolerance of
+ *  want, a number or a function of the frame. With no tolerance, exactly. */
+function expectParam(values, what, from, to, want, tolerance = 0) {
   for (let n = from; n < to; n++) {
-    if (values[n] !== want) {
-      throw new Error('compensation: ' + what + ' reads ' + values[n] + ' at frame ' + n + ' (' + n / RATE_HZ + ' s), expected ' + want);
+    const expected = typeof want === 'function' ? want(n) : want;
+    if (!(Math.abs(values[n] - expected) <= tolerance)) {
+      throw new Error('compensation: ' + what + ' reads ' + values[n] + ' at frame ' + n + ' (' + n / RATE_HZ + ' s), expected '
+        + expected + (tolerance > 0 ? ' within ' + tolerance : ''));
     }
   }
 }
+
+/** The same at single instants, in seconds. */
+function expectParamAt(values, what, seconds, want, tolerance) {
+  for (const s of seconds) expectParam(values, what, frameAt(s), frameAt(s) + 1, want, tolerance);
+}
+
+/** setTargetAtTime's glide from a value toward a target, started at startS,
+ *  as a function of the frame. */
+const glide = (from, target, startS) => (n) => target + (from - target) * Math.exp(-(n / RATE_HZ - startS) / COMPENSATION_TAU_S);
 
 window.__run = async () => {
   const results = [];
@@ -1853,14 +1883,31 @@ window.__run = async () => {
       for (const name of ['measureTap', 'preEqTap']) expectOutput(rewired, tap(name), reopened + D, LENGTH, raw, name + ', the second raw input,');
     });
     check('compensation-lands-d-later', () => {
-      // Scheduled at 1 s for audio captured 3.53 s before: it lands at 4.53 s.
-      expectParam(compensation.landed, 'a change scheduled at 1 s', 0, frameAt(4.52) + 1, 1);
-      expectParam(compensation.landed, 'a change scheduled at 1 s', frameAt(4.54), LENGTH, 2);
+      // Scheduled for audio captured 3.53 s before: untouched until 3.53 s
+      // after the call, then the same glide as with the screen closed.
+      const { landed, scheduledS } = compensation;
+      const landS = scheduledS + 3.53;
+      const what = 'a change scheduled at ' + scheduledS + ' s';
+      expectParam(landed, what, 0, frameAt(landS), 1);
+      expectParamAt(landed, what, [landS + 0.01, landS + 0.03, landS + 0.07], glide(1, 2, landS), 1e-4);
+      expectParam(landed, what, frameAt(landS + 0.15), LENGTH, 2, 1e-3);
     });
     check('close-cancels-pending-compensation', () => {
-      // 3 at once from the close on. A 2 anywhere is the cancelled change landing.
-      expectParam(compensation.cancelled, 'a change closed at 2 s', 0, frameAt(2), 1);
-      expectParam(compensation.cancelled, 'a change closed at 2 s', frameAt(2), LENGTH, 3);
+      // From the close the glide to 3, and 3 from then on: leaving it is the
+      // cancelled change landing. Settled by 0.16 s, not 0.15 as the change
+      // scheduled for later is: this glide starts 2 away, not 1, and is still
+      // 2e^-7.5 = 1.1e-3 off at 0.15 s.
+      const { cancelled, closedS } = compensation;
+      const what = 'a change closed at ' + closedS + ' s';
+      expectParam(cancelled, what, 0, frameAt(closedS), 1);
+      expectParamAt(cancelled, what, [closedS + 0.01, closedS + 0.03, closedS + 0.07], glide(1, 3, closedS), 1e-4);
+      expectParam(cancelled, what, frameAt(closedS + 0.16), LENGTH, 3, 1e-3);
+      // Only what is pending goes. A glide under way carries on from where it
+      // has got to: cancelling from 0 would drop it, and the next glide would
+      // start from the frame before the change.
+      const { burst, scheduledS, burstS } = compensation;
+      const reached = glide(1, 2, scheduledS)(frameAt(burstS));
+      expectParamAt(burst, 'a second change at ' + burstS + ' s, while closed,', [burstS, burstS + 0.002, burstS + 0.01], glide(reached, 3, burstS), 1e-4);
     });
   } catch (e) {
     results.push({ name: 'probe', ok: false, detail: String((e && e.stack) || e) });
