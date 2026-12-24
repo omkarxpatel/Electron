@@ -322,8 +322,15 @@ final class Separator {
             let package = folder.appendingPathComponent("htdemucs.mlpackage")
             // compileModel leaves its result in a temporary directory the
             // system clears when it likes, so it moves next to the package at
-            // once. The package goes after: kept, the model would hold 810 MB
-            // of disk instead of 405.
+            // once. Then the package goes, though the disk cost does not stop
+            // at the compiled copy: the first load makes Core ML write a
+            // 423 MB MPSGraph cache of its own, keyed by process name and OS
+            // build,
+            //   ~/Library/Caches/avstems/com.apple.e5rt.e5bundlecache/<build>/
+            // so once used the model takes about 850 MB. Deleting the package
+            // still saves its 425 MB (405 MiB): kept, the total would be
+            // 1.27 GB. Every fresh compile, even at the same path, gets a new
+            // cache entry, and the old one stays behind.
             let temporary = try MLModel.compileModel(at: package)
             try FileManager.default.moveItem(at: temporary, to: compiled)
             try FileManager.default.removeItem(at: package)
