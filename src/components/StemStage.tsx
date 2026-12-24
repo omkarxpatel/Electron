@@ -38,9 +38,16 @@ const PAD_RIGHT_PX = 12;
 const PAD_TOP_PX = 10;
 const PAD_BOTTOM_PX = 16;
 const AXIS_FONT_PX = 10;
+// The stage draws at most this often, under any tier cap as well. Its dots
+// only reshuffle at DOT_SHUFFLE_HZ, and a drawn frame cost about 1.5 ms of
+// main thread, most of it the twelve analyser reads: at a 120 Hz display's
+// rate that was about 18% of a core spent redrawing what had barely moved.
+// The analysers smooth per read, so at this rate their 0.7 spans a longer time.
+const STAGE_MAX_HZ = 30;
 
-// In the spectrum's order. Under 'lighter' the dots add up whatever the order;
-// it decides whose name keeps its place when two would collide.
+// In the spectrum's order, and it matters: the dots are painted over each
+// other, so where centred parts overlap the vocals, painted last, stay on top.
+// It also decides whose name keeps its place when two would collide.
 const DRAW_ORDER = ['other', 'bass', 'drums', 'vocals'] as const;
 
 // ── Dots ──────────────────────────────────────────────────────────────────
@@ -57,8 +64,15 @@ const DOT_SHUFFLE_HZ = 12;
 // The mean size. Each dot is 0.6 to 1.4 times it, so a busy band reads as a
 // cloud rather than a stack of identical squares.
 const DOT_SIZE_PX = 2;
-// At the floor; it rises to 1 at the top.
+// At the floor; it rises to 1 at the top, as the square root of the level.
+// Painted over each other, overlapping dots no longer brighten a busy band as
+// they did when they were added: on a straight line the real-loop set drew 5
+// to 18% less light per part, and a higher floor lifts only the faint dots.
 const DOT_MIN_ALPHA = 0.25;
+// In pan units, each side of a band's pan. A point source has spread 0, and
+// drawn exactly as measured its dots stacked into a one-pixel column that read
+// as a rendering bug. A measured spread wider than this still widens it.
+const STAGE_MIN_SCATTER = 0.05;
 
 // ── Glow and name ─────────────────────────────────────────────────────────
 // A part needs this much more than one band at the floor to get a glow and a
@@ -188,7 +202,9 @@ export function StemStage({ player, mix, active, compensationDb }: Props) {
     let lastTick = 0;
     const tick = (now: number): void => {
       rafId = requestAnimationFrame(tick);
-      if (!frameDue(now, lastTick, frameCapHzRef.current)) return;
+      // frameDue reads null as uncapped, so the stage's own cap stands alone then.
+      const tierCapHz = frameCapHzRef.current;
+      if (!frameDue(now, lastTick, tierCapHz === null ? STAGE_MAX_HZ : Math.min(tierCapHz, STAGE_MAX_HZ))) return;
       lastTick = now;
       const taps = connectedRef.current ? tapsRef.current : null;
       drawStage(g, canvas.width, canvas.height, taps, gainsRef.current, compensationDbRef.current, now);
@@ -260,6 +276,10 @@ function drawStage(
   const dotPx = DOT_SIZE_PX * dpr;
   const shuffle = Math.imul(Math.floor((nowMs * DOT_SHUFFLE_HZ) / 1000), 0x27d4eb2d);
   const centroids: Centroid[] = [];
+  // The parts with a gain this frame, in DRAW_ORDER, and what each adds to its readings.
+  const heard: Array<{ name: StemName; stem: number; offsetDb: number }> = [];
+
+  // The glows add, so where two parts' glows meet the light builds up.
   g.globalCompositeOperation = 'lighter';
   for (const name of DRAW_ORDER) {
     const stem = STEM_ORDER.indexOf(name);
@@ -301,24 +321,37 @@ function drawStage(
       g.setTransform(1, 0, 0, 1, 0, 0);
       centroids.push({ name, x, y });
     }
+    heard.push({ name, stem, offsetDb });
+  }
 
-    g.fillStyle = colour;
+  // The dots are painted over each other, not added: added, centred parts that
+  // share bands (bass and the vocal's harmonics, 220 to 400 Hz) washed to white
+  // there, and neither could be told from the other.
+  g.globalCompositeOperation = 'source-over';
+  for (const { name, stem, offsetDb } of heard) {
+    const bands = layout.bands[stem];
+    g.fillStyle = PART_COLOURS[name];
     for (let b = 0; b < bands.power.length; b++) {
       // Silence is 0 power, -Infinity dB, and falls out here.
       const db = 10 * Math.log10(bands.power[b]) + offsetDb;
       if (!(db >= STAGE_FLOOR_DB)) continue;
       const level = Math.min(1, (db - STAGE_FLOOR_DB) / (STAGE_TOP_DB - STAGE_FLOOR_DB));
       const dots = Math.max(1, Math.ceil(level * STAGE_MAX_DOTS_PER_BAND));
-      g.globalAlpha = DOT_MIN_ALPHA + (1 - DOT_MIN_ALPHA) * level;
+      g.globalAlpha = DOT_MIN_ALPHA + (1 - DOT_MIN_ALPHA) * Math.sqrt(level);
       const pan = bands.pan[b];
-      // A point source, spread 0, stacks every dot on its pan. At 1 they reach
-      // whichever edge is nearer, so no dot ever leaves the plot.
-      const reach = bands.spread[b] * (1 - Math.abs(pan));
+      // At spread 1 the dots reach whichever edge is nearer, so a measured
+      // scatter never leaves the plot. The minimum can, beside an edge.
+      const reach = Math.max(STAGE_MIN_SCATTER, bands.spread[b] * (1 - Math.abs(pan)));
       const lo = layout.loLog2[b];
       const span = layout.hiLog2[b] - lo;
       for (let d = 0; d < dots; d++) {
         const key = shuffle ^ (((stem * 256 + b) * 8 + d) * 4);
-        const x = xOfPan(pan + reach * (2 * hash01(key) - 1));
+        let p = pan + reach * (2 * hash01(key) - 1);
+        // Folded back, not clamped: clamped, every dot past the edge would
+        // stack in one column on it.
+        if (p > 1) p = 2 - p;
+        else if (p < -1) p = -2 - p;
+        const x = xOfPan(p);
         const y = yOfLog2(lo + hash01(key + 1) * span);
         const size = dotPx * (0.6 + 0.8 * hash01(key + 2));
         g.fillRect(x - size / 2, y - size / 2, size, size);
@@ -326,7 +359,6 @@ function drawStage(
     }
   }
   g.globalAlpha = 1;
-  g.globalCompositeOperation = 'source-over';
   drawNames(g, centroids, width, height, dpr);
 }
 
