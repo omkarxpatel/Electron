@@ -159,6 +159,13 @@
           "avtap",
           "avstems"
         ]
+      },
+      {
+        "from": "build/licenses",
+        "to": "licenses",
+        "filter": [
+          "*.txt"
+        ]
       }
     ]
   }

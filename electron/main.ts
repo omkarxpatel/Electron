@@ -1104,7 +1104,7 @@ function setupAboutPanel(): void {
     applicationName: 'Electron',
     applicationVersion: app.getVersion(),
     copyright: 'Copyright © 2026 Omkar Patel',
-    credits: 'Built with Electron, React, Web Audio API.\nSpotify integration via PKCE OAuth.\nLyrics from lrclib.net and lyrics.ovh.',
+    credits: 'Built with Electron, React, Web Audio API.\nSpotify integration via PKCE OAuth.\nLyrics from lrclib.net and lyrics.ovh.\nStem separation: HT-Demucs by Meta (MIT), Core ML conversion by slaughters85j (MIT).',
     website: REPO_URL,
     iconPath: isPackagedBuild()
       ? path.join(process.resourcesPath, 'icon.icns')
