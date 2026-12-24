@@ -11,6 +11,16 @@ import { createOnsetTap, type OnsetTap } from './onsetTap';
 import { buildBandCoefs, logSpacedFrequencies, responseCurveDb } from './biquadResponse';
 import { useDeviceReturn } from './useDeviceReturn';
 import { createTransitionStage, type TransitionNodes, type TransitionStage } from '../dj/seam';
+import { createStemsPlayer, type StemsPlayer } from './stemsPlayer';
+import { delayFrames } from './stemsTiming';
+import { scheduleCompensation, wireStems, type StemsWiring } from './stemsWiring';
+
+/** The Stems screen's player as the engine holds it: wired in and ready, or
+ *  what the screen should say instead. See `stemsDelayS`. */
+export type StemsPlayerState =
+  | { kind: 'none' }
+  | { kind: 'ready'; player: StemsPlayer }
+  | { kind: 'failed'; message: string };
 
 interface AudioEngineState {
   analyser: AnalyserNode | null;
@@ -55,14 +65,22 @@ interface AudioEngineState {
   /** Mutes the app's own output for a learning run, after every measurement
    *  tap. Never touches masterGain, the user's volume. */
   setLearnMuted: (muted: boolean) => void;
+  stemsPlayerState: StemsPlayerState;
   error: string | null;
   status: 'Idle' | 'Connecting' | 'Listening' | 'Error';
 }
+
+/** One object, so going back to `none` when nothing is open changes no state
+ *  and re-runs nothing keyed on it. */
+const STEMS_NONE: StemsPlayerState = { kind: 'none' };
 
 const PARAM_RAMP = 0.02; // 20 ms smoothing on parameter changes — avoids zipper noise
 /** Time constant of the learning mute's ramp: within 1% of its target in
  *  about a quarter of a second. Stepped, the gain would click. */
 const LEARN_MUTE_TAU_S = 0.05;
+/** Time constant of the level-match ramp. The Stems wiring's copy of
+ *  autoLevel ramps with it too: on another, the two drift apart mid-ramp. */
+const AUTO_LEVEL_TAU_S = 0.12;
 
 /** Prefix on the error a failed setSinkId leaves, so the re-apply on device
  *  return can clear its own message without clearing anyone else's. */
@@ -133,6 +151,11 @@ export function useAudioEngine(
    *  it, because that slider is the user's volume control. See
    *  electron/captureVolume.ts. */
   captureCompensationDb = 0,
+  /** D in seconds while the Stems screen is open, null while it is closed.
+   *  Non-null puts the stems player between the capture and the graph: see
+   *  stemsWiring.ts. D is fixed for a session, so a new value is a new
+   *  player. */
+  stemsDelayS: number | null = null,
 ): AudioEngineState {
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [analyserL, setAnalyserL] = useState<AnalyserNode | null>(null);
@@ -147,6 +170,7 @@ export function useAudioEngine(
   const [autoTrimDb, setAutoTrimDb] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<AudioEngineState['status']>('Idle');
+  const [stemsPlayerState, setStemsPlayerState] = useState<StemsPlayerState>(STEMS_NONE);
 
   const ctxRef = useRef<AudioContext | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -240,6 +264,11 @@ export function useAudioEngine(
    *  the untouched input; exactly one is open at a time. */
   const abProcessedRef = useRef<GainNode | null>(null);
   const abRawRef = useRef<GainNode | null>(null);
+  /** The stems player's wiring while the Stems screen is open. Every write to
+   *  autoLevel or preamp goes to its copies too: see stemsWiring.ts. */
+  const stemsWiringRef = useRef<StemsWiring | null>(null);
+  /** Numbers each player's timeline, so stems cut for an earlier one are dropped. */
+  const stemsGenerationRef = useRef(0);
   const enhancerStateRef = useRef(enhancerState);
   enhancerStateRef.current = enhancerState;
 
@@ -662,8 +691,10 @@ export function useAudioEngine(
         // Apply current state to fresh nodes. Reset prev-applied so the
         // first apply writes every band.
         prevAppliedBandsRef.current = null;
+        // No preamp copy: any stems wiring still held belongs to the graph
+        // just torn down, and this one is wired, if at all, after it is built.
         setAutoTrimDb(
-          applyEqState(ctx, preamp, filters, eqStateRef.current, enhancerStateRef.current, aiEnabledRef.current, prevAppliedBandsRef),
+          applyEqState(ctx, preamp, filters, eqStateRef.current, enhancerStateRef.current, aiEnabledRef.current, prevAppliedBandsRef, null),
         );
         applyEnhancerState(
           ctx,
@@ -763,8 +794,11 @@ export function useAudioEngine(
     };
   }, [stream, eqState.bandCount]);
 
-  // Follow the slider as it moves. A ramp rather than a jump: a volume key
-  // sends a burst of small steps, and the visuals should glide through them.
+  // Follow the slider as it moves. While Stems is open the taps hear audio
+  // captured D ago, so a change lands D later. With it closed, any change
+  // still pending is cancelled and the current value set at once, so no
+  // delay outlives the screen. Steps rather than ramps, so each lands on the
+  // frame it was scheduled for: see scheduleCompensation.
   //
   // The DJ's voice gets the opposite. The music reaches us already turned
   // down by the slider; the voice is made in here at full scale, so the
@@ -772,16 +806,23 @@ export function useAudioEngine(
   // voice drowned the song. Measured on the first real recording: speech at
   // -20 dB RMS over music at -53. Taking the same attenuation off the voice
   // keeps the two where they belong relative to each other, and the slider
-  // turns both down, as a volume control should.
+  // turns both down, as a volume control should. It is never delayed:
+  // Auto DJ cannot run while Stems is open.
   useEffect(() => {
     const ctx = ctxRef.current;
-    if (!ctx) return;
+    const measureTap = measureTapRef.current;
+    const visualTap = visualTapRef.current;
+    const preEqTap = preEqTapRef.current;
+    if (!ctx || !measureTap || !visualTap || !preEqTap) return;
     const linear = Math.pow(10, captureCompensationDb / 20);
-    measureTapRef.current?.gain.setTargetAtTime(linear, ctx.currentTime, PARAM_RAMP);
-    visualTapRef.current?.gain.setTargetAtTime(linear, ctx.currentTime, PARAM_RAMP);
-    preEqTapRef.current?.gain.setTargetAtTime(linear, ctx.currentTime, PARAM_RAMP);
+    scheduleCompensation(
+      [measureTap.gain, visualTap.gain, preEqTap.gain],
+      linear,
+      ctx,
+      stemsPlayerState.kind === 'ready' ? stemsPlayerState.player.delayFrames / ctx.sampleRate : null,
+    );
     voiceGainRef.current?.gain.setTargetAtTime(1 / linear, ctx.currentTime, PARAM_RAMP);
-  }, [captureCompensationDb]);
+  }, [captureCompensationDb, analyser, stemsPlayerState]);
 
   /* ─────────────────────────────────────────────────────────────
      Slider/preset/bypass changes — update node params in place.
@@ -804,7 +845,7 @@ export function useAudioEngine(
     const filters = filtersRef.current;
     if (!ctx || !preamp || filters.length === 0) return;
     setAutoTrimDb(
-      applyEqState(ctx, preamp, filters, eqState, enhancerState, aiEnabled, prevAppliedBandsRef),
+      applyEqState(ctx, preamp, filters, eqState, enhancerState, aiEnabled, prevAppliedBandsRef, stemsWiringRef.current?.preampCopy ?? null),
     );
   }, [eqState, enhancerState, aiEnabled]);
 
@@ -815,7 +856,10 @@ export function useAudioEngine(
     const ctx = ctxRef.current;
     const node = autoLevelRef.current;
     if (!ctx || !node) return;
-    node.gain.setTargetAtTime(Math.pow(10, autoLevelDb / 20), ctx.currentTime, 0.12);
+    const linear = Math.pow(10, autoLevelDb / 20);
+    node.gain.setTargetAtTime(linear, ctx.currentTime, AUTO_LEVEL_TAU_S);
+    // preEqTap's copy while Stems is open: see stemsWiring.ts.
+    stemsWiringRef.current?.autoLevelCopy.gain.setTargetAtTime(linear, ctx.currentTime, AUTO_LEVEL_TAU_S);
   }, [autoLevelDb]);
 
   /* Input compensation — smoothly ramp the input-gain node when the
@@ -875,6 +919,14 @@ export function useAudioEngine(
     const preamp = preampRef.current;
     const tap = preEqTapRef.current;
     if (!preamp || !tap) return;
+    // While Stems is open preamp carries the stem mix, so the wiring feeds the
+    // tap from its copies instead. Its unwire puts preamp back if attached.
+    const wiring = stemsWiringRef.current;
+    if (wiring) {
+      wiring.setPreEqAttached(aiEnabled);
+      preEqAttachedRef.current = aiEnabled;
+      return;
+    }
     if (aiEnabled && !preEqAttachedRef.current) {
       try {
         preamp.connect(tap);
@@ -891,6 +943,76 @@ export function useAudioEngine(
       preEqAttachedRef.current = false;
     }
   }, [aiEnabled, analyser]);
+
+  /* ─────────────────────────────────────────────────────────────
+     Stems. While the screen is open (stemsDelayS non-null) the
+     capture goes through the stems player instead of on into the
+     graph: the stem mix to the sound path, the raw capture D late to
+     the measurement taps. See stemsWiring.ts. Closing puts today's
+     graph back exactly.
+     ───────────────────────────────────────────────────────────── */
+
+  useEffect(() => {
+    if (stemsDelayS === null) return;
+    const ctx = ctxRef.current;
+    const inputGain = inputGainRef.current;
+    const autoLevel = autoLevelRef.current;
+    const abRaw = abRawRef.current;
+    const measureTap = measureTapRef.current;
+    const preEqTap = preEqTapRef.current;
+    const preamp = preampRef.current;
+    if (!ctx || !inputGain || !autoLevel || !abRaw || !measureTap || !preEqTap || !preamp) return;
+
+    // Set by the cleanup. A player that resolves after it, from a rebuild, a
+    // close or a new D, would otherwise wire itself into a graph nobody tracks
+    // any more, where nothing could ever unwire it.
+    let cancelled = false;
+    let player: StemsPlayer | null = null;
+    let wiring: StemsWiring | null = null;
+    // A throw in process() stops the processor for good: the sound path goes
+    // silent with the graph still wired, and nothing else says so. As failed,
+    // the screen says why, and closing it unwires back to live (anti-goal 3).
+    // A listener rather than onprocessorerror, which the player's own logging
+    // already holds.
+    const onCrash = () => setStemsPlayerState({ kind: 'failed', message: 'Separation stopped: the stems player crashed' });
+    const generation = ++stemsGenerationRef.current;
+    createStemsPlayer(ctx, { delayFrames: delayFrames(stemsDelayS, ctx.sampleRate), generation })
+      .then((p) => {
+        // A rebuild tears the graph down before this effect is cleaned up,
+        // which waits for the new graph, so the cleanup flag alone leaves a
+        // window where the player lands on a context already closed. The run
+        // for the new graph makes its own.
+        if (cancelled || ctxRef.current !== ctx) {
+          p.dispose();
+          return;
+        }
+        player = p;
+        p.node.addEventListener('processorerror', onCrash);
+        wiring = wireStems(
+          { ctx, inputGain, autoLevel, abRaw, measureTap, preEqTap, preamp, preEqAttached: preEqAttachedRef.current },
+          p,
+        );
+        stemsWiringRef.current = wiring;
+        // A level-match ramp still under way at wire time would leave the copy
+        // wherever wiring caught it, for the rest of the track. The same
+        // target and time constant carry it the rest of the way beside the
+        // real one.
+        wiring.autoLevelCopy.gain.setTargetAtTime(Math.pow(10, autoLevelDbRef.current / 20), ctx.currentTime, AUTO_LEVEL_TAU_S);
+        setStemsPlayerState({ kind: 'ready', player: p });
+      })
+      .catch((err) => {
+        if (cancelled || ctxRef.current !== ctx) return;
+        setStemsPlayerState({ kind: 'failed', message: err instanceof Error ? err.message : String(err) });
+      });
+    return () => {
+      cancelled = true;
+      player?.node.removeEventListener('processorerror', onCrash);
+      wiring?.unwire();
+      stemsWiringRef.current = null;
+      player?.dispose();
+      setStemsPlayerState(STEMS_NONE);
+    };
+  }, [stemsDelayS, analyser]);
 
   /* AI Enhancer tick — when on, re-apply baseline + delta every 100 ms so
    * the continuously-changing AI delta drives the filter gains. When off,
@@ -948,7 +1070,10 @@ export function useAudioEngine(
         enhBypassed ? 0 : enh.mid,
         ctx.sampleRate,
       );
-      preamp.gain.setTargetAtTime(Math.pow(10, (s.preamp - trimDb) / 20), now, PARAM_RAMP);
+      const preampGain = Math.pow(10, (s.preamp - trimDb) / 20);
+      preamp.gain.setTargetAtTime(preampGain, now, PARAM_RAMP);
+      // preEqTap's copy while Stems is open: see stemsWiring.ts.
+      stemsWiringRef.current?.preampCopy.gain.setTargetAtTime(preampGain, now, PARAM_RAMP);
 
       /* Effects rack, when the AI is driving it. Merged here rather than in
        * the effectsState effect below because these values change 10x/sec and
@@ -1140,6 +1265,7 @@ export function useAudioEngine(
     voiceGainRef,
     transitionRef,
     setLearnMuted,
+    stemsPlayerState,
     error,
     status,
   };
@@ -1199,10 +1325,14 @@ function applyEqState(
   enhancerState: EnhancerState,
   aiEnabled: boolean,
   prevAppliedRef: { current: number[] | null },
+  /** preEqTap's copy of the preamp while Stems is open, written beside every
+   *  preamp write: see stemsWiring.ts. */
+  preampCopy: GainNode | null,
 ): number {
   const now = ctx.currentTime;
   if (state.bypass) {
     preamp.gain.setTargetAtTime(1, now, PARAM_RAMP);
+    preampCopy?.gain.setTargetAtTime(1, now, PARAM_RAMP);
     // Force-zero all bands regardless of diff (bypass overrides any in-flight ramp).
     for (const f of filters) f.gain.setTargetAtTime(0, now, PARAM_RAMP);
     prevAppliedRef.current = new Array(filters.length).fill(0);
@@ -1222,7 +1352,9 @@ function applyEqState(
     enhBypassed ? 0 : enhancerState.mid,
     ctx.sampleRate,
   );
-  preamp.gain.setTargetAtTime(Math.pow(10, (state.preamp - trimDb) / 20), now, PARAM_RAMP);
+  const preampGain = Math.pow(10, (state.preamp - trimDb) / 20);
+  preamp.gain.setTargetAtTime(preampGain, now, PARAM_RAMP);
+  preampCopy?.gain.setTargetAtTime(preampGain, now, PARAM_RAMP);
   // When AI is on, the AI tick owns filter gains AND the preamp — it
   // recomputes the trim over baseline+delta, which is the only place that
   // knows the full curve. The preamp write above is a baseline-only estimate

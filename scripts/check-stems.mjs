@@ -10,7 +10,7 @@
  *   A  import-free modules, compiled standalone with tsc and run under node
  *   B  avstems --passthrough over stdin and stdout
  *   C  avstems with the real model on Apple Loops mixes
- *   D  the player worklet, in an OfflineAudioContext in a hidden Electron window
+ *   D  the player worklet and its wiring, in an OfflineAudioContext in a hidden Electron window
  *   E  the model download under node, and the helper supervisor in real Electron main
  *
  *   npm run check:stems -- [--only A,C] [--model-dir <dir>] [--fetch-model]
@@ -1072,9 +1072,13 @@ async function partC() {
 // audio device. Every one of the six stereo outputs lands on its own pair of
 // destination channels, so each is compared sample by sample against the
 // stems and input the page made.
+//
+// Then the wiring, on the engine's graph in miniature: the player wired in as
+// the Stems screen opens and out as it closes, each tap it moves on its own
+// pair of channels, and the capture compensation it delays.
 
 /** The page's script. It returns the results; it never decides pass or fail. */
-const PLAYER_PROBE = `import { createStemsPlayer, delayFrames } from './player.js';
+const PLAYER_PROBE = `import { createStemsPlayer, delayFrames, scheduleCompensation, wireStems } from './player.js';
 
 const RATE_HZ = 48000;
 // 12 s, not 8: D is 3.53 s, so an 8 s render plays source frames up to only
@@ -1108,6 +1112,18 @@ const NEAR_UNITY = [1, 1, 1, 0.9999];
 const NEAREST_BELOW_UNITY = [1, 1, 1, 1 - 2 ** -24];
 // The most batches the player holds for a listener not yet registered: D + 1 s.
 const INPUT_QUEUE_BATCHES = Math.ceil((D + RATE_HZ) / BATCH_FRAMES);
+// The wiring runs' taps, each on its own pair of destination channels.
+const TAPS = ['preamp', 'abRaw', 'measureTap', 'preEqTap'];
+// When a wiring run opens Stems, closes it, opens it again, and turns the
+// pre-EQ feed off or on, in seconds.
+const WIRE_S = 1;
+const UNWIRE_S = 4;
+const REWIRE_S = 5;
+const DETACH_S = 8;
+const ATTACH_S = 9;
+// autoLevel and preamp at wire time. preEqTap sits behind both: 0.4.
+const AUTO_LEVEL_GAIN = 0.5;
+const PREAMP_GAIN = 0.8;
 
 /** mulberry32: seeded, so every run renders the same stems. */
 function noise(seed, amplitude) {
@@ -1390,6 +1406,131 @@ async function createTwoAtOnce() {
   return { settled, adds };
 }
 
+/**
+ * One render of the engine's graph in miniature, built as useAudioEngine
+ * builds it: source, inputGain, autoLevel, preamp, with abRaw and measureTap
+ * off inputGain and preEqTap off preamp when attached. Every gain is 1 unless
+ * named. Each of TAPS lands on its own pair of destination channels.
+ *
+ * At each 1 s boundary t it suspends, runs at(t, rig), where rig.wire() makes
+ * a player and wires it in, then pushes the stems for [t, t + 1 s) to every
+ * player made so far. A player that has been unwired keeps getting its stems
+ * and is disposed only after the render, so whatever unwire leaves connected
+ * is heard. Each player's input batches are kept in run.batches, in the
+ * order the players were made. A suspend that throws still resumes, so the
+ * render ends and says why instead of timing out.
+ */
+async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached = false, at }) {
+  const ctx = new OfflineAudioContext({ numberOfChannels: TAPS.length * CHANNELS, length: LENGTH, sampleRate: RATE_HZ });
+  ctx.destination.channelInterpretation = 'discrete';
+  const merger = ctx.createChannelMerger(TAPS.length * CHANNELS);
+  merger.connect(ctx.destination);
+  const source = new AudioBufferSourceNode(ctx, { buffer: inputBuffer });
+  const nodes = {
+    ctx,
+    inputGain: new GainNode(ctx),
+    autoLevel: new GainNode(ctx, { gain: autoLevelGain }),
+    abRaw: new GainNode(ctx),
+    measureTap: new GainNode(ctx),
+    preEqTap: new GainNode(ctx),
+    preamp: new GainNode(ctx, { gain: preampGain }),
+    preEqAttached: attached,
+  };
+  source.connect(nodes.inputGain);
+  nodes.inputGain.connect(nodes.autoLevel);
+  nodes.autoLevel.connect(nodes.preamp);
+  nodes.inputGain.connect(nodes.abRaw);
+  nodes.inputGain.connect(nodes.measureTap);
+  if (attached) nodes.preamp.connect(nodes.preEqTap);
+  TAPS.forEach((tap, k) => {
+    const split = ctx.createChannelSplitter(CHANNELS);
+    nodes[tap].connect(split);
+    for (let c = 0; c < CHANNELS; c++) split.connect(merger, c, k * CHANNELS + c);
+  });
+  source.start(0);
+
+  const players = [];
+  const batches = [];
+  const rig = {
+    wiring: null,
+    async wire() {
+      const player = await createStemsPlayer(ctx, { delayFrames: D, generation: GENERATION });
+      const own = [];
+      player.onInput((startFrame, interleaved) => own.push({ startFrame, interleaved }));
+      batches.push(own);
+      players.push(player);
+      rig.wiring = wireStems(nodes, player);
+    },
+  };
+  const errors = [];
+  // Registers the processor before rendering, as render() does.
+  (await createStemsPlayer(ctx, { delayFrames: D, generation: GENERATION })).dispose();
+  for (let t = 0; t < RENDER_S; t++) {
+    ctx.suspend(t).then(async () => {
+      try {
+        await at(t, rig);
+        for (const player of players) player.pushStems(GENERATION, frameAt(t), frameAt(1), planar(frameAt(t), frameAt(1), 1));
+      } catch (e) {
+        errors.push('the suspend at ' + t + ' s failed: ' + e);
+      }
+      return ctx.resume();
+    }).catch((e) => errors.push('the suspend at ' + t + ' s failed: ' + e));
+  }
+  const rendered = await ctx.startRendering();
+  for (const player of players) player.dispose();
+  if (errors.length > 0) throw new Error(name + ': ' + errors.join('; '));
+  const run = { name, out: [], batches };
+  for (let ch = 0; ch < TAPS.length * CHANNELS; ch++) run.out.push(rendered.getChannelData(ch));
+  return run;
+}
+
+/**
+ * scheduleCompensation on its own. Each param is the gain on a constant 1
+ * into its own channel, so the render reads its value back frame by frame.
+ * At 1 s both get 2 with the D of the probe's player, 3.53 s; at 2 s a close
+ * sets the second to 3.
+ */
+async function renderCompensation() {
+  const ctx = new OfflineAudioContext({ numberOfChannels: 2, length: LENGTH, sampleRate: RATE_HZ });
+  ctx.destination.channelInterpretation = 'discrete';
+  const merger = ctx.createChannelMerger(2);
+  merger.connect(ctx.destination);
+  const one = new ConstantSourceNode(ctx, { offset: 1 });
+  const [landed, cancelled] = [0, 1].map((ch) => {
+    const gain = new GainNode(ctx);
+    one.connect(gain);
+    gain.connect(merger, 0, ch);
+    return gain.gain;
+  });
+  one.start(0);
+  const errors = [];
+  const at = (t, fn) => ctx.suspend(t).then(() => {
+    try {
+      fn();
+    } catch (e) {
+      errors.push('the suspend at ' + t + ' s failed: ' + e);
+    }
+    return ctx.resume();
+  }).catch((e) => errors.push('the suspend at ' + t + ' s failed: ' + e));
+  at(1, () => {
+    scheduleCompensation([landed], 2, ctx, 3.53);
+    scheduleCompensation([cancelled], 2, ctx, 3.53);
+  });
+  at(2, () => scheduleCompensation([cancelled], 3, ctx, null));
+  const rendered = await ctx.startRendering();
+  if (errors.length > 0) throw new Error('compensation: ' + errors.join('; '));
+  return { landed: rendered.getChannelData(0), cancelled: rendered.getChannelData(1) };
+}
+
+/** Every frame in [from, to) of a param read back is exactly want. */
+function expectParam(values, what, from, to, want) {
+  for (let n = from; n < to; n++) {
+    if (values[n] !== want) {
+      throw new Error('compensation: ' + what + ' reads ' + values[n] + ' at frame ' + n + ' (' + n / RATE_HZ + ' s), expected ' + want);
+    }
+  }
+}
+
 window.__run = async () => {
   const results = [];
   const check = (name, fn) => {
@@ -1432,6 +1573,46 @@ window.__run = async () => {
     const toUnity = await render('ramp-to-unity-while-late', { pushFor: skipStop, gainsAt: (t) => (t === 0 ? CUT : t === 9 ? UNITY : null) });
     const fromUnity = await render('ramp-from-unity-while-late', { pushFor: skipStop, gainsAt: (t) => (t === 9 ? CUT : null) });
     const concurrent = await createTwoAtOnce();
+    // Stems opens at 1 s with the pre-EQ feed off, and AI Enhance turns it on at 9 s.
+    const wired = await renderWired('wired', {
+      at: async (t, rig) => {
+        if (t === WIRE_S) await rig.wire();
+        if (t === ATTACH_S) rig.wiring.setPreEqAttached(true);
+      },
+    });
+    // Opens at 1 s with the feed on and autoLevel and preamp off unity. The feed goes off at 8 s.
+    const wiredAttached = await renderWired('wired-attached', {
+      autoLevelGain: AUTO_LEVEL_GAIN, preampGain: PREAMP_GAIN, attached: true,
+      at: async (t, rig) => {
+        if (t === WIRE_S) await rig.wire();
+        if (t === DETACH_S) rig.wiring.setPreEqAttached(false);
+      },
+    });
+    // Opens at 0 and closes at 4 s, while the stem mix is playing. From the
+    // close a constant goes into the old preampCopy: unwire also cuts the
+    // copies' input, so without one a link left from preampCopy to preEqTap
+    // would carry silence and pass.
+    const unwired = await renderWired('unwired', {
+      attached: true,
+      at: async (t, rig) => {
+        if (t === 0) await rig.wire();
+        if (t === UNWIRE_S) {
+          rig.wiring.unwire();
+          const one = new ConstantSourceNode(rig.wiring.preampCopy.context, { offset: 1 });
+          one.connect(rig.wiring.preampCopy);
+          one.start();
+        }
+      },
+    });
+    // The same, then opens again at 5 s with a new player.
+    const rewired = await renderWired('rewired', {
+      attached: true,
+      at: async (t, rig) => {
+        if (t === 0 || t === REWIRE_S) await rig.wire();
+        if (t === UNWIRE_S) rig.wiring.unwire();
+      },
+    });
+    const compensation = await renderCompensation();
     const runs = [unity, solo, lateUnity, lateCut, stale, midStart, unplugged, lateListener, pastCap, straddle, nearUnity, toUnity, fromUnity];
 
     check('fill-is-silent', () => {
@@ -1606,6 +1787,81 @@ window.__run = async () => {
         throw new Error('2 players created at once on one context added the module ' + concurrent.adds + ' times, expected once');
       }
     });
+
+    const tap = (name) => TAPS.indexOf(name);
+    const live = (c, s, n) => input[c][n];
+    const raw = (c, s) => input[c][s];
+    const stemMix = (c, s) => mixOf(UNITY, c, s);
+    const times = (gain, want) => (c, s, n) => gain * want(c, s, n);
+    check('routes-stem-mix-to-sound-path', () => {
+      const opened = frameAt(WIRE_S);
+      for (const name of ['preamp', 'abRaw', 'measureTap']) {
+        expectOutput(wired, tap(name), 0, opened, live, name + ' before Stems opens');
+        // Exact silence: the live capture no longer reaches it.
+        expectSilent(wired, tap(name), opened, opened + D, name + ' in the fill');
+      }
+      // abRaw as well, so a solo survives an A/B toggle.
+      for (const name of ['preamp', 'abRaw']) expectOutput(wired, tap(name), opened + D, LENGTH, stemMix, name + ', the stem mix D late,');
+      expectOutput(wired, tap('measureTap'), opened + D, LENGTH, raw, 'measureTap, the raw input D late,');
+    });
+    check('pre-eq-sees-raw-through-copies', () => {
+      const opened = frameAt(WIRE_S);
+      const behind = AUTO_LEVEL_GAIN * PREAMP_GAIN;
+      const pre = tap('preEqTap');
+      expectOutput(wiredAttached, pre, 0, opened, times(behind, live), 'preEqTap before Stems opens');
+      expectSilent(wiredAttached, pre, opened, opened + D, 'preEqTap in the fill');
+      // Copies started at 1 instead of the live gains read 2.5 times too loud here.
+      expectOutput(wiredAttached, pre, opened + D, frameAt(DETACH_S), times(behind, raw), 'preEqTap, the raw input D late through the copies,');
+      expectSilent(wiredAttached, pre, frameAt(DETACH_S), LENGTH, 'preEqTap once detached');
+      // The stem mix goes in at autoLevel, so the sound path keeps both real gains.
+      expectOutput(wiredAttached, tap('preamp'), opened + D, LENGTH, times(behind, stemMix), 'preamp, the stem mix through autoLevel and preamp,');
+      // Detached when Stems opened, the copies feed nothing until attached.
+      expectSilent(wired, pre, 0, frameAt(ATTACH_S), 'preEqTap while detached');
+      expectOutput(wired, pre, frameAt(ATTACH_S), LENGTH, raw, 'preEqTap once attached while wired');
+    });
+    check('unwire-restores-live', () => {
+      // No delay left anywhere (anti-goal 1). The player is still running and
+      // still getting stems, so anything unwire left connected adds to these.
+      for (const name of TAPS) expectOutput(unwired, tap(name), frameAt(UNWIRE_S), LENGTH, live, name + ' once Stems closed');
+      // And the capture no longer reaches it: everything it records from the
+      // close on is silence. It records at all only because, measured on
+      // Electron 33, a worklet with no output connected is still pulled,
+      // while one with an output left on a dead end, as the copies are once
+      // unwired, is not.
+      const after = unwired.batches[0].filter((b) => b.startFrame >= frameAt(UNWIRE_S));
+      if (after.length === 0) {
+        throw new Error(unwired.name + ': the player posted no batches after the close, so it stopped running: '
+          + 'with every output disconnected it would not, so one is still connected');
+      }
+      for (const b of after) {
+        const k = b.interleaved.findIndex((v) => v !== 0);
+        if (k >= 0) {
+          throw new Error(unwired.name + ': the player still records the capture after the close: '
+            + b.interleaved[k] + ' at frame ' + (b.startFrame + Math.floor(k / CHANNELS)));
+        }
+      }
+    });
+    check('rewire-not-doubled', () => {
+      const reopened = frameAt(REWIRE_S);
+      for (const name of TAPS) {
+        expectOutput(rewired, tap(name), frameAt(UNWIRE_S), reopened, live, name + ' between the two players');
+        // Exact silence: no live capture, and nothing from the first player.
+        expectSilent(rewired, tap(name), reopened, reopened + D, name + ' in the second fill');
+      }
+      // One stem mix, not two: the first player is still running beside the second.
+      for (const name of ['preamp', 'abRaw']) expectOutput(rewired, tap(name), reopened + D, LENGTH, stemMix, name + ', the second stem mix,');
+      for (const name of ['measureTap', 'preEqTap']) expectOutput(rewired, tap(name), reopened + D, LENGTH, raw, name + ', the second raw input,');
+    });
+    check('compensation-lands-d-later', () => {
+      // Scheduled at 1 s for audio captured 3.53 s before: it lands at 4.53 s.
+      expectParam(compensation.landed, 'a change scheduled at 1 s', 0, frameAt(4.52) + 1, 1);
+      expectParam(compensation.landed, 'a change scheduled at 1 s', frameAt(4.54), LENGTH, 2);
+    });
+    check('close-cancels-pending-compensation', () => {
+      // 3 at once from the close on. A 2 anywhere is the cancelled change landing.
+      expectParam(compensation.cancelled, 'a change closed at 2 s', 0, frameAt(2), 1);
+      expectParam(compensation.cancelled, 'a change closed at 2 s', frameAt(2), LENGTH, 3);
+    });
   } catch (e) {
     results.push({ name: 'probe', ok: false, detail: String((e && e.stack) || e) });
   }
@@ -1620,6 +1876,8 @@ const PLAYER_TESTS = [
   'late-not-unity-silent', 'late-recovers', 'late-chunk-plays-its-tail', 'near-unity-is-a-cut',
   'unity-switches-on-the-ramp-frame', 'stems-started-once', 'input-batches', 'stale-generation-ignored', 'envelope',
   'late-listener-loses-nothing', 'input-queue-capped', 'concurrent-create-ok',
+  'routes-stem-mix-to-sound-path', 'pre-eq-sees-raw-through-copies', 'unwire-restores-live', 'rewire-not-doubled',
+  'compensation-lands-d-later', 'close-cancels-pending-compensation',
 ];
 
 /** Electron main for part D: one hidden window, the probe, the results. */
@@ -1646,7 +1904,8 @@ async function partD() {
     writeFileSync(
       join(work, 'entry.ts'),
       `export { createStemsPlayer } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsPlayer'))};\n`
-        + `export { delayFrames } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsTiming'))};\n`,
+        + `export { delayFrames } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsTiming'))};\n`
+        + `export { scheduleCompensation, wireStems } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsWiring'))};\n`,
     );
     execFileSync(ESBUILD, [join(work, 'entry.ts'), '--bundle', '--format=esm', '--platform=browser', `--outfile=${join(work, 'player.js')}`], { stdio: 'pipe' });
     // Read from the app's page, not restated here, so a policy change that
