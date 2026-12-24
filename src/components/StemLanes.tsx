@@ -35,6 +35,9 @@ export function StemLanes({ envelopes, mix, active }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // Row boxes in canvas device pixels, read from the real rows at layout time.
   const rowsRef = useRef<Array<{ top: number; height: number }>>([]);
+  // Bumped by every layout. Setting canvas.width clears the bitmap even at the
+  // same size, so a frame after any layout must draw, whatever else changed.
+  const layoutCountRef = useRef(0);
   const mixRef = useRef(mix);
   mixRef.current = mix;
   const frameCapHzRef = useRef(frameCapHz);
@@ -60,6 +63,7 @@ export function StemLanes({ envelopes, mix, active }: Props) {
           ? { top: (r.top - box.top) * dpr, height: r.height * dpr }
           : { top: (row * canvas.height) / 4, height: canvas.height / 4 };
       });
+      layoutCountRef.current += 1;
     };
     layout();
     const observer = new ResizeObserver(layout);
@@ -78,11 +82,36 @@ export function StemLanes({ envelopes, mix, active }: Props) {
     if (!g) return;
     let rafId = 0;
     let lastTick = 0;
+    // What the last frame was drawn from. The lanes are drawn by age, and the
+    // ring only moves when an envelope post lands, 20 times a second, so at
+    // 120 Hz five frames in six repainted the same pixels. The colours are
+    // PART_COLOURS, fixed. Reset with the effect, so the first frame after
+    // mount or re-activation always draws.
+    let drawnHead = -1;
+    let drawnCount = -1;
+    let drawnMix: StemMix | null = null;
+    let drawnLayout = -1;
+    let drawnDpr = 0;
+    // One column buffer for every row and frame, reallocated only when the
+    // canvas changes width.
+    let top = new Float32Array(0);
     const tick = (now: number): void => {
       rafId = requestAnimationFrame(tick);
       if (!frameDue(now, lastTick, frameCapHzRef.current)) return;
       lastTick = now;
-      drawLanes(g, canvas.width, canvas.height, rowsRef.current, envelopes, mixRef.current);
+      const mix = mixRef.current;
+      const dpr = window.devicePixelRatio || 1;
+      if (
+        envelopes.head === drawnHead && envelopes.count === drawnCount && mix === drawnMix
+        && layoutCountRef.current === drawnLayout && dpr === drawnDpr
+      ) return;
+      drawnHead = envelopes.head;
+      drawnCount = envelopes.count;
+      drawnMix = mix;
+      drawnLayout = layoutCountRef.current;
+      drawnDpr = dpr;
+      if (top.length !== canvas.width) top = new Float32Array(canvas.width);
+      drawLanes(g, canvas.width, canvas.height, rowsRef.current, envelopes, mix, top);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
@@ -109,6 +138,8 @@ function drawLanes(
   rows: ReadonlyArray<{ top: number; height: number }>,
   envelopes: EnvelopeRing,
   mix: StemMix,
+  /** width long, overwritten for each row. */
+  top: Float32Array,
 ): void {
   g.clearRect(0, 0, width, height);
   const dpr = window.devicePixelRatio || 1;
@@ -137,7 +168,6 @@ function drawLanes(
     g.fillStyle = PART_COLOURS[name];
     g.strokeStyle = PART_COLOURS[name];
     // One column per device pixel, each the loudest of the points it spans.
-    const top = new Float32Array(width);
     for (let x = 0; x < width; x++) {
       const from = Math.floor(((width - 1 - x) / width) * POINTS);
       const to = Math.max(from + 1, Math.floor(((width - x) / width) * POINTS));

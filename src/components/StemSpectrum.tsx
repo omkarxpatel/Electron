@@ -97,12 +97,17 @@ export function StemSpectrum({ player, mix, active }: Props) {
     if (!g) return;
     let rafId = 0;
     let lastTick = 0;
+    // One column buffer for every layer and frame, reallocated only when the
+    // canvas changes width. The spectrum moves every frame, so unlike the
+    // lanes there is no frame to skip.
+    let ys = new Float32Array(0);
     const tick = (now: number): void => {
       rafId = requestAnimationFrame(tick);
       if (!frameDue(now, lastTick, frameCapHzRef.current)) return;
       lastTick = now;
+      if (ys.length !== canvas.width) ys = new Float32Array(canvas.width);
       const taps = connectedRef.current ? tapsRef.current : null;
-      drawSpectrum(g, canvas.width, canvas.height, taps, gainsRef.current);
+      drawSpectrum(g, canvas.width, canvas.height, taps, gainsRef.current, ys);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
@@ -113,6 +118,11 @@ export function StemSpectrum({ player, mix, active }: Props) {
 
 const xOfHz = (hz: number, width: number): number => (Math.log(hz / MIN_HZ) / Math.log(MAX_HZ / MIN_HZ)) * width;
 const hzOfX = (x: number, width: number): number => MIN_HZ * (MAX_HZ / MIN_HZ) ** (x / width);
+/** A level's height on the plot, from the silence floor up to TOP_DBFS. */
+const yOfDb = (db: number, plotH: number, dpr: number): number => {
+  const t = Math.min(1, Math.max(0, (db - SILENT_DBFS) / (TOP_DBFS - SILENT_DBFS)));
+  return plotH - t * (plotH - 4 * dpr);
+};
 
 function drawSpectrum(
   g: CanvasRenderingContext2D,
@@ -120,6 +130,8 @@ function drawSpectrum(
   height: number,
   taps: Taps | null,
   gains: readonly number[],
+  /** width long, overwritten for each layer. */
+  ys: Float32Array,
 ): void {
   g.clearRect(0, 0, width, height);
   const dpr = window.devicePixelRatio || 1;
@@ -149,7 +161,6 @@ function drawSpectrum(
   const sampleRate = taps.ctx.sampleRate;
   const binHz = sampleRate / taps.analysers[0].fftSize;
   const nyquistBin = taps.analysers[0].frequencyBinCount - 1;
-  const ys = new Float32Array(width);
   // Drawn bottom of the pile first, so the part that is loudest low down does
   // not hide the rest.
   for (const name of ['other', 'bass', 'drums', 'vocals'] as const) {
@@ -175,13 +186,9 @@ function drawSpectrum(
     }
     if (!(peak >= SILENT_DBFS)) continue;
 
-    const yOf = (db: number): number => {
-      const t = Math.min(1, Math.max(0, (db - SILENT_DBFS) / (TOP_DBFS - SILENT_DBFS)));
-      return plotH - t * (plotH - 4 * dpr);
-    };
     g.beginPath();
     g.moveTo(0, plotH);
-    for (let x = 0; x < width; x++) g.lineTo(x, yOf(ys[x]));
+    for (let x = 0; x < width; x++) g.lineTo(x, yOfDb(ys[x], plotH, dpr));
     g.lineTo(width, plotH);
     g.closePath();
     g.globalAlpha = 0.3;
@@ -196,9 +203,9 @@ function drawSpectrum(
       if (!(ys[x] > SILENT_DBFS)) {
         inLine = false;
       } else if (inLine) {
-        g.lineTo(x, yOf(ys[x]));
+        g.lineTo(x, yOfDb(ys[x], plotH, dpr));
       } else {
-        g.moveTo(x, yOf(ys[x]));
+        g.moveTo(x, yOfDb(ys[x], plotH, dpr));
         inLine = true;
       }
     }

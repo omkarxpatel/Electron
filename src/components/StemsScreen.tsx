@@ -52,16 +52,27 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel }: Props
     if (!meterActive) return;
     let rafId = 0;
     let lastTick = 0;
+    // What the last frame wrote from. The newest point only moves when an
+    // envelope post lands, 20 times a second, so most frames rewrote the same
+    // four values. Reset with the effect, so the first frame always writes.
+    let drawnHead = -1;
+    let drawnCount = -1;
+    let drawnGains: readonly number[] | null = null;
     const tick = (now: number): void => {
       rafId = requestAnimationFrame(tick);
       if (!frameDue(now, lastTick, frameCapHzRef.current)) return;
       lastTick = now;
+      const gains = gainsRef.current;
+      if (envelopes.head === drawnHead && envelopes.count === drawnCount && gains === drawnGains) return;
+      drawnHead = envelopes.head;
+      drawnCount = envelopes.count;
+      drawnGains = gains;
       STEM_DISPLAY_ORDER.forEach((name, row) => {
         const el = meterRefs.current[row];
         if (!el) return;
         // The ring and the gains are in STEM_ORDER, the rows are not.
         const idx = STEM_ORDER.indexOf(name);
-        const v = Math.min(1, Math.max(0, laneValue(envelopes, idx, 0) * gainsRef.current[idx]));
+        const v = Math.min(1, Math.max(0, laneValue(envelopes, idx, 0) * gains[idx]));
         el.style.setProperty('--level', v.toFixed(3));
       });
     };
