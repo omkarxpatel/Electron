@@ -38,3 +38,45 @@ export function laneValue(ring: EnvelopeRing, stem: number, age: number): number
   if (age < 0 || age >= ring.count) return 0;
   return ring.lanes[stem][(ring.head - 1 - age + ring.capacity * 2) % ring.capacity];
 }
+
+// ── Row meters ────────────────────────────────────────────────────────────
+
+/** Bottom of the meter scale. A linear bar buried everything under about
+ *  -20 dBFS, so a quiet part read as empty while it was clearly audible. */
+export const LEVEL_FLOOR_DB = -48;
+
+/** Linear level to a 0..1 meter fill on a dB scale. `offsetDb` is the capture
+ *  compensation: below full Mac volume the tap sees the music turned down,
+ *  and without it every bar would sit low by the same amount. */
+export function levelFraction(linear: number, offsetDb: number): number {
+  if (!(linear > 0)) return 0;
+  const f = 1 - (20 * Math.log10(linear) + offsetDb) / LEVEL_FLOOR_DB;
+  return Math.min(1, Math.max(0, f));
+}
+
+/** Largest of the newest `points` lane values. A single point flickers with
+ *  the analyser's block size; the max over a short window is steady. */
+export function meterPeak(ring: EnvelopeRing, stem: number, points: number): number {
+  let peak = 0;
+  for (let age = 0; age < points; age++) peak = Math.max(peak, laneValue(ring, stem, age));
+  return peak;
+}
+
+export const PEAK_HOLD_MS = 1000;
+export const PEAK_FALL_PER_S = 0.5;
+
+export interface PeakHold {
+  value: number;
+  heldMs: number;
+}
+
+/** Peak-hold marker. Pure: the caller keeps the returned object. The fall
+ *  applies only to the part of `dtMs` past PEAK_HOLD_MS, so one long step and
+ *  many short ones end at the same value; charging the whole step would make
+ *  a stalled frame drop the marker further than the same time in frames. */
+export function holdPeak(hold: PeakHold, level: number, dtMs: number): PeakHold {
+  if (level >= hold.value) return { value: level, heldMs: 0 };
+  const heldMs = hold.heldMs + dtMs;
+  const fallMs = Math.max(0, heldMs - Math.max(PEAK_HOLD_MS, hold.heldMs));
+  return { value: Math.max(level, hold.value - (fallMs / 1000) * PEAK_FALL_PER_S), heldMs };
+}

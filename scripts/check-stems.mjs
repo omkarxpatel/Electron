@@ -112,6 +112,7 @@ async function partA() {
         'src/audio/stemsTiming.ts',
         'src/state/heardPlayback.ts',
         'src/audio/stemEnvelopes.ts',
+        'src/audio/stemStage.ts',
         'src/audio/stemsMachine.ts',
         'electron/stemsFrames.ts',
         '--outDir', out,
@@ -130,7 +131,8 @@ async function partA() {
     const load = (p) => import(pathToFileURL(join(out, p)).href);
     const { computeStemsDelay, delayFrames, effectiveGains, UNITY_MIX } = await load('src/audio/stemsTiming.js');
     const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending, heardAt } = await load('src/state/heardPlayback.js');
-    const { createEnvelopeRing, pushEnvelope, laneValue } = await load('src/audio/stemEnvelopes.js');
+    const { createEnvelopeRing, pushEnvelope, laneValue, levelFraction, meterPeak, holdPeak, PEAK_HOLD_MS } = await load('src/audio/stemEnvelopes.js');
+    const { stageBandEdges, stageBandCentresHz, createStageBands, measureStageBands, summarizeStagePart } = await load('src/audio/stemStage.js');
     const { encodeAudio, encodeReset, FrameReader, FRAME_STEMS, FRAME_STATUS } = await load('electron/stemsFrames.js');
     const { STEMS_CLOSED, stemsReducer: r, stemsDelayMs, stemsEngineDelayS, isStemsOpen, stemsButtonState } = await load('src/audio/stemsMachine.js');
 
@@ -222,6 +224,90 @@ async function partA() {
       near(laneValue(ring, 3, 0), 3004.3, 1e-3);
       near(laneValue(ring, 0, 2999), 5, 1e-3);
       eq(laneValue(ring, 0, 3000), 0);
+    });
+
+    test('levelFraction', () => {
+      eq(levelFraction(1, 0), 1);
+      near(levelFraction(10 ** (-24 / 20), 0), 0.5, 1e-9);
+      eq(levelFraction(10 ** (-24 / 20), 24), 1); // capture compensation lifts a part that the Mac volume turned down
+      eq(levelFraction(0, 64), 0); // silence stays empty whatever the offset
+      eq(levelFraction(10 ** (-60 / 20), 0), 0);
+    });
+    test('meterPeak', () => {
+      const ring = createEnvelopeRing(1, 10);
+      // oldest to newest for stem 0: a loud one, then 0.2, 0.5, 0.1
+      pushEnvelope(ring, new Float32Array([0.9, 0, 0, 0, 0.2, 0, 0, 0, 0.5, 0, 0, 0, 0.1, 0, 0, 0]));
+      near(meterPeak(ring, 0, 3), 0.5, 1e-6); // the 0.9 is older than 3 points
+      near(meterPeak(ring, 0, 4), 0.9, 1e-6);
+      near(meterPeak(ring, 0, 50), 0.9, 1e-6); // fewer recorded than asked: reads what is there
+      eq(meterPeak(ring, 1, 3), 0);
+    });
+    test('holdPeak', () => {
+      const start = { value: 0.8, heldMs: 0 };
+      const frozen = JSON.stringify(start);
+      eq(holdPeak(start, 0.9, 16), { value: 0.9, heldMs: 0 });
+      eq(holdPeak({ value: 0.8, heldMs: 700 }, 0.8, 16), { value: 0.8, heldMs: 0 }); // a tie re-arms the hold
+      eq(holdPeak(start, 0.2, PEAK_HOLD_MS).value, 0.8); // holds through the full 1000 ms
+      near(holdPeak(start, 0.2, 1500).value, 0.55, 1e-9); // one long step
+      let h = start;
+      for (let i = 0; i < 15; i++) h = holdPeak(h, 0.2, 100); // the same 1500 ms in frames
+      near(h.value, 0.55, 1e-9);
+      eq(holdPeak(start, 0.7, 100000).value, 0.7); // never below the level
+      eq(JSON.stringify(start), frozen);
+    });
+
+    test('stageBandEdges', () => {
+      for (const sr of [48000, 44100]) {
+        const e = stageBandEdges(sr, 4096, 30, 16000, 12);
+        eq(e[0] >= 1, true);
+        eq(e[e.length - 1] <= 2048, true);
+        for (let i = 1; i < e.length; i++) if (!(e[i] > e[i - 1])) fail(`edges not increasing at ${i} (${sr})`);
+        const bandOf = (hz) => {
+          const bin = Math.round((hz * 4096) / sr);
+          for (let b = 0; b < e.length - 1; b++) if (bin >= e[b] && bin < e[b + 1]) return b;
+          return -1;
+        };
+        const a = bandOf(55), b = bandOf(110);
+        eq(a >= 0 && b >= 0 && a !== b, true);
+        const c = stageBandCentresHz(e, sr, 4096);
+        eq(c.length, e.length - 1);
+        for (let i = 1; i < c.length; i++) if (!(c[i] > c[i - 1])) fail(`centres not increasing at ${i} (${sr})`);
+      }
+    });
+    test('measureStageBands', () => {
+      const edges = Int32Array.from([10, 14]);
+      const run = (l, r, m) => {
+        const mk = (v) => new Float32Array(32).fill(v);
+        const out = createStageBands(1);
+        measureStageBands(mk(l), mk(r), mk(m), edges, out);
+        for (const k of ['power', 'pan', 'spread']) if (!Number.isFinite(out[k][0])) fail(`${k} is ${out[k][0]}`);
+        return out;
+      };
+      const db = (a) => 20 * Math.log10(a);
+      let o = run(-20, -20, -20);
+      near(o.pan[0], 0, 1e-6); near(o.spread[0], 0, 1e-6);
+      o = run(-20, -Infinity, -20 - 20 * Math.log10(2));
+      near(o.pan[0], -1, 1e-6); near(o.spread[0], 0, 1e-6);
+      o = run(-20, -20, -20 - 10 * Math.log10(2));
+      near(o.pan[0], 0, 1e-6); near(o.spread[0], 0.5, 1e-6);
+      o = run(-20, -20, -Infinity);
+      near(o.spread[0], 1, 1e-6);
+      o = run(db(0.5), db(1), db(0.75));
+      near(o.pan[0], 0.6, 1e-6); near(o.spread[0], 0, 1e-6);
+      o = run(-Infinity, -Infinity, -Infinity);
+      eq(o.power[0], 0); eq(o.pan[0], 0); eq(o.spread[0], 0);
+    });
+    test('summarizeStagePart', () => {
+      const bands = createStageBands(3);
+      bands.power.set([1, 1, 0.001]); bands.pan.set([-0.5, 0.5, 1]); bands.spread.set([0, 0, 0]);
+      const centres = Float32Array.from([100, 400, 5000]);
+      const s = summarizeStagePart(bands, centres, 0.01);
+      near(s.pan, 0, 1e-6); near(s.panSpread, 0.5, 1e-6);
+      near(s.log2Hz, (Math.log2(100) + Math.log2(400)) / 2, 1e-5);
+      near(s.log2HzSpread, (Math.log2(400) - Math.log2(100)) / 2, 1e-5);
+      near(s.powerDb, 10 * Math.log10(2), 1e-6);
+      const quiet = summarizeStagePart(bands, centres, 10);
+      eq(quiet, { powerDb: -Infinity, pan: 0, panSpread: 0, log2Hz: 0, log2HzSpread: 0 });
     });
 
     // stemsMachine: the session from open to running, and every way out
