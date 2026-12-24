@@ -111,10 +111,14 @@ export function stemsButtonState(i: {
   live: boolean;
   learnerActive: boolean;
   autoDjOn: boolean;
+  /** A Mix now is queueing or mixing. Its seam is timed from live playback,
+   *  so opened mid-run Stems would land it D early on what is heard. */
+  mixing: boolean;
 }): StemsButton {
   if (!i.supported) return { kind: 'hidden' };
   if (i.learnerActive) return { kind: 'disabled', reason: 'Stems is off while Learn playlists runs' };
   if (i.autoDjOn) return { kind: 'disabled', reason: 'Turn off Auto DJ to use Stems' };
+  if (i.mixing) return { kind: 'disabled', reason: 'Stems is off until the mix finishes' };
   if (!i.hasInput) return { kind: 'disabled', reason: 'Choose an audio source to use Stems' };
   if (!i.live) return { kind: 'disabled', reason: 'Turn on Live to use Stems' };
   return { kind: 'enabled' };

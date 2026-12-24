@@ -299,6 +299,8 @@ export interface MixNowFacts {
   playing: boolean;
   hasPick: boolean;
   learnerBusy: boolean;
+  /** The Stems screen is open. */
+  stemsOpen: boolean;
   /** The last skip went unanswered and may still land (SKIP_SETTLE_MS in
    *  useDjSession). */
   skipUnsettled: boolean;
@@ -319,6 +321,9 @@ export function mixNowBlock(f: MixNowFacts): string | null {
   if (!f.hasPick) return 'No pick yet';
   // The learner owns the queue; adding to it mid-run corrupts its playlists.
   if (f.learnerBusy) return 'Paused while Learn playlists runs';
+  // Stems plays the sound D behind live, and the outro is timed from live
+  // playback, so the seam would land D early on what is heard.
+  if (f.stemsOpen) return 'Paused while Stems is open';
   // Spotify never answered the last skip, and it can still land: a second
   // would go out on top of it and skip past the pick.
   if (f.skipUnsettled) return 'Waiting to see if the last skip lands';

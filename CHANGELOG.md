@@ -14,7 +14,7 @@ section here.
 - The first time you open it, the app downloads the separation model: 287 MB, once. After that it needs about 850 MB of disk in all, the compiled model plus the cache your Mac builds the first time it loads it. Nothing is sent anywhere; the music is separated on your Mac.
 - Stems needs a Mac with Apple Silicon and macOS 15 or later. The button is hidden on anything else.
 - Separating takes a moment, so the sound is delayed by a few seconds while Stems is open. Lyrics, the progress bar, the artwork and the title now follow what you hear rather than what Spotify reports.
-- Auto DJ and Learn playlists are unavailable while Stems is open.
+- Auto DJ, Mix now and Learn playlists are unavailable while Stems is open, and the Stems button waits for a mix already under way to finish.
 
 - The DJ view now has controls you can play along with: Mix now, Echo, Filter, and Low, Mid and High kills. Mix now starts the change to the next song straight away, in the style shown. Echo and Filter work while you hold them and let go when you do. A kill takes that part of the sound out until you press it again, and hands it back when the next song comes in, so nothing is left missing.
 - If you don't press anything, Auto DJ hands over at the end of the song as it always has, and you can watch it work the same buttons while it does. Taking hold of one mid-handover makes that one yours; Auto DJ keeps the rest.

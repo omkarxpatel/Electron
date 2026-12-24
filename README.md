@@ -117,7 +117,7 @@ Press **Stems** in the top bar and the song splits into drums, bass, vocals and 
 - **It runs on your Mac.** The separation is HT-Demucs, Meta's open-source model, run through Core ML. The first time you open Stems, the app downloads the model: 287 MB, once. After that it needs about 850 MB of disk, the model plus the cache macOS builds the first time it loads it. Nothing about the music leaves your Mac.
 - **The sound runs a few seconds late.** Separating needs a few seconds of music in hand, so while Stems is open you hear everything that far behind Spotify. Lyrics, the progress bar, the artwork and the title follow what you hear. Play, pause and skip still reach Spotify straight away; you hear them a few seconds later.
 - **It needs Apple Silicon and macOS 15 or later.** The button is hidden on anything else.
-- **Auto DJ and Learn playlists** are unavailable while Stems is open.
+- **Auto DJ, Mix now and Learn playlists** are unavailable while Stems is open, and the Stems button waits for a mix already under way to finish.
 
 ### The rest of a music player
 

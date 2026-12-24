@@ -248,6 +248,8 @@ function AppContent() {
   // SpotifySection owns the Auto DJ session; the Stems button needs to know
   // when it is on, because the two cannot run together.
   const [autoDjOn, setAutoDjOn] = useState(false);
+  // And when a Mix now is under way, for the same reason.
+  const [djMixing, setDjMixing] = useState(false);
   // A device coming or going can leave the capture live, unmuted and silent —
   // no event fires, so neither watchdog in useAudioSource sees it and the
   // input has to be picked again by hand. Needs the analyser to tell silence
@@ -371,6 +373,7 @@ function AppContent() {
       atWork,
       stemsOpen,
       onAutoDjChange: setAutoDjOn,
+      onMixBusyChange: setDjMixing,
     }),
     [liveMeasurement, trackMemory.recall, audioActive, duckGainRef, voiceGainRef, transitionRef, learner, atWork, stemsOpen],
   );
@@ -451,8 +454,9 @@ function AppContent() {
         live: playthrough,
         learnerActive,
         autoDjOn,
+        mixing: djMixing,
       }),
-    [window.api.stems.supported, hasSource, playthrough, learnerActive, autoDjOn],
+    [window.api.stems.supported, hasSource, playthrough, learnerActive, autoDjOn, djMixing],
   );
   // The DJ stage hides the top bar this button lives in, and would sit under
   // the Stems screen, so it is left first.

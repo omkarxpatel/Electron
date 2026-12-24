@@ -271,8 +271,11 @@ async function partA() {
       eq(stemsEngineDelayS({ kind: 'error', message: 'x' }), null);
     });
     test('stemsButtonState', () => {
-      const base = { supported: true, hasInput: true, live: true, learnerActive: false, autoDjOn: false };
+      const base = { supported: true, hasInput: true, live: true, learnerActive: false, autoDjOn: false, mixing: false };
       eq(stemsButtonState(base), { kind: 'enabled' });
+      eq(stemsButtonState({ ...base, mixing: true }), { kind: 'disabled', reason: 'Stems is off until the mix finishes' });
+      // Auto DJ outranks a Mix now: switching it off is something to do, and the run then ends by itself
+      eq(stemsButtonState({ ...base, autoDjOn: true, mixing: true }), { kind: 'disabled', reason: 'Turn off Auto DJ to use Stems' });
       eq(stemsButtonState({ ...base, supported: false, learnerActive: true }), { kind: 'hidden' });
       eq(stemsButtonState({ ...base, learnerActive: true, autoDjOn: true }), { kind: 'disabled', reason: 'Stems is off while Learn playlists runs' });
       eq(stemsButtonState({ ...base, autoDjOn: true }), { kind: 'disabled', reason: 'Turn off Auto DJ to use Stems' });
@@ -281,6 +284,7 @@ async function partA() {
       // A run or Auto DJ outranks a missing source or Live: choosing one would not enable the button
       eq(stemsButtonState({ ...base, hasInput: false, live: false, learnerActive: true }), { kind: 'disabled', reason: 'Stems is off while Learn playlists runs' });
       eq(stemsButtonState({ ...base, hasInput: false, live: false, autoDjOn: true }), { kind: 'disabled', reason: 'Turn off Auto DJ to use Stems' });
+      eq(stemsButtonState({ ...base, hasInput: false, live: false, mixing: true }), { kind: 'disabled', reason: 'Stems is off until the mix finishes' });
     });
 
     // stemsFrames: the wire format, byte for byte, then reassembly

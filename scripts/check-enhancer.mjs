@@ -2219,12 +2219,14 @@ console.log('\nThe changeover line');
     && lanesForStyle('filter').join() === 'filter'
     && lanesForStyle('echo').join() === 'echo');
 
-  const clear = { hasStage: true, playing: true, hasPick: true, learnerBusy: false, skipUnsettled: false, queuedByHand: false, queueing: false, mixing: false, switchInMs: 60_000 };
+  const clear = { hasStage: true, playing: true, hasPick: true, learnerBusy: false, stemsOpen: false, skipUnsettled: false, queuedByHand: false, queueing: false, mixing: false, switchInMs: 60_000 };
   const REASONS = [
     ['hasStage', false, 'Live audio is off'],
     ['playing', false, 'Nothing playing'],
     ['hasPick', false, 'No pick yet'],
     ['learnerBusy', true, 'Paused while Learn playlists runs'],
+    // Stems plays the sound D late, and the outro is timed from live playback.
+    ['stemsOpen', true, 'Paused while Stems is open'],
     // A skip Spotify never answered can still land. Pressed again, a second
     // `next` went out on top of it and skipped past the pick.
     ['skipUnsettled', true, 'Waiting to see if the last skip lands'],

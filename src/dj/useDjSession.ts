@@ -1496,6 +1496,8 @@ export function useDjSession(options: {
   mixPickRef.current = mixPick;
   const learnerBusyRef = useRef(learnerBusy);
   learnerBusyRef.current = learnerBusy;
+  const stemsOpenRef = useRef(stemsOpen);
+  stemsOpenRef.current = stemsOpen;
   const queuedRef = useRef(queued);
   queuedRef.current = queued;
 
@@ -1532,6 +1534,7 @@ export function useDjSession(options: {
           playing: c.playing,
           hasPick: pick !== null,
           learnerBusy: learnerBusyRef.current,
+          stemsOpen: stemsOpenRef.current,
           // Only on the song it was sent from: the poll showing another song
           // is the answer that never came.
           skipUnsettled: unsettled !== null && unsettled.forTrackId === trackId && performance.now() < unsettled.untilMs,

@@ -28,10 +28,13 @@ export interface DjBridge {
   voiceGainRef: { current: GainNode | null };
   transitionRef: { current: TransitionNodes | null };
   learner: OvernightLearner;
-  /** The Stems screen is open: Auto DJ may not start. */
+  /** The Stems screen is open: Auto DJ and Mix now may not start, and the
+   *  mix controls let go. */
   stemsOpen: boolean;
   /** Auto DJ went on or off, for the Stems button's disabled state. */
   onAutoDjChange: (on: boolean) => void;
+  /** A Mix now started or finished queueing and mixing, for the same button. */
+  onMixBusyChange: (busy: boolean) => void;
   /** What the DJ view's "AI at work" card reads. */
   atWork: AtWorkSources;
 }
@@ -133,6 +136,12 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   const autoDjOn = djSession.auto.on;
   const onAutoDjChange = dj.onAutoDjChange;
   useEffect(() => onAutoDjChange(autoDjOn), [autoDjOn, onAutoDjChange]);
+  // A Mix now's seam is timed from live playback, and Stems plays the sound D
+  // behind it: opened mid-run, the outro and the switch land D early on what
+  // is heard. The Stems button waits for the run instead.
+  const mixBusy = djSession.mixNowState.kind === 'queueing' || djSession.mixNowState.kind === 'mixing';
+  const onMixBusyChange = dj.onMixBusyChange;
+  useEffect(() => onMixBusyChange(mixBusy), [mixBusy, onMixBusyChange]);
   /** Uri of whatever the player is playing FROM, so the library can mark that
    *  tile. Memoised on the uri rather than read straight off `playback`: the
    *  library grid is memo'd, and handing it a value that changes on every
@@ -182,6 +191,13 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
       releaseMix();
     }
   }, [overlayOpen, setDjStage, releaseMix]);
+  // Opening Stems hides the DJ view with the rest of the main area, which
+  // leaves it as surely as closing it: a kill latched there would stay on the
+  // delayed sound with no button to bring the band back.
+  const stemsOpen = dj.stemsOpen;
+  useEffect(() => {
+    if (stemsOpen) releaseMix();
+  }, [stemsOpen, releaseMix]);
   const cancelOverlayClose = useCallback((): void => {
     if (overlayCloseTimerRef.current !== null) {
       window.clearTimeout(overlayCloseTimerRef.current);
