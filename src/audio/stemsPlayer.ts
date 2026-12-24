@@ -75,10 +75,14 @@ class StemsPlayerProcessor extends AudioWorkletProcessor {
     this.stems = [];
     for (let p = 0; p < GAIN_PARAMS.length * this.channels; p++) this.stems.push(new Float32Array(this.ringFrames));
     // The source frame each stems slot holds, -1 until it holds one. A frame
-    // plays from stems only if its slot holds exactly that frame. That is the
-    // whole validity rule: a chunk arriving after a gap cannot discard stems
-    // already delivered for frames before the gap, and an overwritten slot
-    // reads as late instead of as the wrong moment of the song.
+    // plays from stems only if its slot holds exactly that frame, and that is
+    // the whole validity rule. The plan specified one contiguous [start, end)
+    // range, restarted by any chunk that does not begin at end. That rule
+    // discards stems already delivered whenever a chunk arrives ahead of a
+    // gap: every frame between the playhead and the gap goes late, 2.5 s
+    // early in check:stems' late case. Per-slot tags are used for that
+    // reason, and an overwritten slot reads as late instead of as the wrong
+    // moment of the song.
     this.held = new Float64Array(this.ringFrames).fill(-1);
     this.f0 = -1;
     // Source frames below this have been played.
@@ -236,15 +240,30 @@ registerProcessor(${JSON.stringify(PROCESSOR_NAME)}, StemsPlayerProcessor);
 `;
 
 /** `registerProcessor` throws on a duplicate name, and a rebuilt graph may
- *  reuse a context. Registration is per-context, so remember which ones. */
-const registered = new WeakSet<BaseAudioContext>();
+ *  reuse a context. Registration is per-context, and what is kept is the
+ *  load itself, not a flag set once it has finished: with a flag, two
+ *  players created at once on one context, as a quick close and reopen can
+ *  do, both added the module. Measured on Electron 33, the second load's
+ *  duplicate registerProcessor throws inside the worklet scope, addModule
+ *  resolves anyway, and the only trace is an "Uncaught" console error. With
+ *  the promise kept, the second create waits on the first one's load. A
+ *  rejection is kept too, not retried: its known causes, a policy refusing
+ *  blob: modules or a closed context, do not clear. */
+const registrations = new WeakMap<BaseAudioContext, Promise<void>>();
 
-async function ensureRegistered(ctx: BaseAudioContext): Promise<void> {
-  if (registered.has(ctx)) return;
+function ensureRegistered(ctx: BaseAudioContext): Promise<void> {
+  let registration = registrations.get(ctx);
+  if (!registration) {
+    registration = addProcessorModule(ctx);
+    registrations.set(ctx, registration);
+  }
+  return registration;
+}
+
+async function addProcessorModule(ctx: BaseAudioContext): Promise<void> {
   const url = URL.createObjectURL(new Blob([PROCESSOR_SOURCE], { type: 'application/javascript' }));
   try {
     await ctx.audioWorklet.addModule(url);
-    registered.add(ctx);
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -271,13 +290,22 @@ export interface StemsPlayer {
    *  wire order: stem-major in STEM_ORDER, then L, R. */
   pushStems(generation: number, startFrame: number, frames: number, planar: Float32Array): void;
   /** Literal gains in STEM_ORDER, each ramped linearly over GAIN_RAMP_S.
-   *  `unity` is effectiveGains' verdict on these gains. It is not sent: the
-   *  processor reaches the same verdict from the gains it applies, frame by
-   *  frame. */
+   *
+   *  `unity` is effectiveGains' verdict on these gains, and it is unused:
+   *  the processor derives unity itself, as every gain exactly 1 at the frame
+   *  it is playing. Derived there, the late path switches on the very frame a
+   *  ramp reaches or leaves 1. A flag would arrive by message, on whichever
+   *  quantum the audio thread read it before, and would disagree with the
+   *  gains for the length of every ramp. The parameter stays so the session
+   *  can pass effectiveGains' verdict as it stands. */
   setGains(gains: readonly number[], unity: boolean): void;
   /** Contiguous INPUT_BATCH_FRAMES-frame batches of the capture, interleaved
-   *  L, R, keyed by the context frame of their first sample. */
+   *  L, R, keyed by the context frame of their first sample. Batches posted
+   *  before this is called are queued, the oldest dropped beyond D + 1 s, and
+   *  handed over in order inside the call. */
   onInput(cb: (startFrame: number, interleaved: Float32Array) => void): void;
+  /** Events posted before this is called are queued and handed over in order
+   *  inside the call. */
   onEvent(cb: (e: StemsPlayerEvent) => void): void;
   dispose(): void;
 }
@@ -314,12 +342,36 @@ export async function createStemsPlayer(
     },
   });
 
+  // ── Listeners ───────────────────────────────────────────────────────────
+  // The processor posts from its first quantum, but the session registers
+  // onInput and onEvent only once the engine reports the player ready, a
+  // React commit later. A batch dropped in that gap starts the helper's
+  // timeline after f0, so the player announces late for its first frames:
+  // raw at unity, silence at a cut, an amber flash on every open. A dropped
+  // stems-started or late leaves the status wrong for the whole session. So
+  // both are queued from the moment the node exists, and registering a
+  // listener flushes its queue in order before anything is delivered live.
+  //
+  // The input queue holds D + 1 s of batches at most, the span the ring is
+  // sized for.
+  // An older batch could only make stems for frames already played, so it
+  // goes, and only from the front: the helper takes the first batch's start
+  // as its timeline's origin and refuses a gap, so what stays must be
+  // contiguous. Events are not capped. Envelope points are the bulk, about
+  // 20 posts a second, and the session registers onEvent as soon as the
+  // player is ready.
+  const inputQueueBatches = Math.ceil((opts.delayFrames + rate) / INPUT_BATCH_FRAMES);
+  const queuedInput: { startFrame: number; interleaved: Float32Array }[] = [];
+  const queuedEvents: StemsPlayerEvent[] = [];
   let inputListener: ((startFrame: number, interleaved: Float32Array) => void) | null = null;
   let eventListener: ((e: StemsPlayerEvent) => void) | null = null;
   node.port.onmessage = (e: MessageEvent<FromProcessor>) => {
     const m = e.data;
-    if (m.kind === 'input') inputListener?.(m.startFrame, m.interleaved);
-    else eventListener?.(m);
+    if (m.kind === 'input') {
+      if (inputListener) inputListener(m.startFrame, m.interleaved);
+      else if (queuedInput.push(m) > inputQueueBatches) queuedInput.shift();
+    } else if (eventListener) eventListener(m);
+    else queuedEvents.push(m);
   };
 
   // A throw inside process() kills the processor for good, and silently: the
@@ -351,7 +403,7 @@ export async function createStemsPlayer(
       if (generation !== opts.generation) return;
       node.port.postMessage({ kind: 'stems', startFrame, frames, planar });
     },
-    setGains(next) {
+    setGains(next, _unity) {
       const at = ctx.currentTime;
       gains.forEach((g, i) => {
         // Anchor the new ramp where the old one stands at `at`, worked out
@@ -372,13 +424,18 @@ export async function createStemsPlayer(
     },
     onInput(cb) {
       inputListener = cb;
+      for (const m of queuedInput.splice(0)) cb(m.startFrame, m.interleaved);
     },
     onEvent(cb) {
       eventListener = cb;
+      for (const m of queuedEvents.splice(0)) cb(m);
     },
     dispose() {
       inputListener = null;
       eventListener = null;
+      // Up to D + 1 s of capture can be waiting here, a megabyte or two.
+      queuedInput.length = 0;
+      queuedEvents.length = 0;
       node.port.onmessage = null;
       // process() returns false from here, so the processor can be collected
       // instead of running for as long as the context lives.

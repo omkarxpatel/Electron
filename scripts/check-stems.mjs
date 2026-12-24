@@ -1100,6 +1100,8 @@ const LATE_FROM = frameAt(STOP_S) + D;
 const LATE_TO = frameAt(RESUME_S) + D;
 const UNITY = [1, 1, 1, 1];
 const CUT = [1, 1, 0.5, 1];
+// The most batches the player holds for a listener not yet registered: D + 1 s.
+const INPUT_QUEUE_BATCHES = Math.ceil((D + RATE_HZ) / BATCH_FRAMES);
 
 /** mulberry32: seeded, so every run renders the same stems. */
 function noise(seed, amplitude) {
@@ -1164,8 +1166,17 @@ function planar(start, frames, sign) {
  *
  * With disconnectS the input is unplugged at that boundary, as a capture blip
  * can leave it: the player must carry on with silence rather than stall.
+ *
+ * inputListenS and eventListenS are the boundaries at which onInput and
+ * onEvent are registered, from startS by default. In the app the session
+ * registers them a React commit after the player exists, while the processor
+ * posts from its first quantum. flushed and eventsFlushed count what was
+ * handed over at registration: the queue flushes inside the call.
  */
-async function render(name, { pushFor = () => GENERATION, gainsAt = () => null, startS = 0, disconnectS = null } = {}) {
+async function render(name, {
+  pushFor = () => GENERATION, gainsAt = () => null, startS = 0, disconnectS = null,
+  inputListenS = startS, eventListenS = startS,
+} = {}) {
   const ctx = new OfflineAudioContext({ numberOfChannels: OUTPUTS * CHANNELS, length: LENGTH, sampleRate: RATE_HZ });
   ctx.destination.channelInterpretation = 'discrete';
   const merger = ctx.createChannelMerger(OUTPUTS * CHANNELS);
@@ -1182,7 +1193,10 @@ async function render(name, { pushFor = () => GENERATION, gainsAt = () => null, 
     keepTime.connect(ctx.destination);
   }
 
-  const run = { name, f0: frameAt(startS), inputEnd: disconnectS === null ? LENGTH : frameAt(disconnectS), events: [], batches: [], out: [] };
+  const run = {
+    name, f0: frameAt(startS), inputEnd: disconnectS === null ? LENGTH : frameAt(disconnectS),
+    events: [], batches: [], out: [], flushed: 0, eventsFlushed: 0,
+  };
   const errors = [];
   const lastEnvelope = (LENGTH - run.f0) / ENVELOPE_FRAMES / (ENVELOPE_FLOATS / STEMS);
   let envelopes = 0;
@@ -1199,11 +1213,19 @@ async function render(name, { pushFor = () => GENERATION, gainsAt = () => null, 
       for (let c = 0; c < CHANNELS; c++) split.connect(merger, c, k * CHANNELS + c);
     }
     source.connect(player.node);
-    player.onEvent((e) => {
-      run.events.push(e);
-      if (e.kind === 'envelope' && ++envelopes === lastEnvelope) drained();
-    });
-    player.onInput((startFrame, interleaved) => run.batches.push({ startFrame, interleaved }));
+  };
+  const listen = (t) => {
+    if (t === eventListenS) {
+      player.onEvent((e) => {
+        run.events.push(e);
+        if (e.kind === 'envelope' && ++envelopes === lastEnvelope) drained();
+      });
+      run.eventsFlushed = run.events.length;
+    }
+    if (t === inputListenS) {
+      player.onInput((startFrame, interleaved) => run.batches.push({ startFrame, interleaved }));
+      run.flushed = run.batches.length;
+    }
   };
   if (startS === 0) await start();
   // Registers the processor before rendering, so nothing has to load while
@@ -1212,6 +1234,9 @@ async function render(name, { pushFor = () => GENERATION, gainsAt = () => null, 
   for (let t = 0; t < RENDER_S; t++) {
     ctx.suspend(t).then(async () => {
       if (t === startS && !player) await start();
+      // The suspend at 0 comes before the first quantum, so a listener
+      // registered here at startS 0 misses nothing even without the queue.
+      if (player) listen(t);
       if (t === disconnectS) source.disconnect(player.node);
       if (player) {
         const generation = pushFor(t);
@@ -1294,6 +1319,62 @@ function expectLateEvents(run, expected) {
     throw new Error(run.name + ': late events were [' + got.join(', ') + '], expected [' + expected.join(', ') + ']');
   }
 }
+/** The batches must run unbroken from firstStart to the end of the render:
+ *  contiguous, BATCH_FRAMES each, interleaved L, R, equal to what the player
+ *  was fed. */
+function expectBatches(run, firstStart) {
+  const batches = run.batches;
+  const expected = Math.floor((LENGTH - run.f0) / BATCH_FRAMES) - (firstStart - run.f0) / BATCH_FRAMES;
+  if (batches.length !== expected) throw new Error(run.name + ': ' + batches.length + ' batches arrived, expected ' + expected);
+  batches.forEach((batch, j) => {
+    if (batch.startFrame !== firstStart + j * BATCH_FRAMES) {
+      throw new Error(run.name + ': batch ' + j + ' starts at frame ' + batch.startFrame + ', expected ' + (firstStart + j * BATCH_FRAMES));
+    }
+    if (!(batch.interleaved instanceof Float32Array) || batch.interleaved.length !== BATCH_FRAMES * CHANNELS) {
+      throw new Error(run.name + ': batch ' + j + ' is not ' + BATCH_FRAMES * CHANNELS + ' interleaved floats');
+    }
+    for (let f = 0; f < BATCH_FRAMES; f++) {
+      for (let c = 0; c < CHANNELS; c++) {
+        const got = batch.interleaved[f * CHANNELS + c];
+        const want = rawOf(run, c, batch.startFrame + f);
+        if (!(Math.abs(got - want) <= TOLERANCE)) {
+          throw new Error(run.name + ': batch ' + j + ' holds ' + got + ' for frame ' + (batch.startFrame + f) + ', channel ' + c + '; the input is ' + want);
+        }
+      }
+    }
+  });
+}
+/** Every event, in order and exactly, as the reference run received them. */
+function expectSameEvents(run, reference) {
+  const describe = (e) => (e ? (e.kind === 'late' ? 'late: ' + e.late : e.kind) : 'missing');
+  const count = Math.max(run.events.length, reference.events.length);
+  for (let j = 0; j < count; j++) {
+    const got = run.events[j];
+    const want = reference.events[j];
+    const same = got && want && got.kind === want.kind && (got.kind !== 'late' || got.late === want.late)
+      && (got.kind !== 'envelope' || (got.points.length === want.points.length && got.points.every((v, i) => v === want.points[i])));
+    if (!same) {
+      throw new Error(run.name + ': event ' + j + ' is ' + describe(got) + ', where ' + reference.name
+        + ', listening from the start, got ' + describe(want) + (got && want && got.kind === want.kind ? ' with other points' : ''));
+    }
+  }
+}
+
+/** Two players created at once on one fresh context, as a quick close and
+ *  reopen can do. Counts how many times the module was added. */
+async function createTwoAtOnce() {
+  const ctx = new OfflineAudioContext({ numberOfChannels: CHANNELS, length: LENGTH, sampleRate: RATE_HZ });
+  const worklet = ctx.audioWorklet;
+  const addModule = worklet.addModule.bind(worklet);
+  let adds = 0;
+  worklet.addModule = (url, options) => {
+    adds++;
+    return addModule(url, options);
+  };
+  const settled = await Promise.allSettled([0, 1].map(() => createStemsPlayer(ctx, { delayFrames: D, generation: GENERATION })));
+  for (const s of settled) if (s.status === 'fulfilled') s.value.dispose();
+  return { settled, adds };
+}
 
 window.__run = async () => {
   const results = [];
@@ -1317,7 +1398,14 @@ window.__run = async () => {
     const stale = await render('stale-generation', { pushFor: (t) => (t === STOP_S ? 2 : GENERATION) });
     const midStart = await render('started-mid-render', { startS: 2 });
     const unplugged = await render('input-disconnected', { disconnectS: 7 });
-    const runs = [unity, solo, lateUnity, lateCut, stale, midStart, unplugged];
+    // late-at-unity again, with nobody listening to the input until 4 s (93
+    // batches in, inside the queue's cap) or to events until 11 s, after
+    // stems-started at 3.53 s and both late transitions.
+    const lateListener = await render('late-listener', { pushFor: skipStop, inputListenS: 4, eventListenS: 11 });
+    // Nobody listening to the input until 10 s: 234 batches, more than the cap.
+    const pastCap = await render('listener-past-cap', { inputListenS: 10 });
+    const concurrent = await createTwoAtOnce();
+    const runs = [unity, solo, lateUnity, lateCut, stale, midStart, unplugged, lateListener, pastCap];
 
     check('fill-is-silent', () => {
       for (const run of runs) for (let k = 0; k < OUTPUTS; k++) expectSilent(run, k, 0, run.f0 + D, 'output ' + k + ' in the fill');
@@ -1385,30 +1473,9 @@ window.__run = async () => {
       }
     });
     check('input-batches', () => {
+      // From f0, the frame the render was at when the player was connected.
       // Unplugged, the batches stay contiguous and carry silence.
-      for (const run of [unity, midStart, unplugged]) {
-        const batches = run.batches;
-        const expected = Math.floor((LENGTH - run.f0) / BATCH_FRAMES);
-        if (batches.length !== expected) throw new Error(run.name + ': ' + batches.length + ' batches arrived, expected ' + expected);
-        batches.forEach((batch, j) => {
-          // f0 is the frame the render was at when the player was connected.
-          if (batch.startFrame !== run.f0 + j * BATCH_FRAMES) {
-            throw new Error(run.name + ': batch ' + j + ' starts at frame ' + batch.startFrame + ', expected ' + (run.f0 + j * BATCH_FRAMES));
-          }
-          if (!(batch.interleaved instanceof Float32Array) || batch.interleaved.length !== BATCH_FRAMES * CHANNELS) {
-            throw new Error(run.name + ': batch ' + j + ' is not ' + BATCH_FRAMES * CHANNELS + ' interleaved floats');
-          }
-          for (let f = 0; f < BATCH_FRAMES; f++) {
-            for (let c = 0; c < CHANNELS; c++) {
-              const got = batch.interleaved[f * CHANNELS + c];
-              const want = rawOf(run, c, batch.startFrame + f);
-              if (!(Math.abs(got - want) <= TOLERANCE)) {
-                throw new Error(run.name + ': batch ' + j + ' holds ' + got + ' for frame ' + (batch.startFrame + f) + ', channel ' + c + '; the input is ' + want);
-              }
-            }
-          }
-        });
-      }
+      for (const run of [unity, midStart, unplugged]) expectBatches(run, run.f0);
     });
     check('stale-generation-ignored', () => {
       for (let i = 0; i < STEMS; i++) expectSilent(stale, 2 + i, LATE_FROM, LATE_TO, 'output ' + (2 + i) + ' where only generation 2 was pushed');
@@ -1450,6 +1517,39 @@ window.__run = async () => {
         }
       }
     });
+    check('late-listener-loses-nothing', () => {
+      // A batch lost before the listener came would start the helper's
+      // timeline after f0, and the player would announce late at every start.
+      expectBatches(lateListener, lateListener.f0);
+      const handed = lateListener.events.slice(0, lateListener.eventsFlushed);
+      const started = handed.filter((e) => e.kind === 'stems-started').length;
+      const late = handed.filter((e) => e.kind === 'late').map((e) => e.late);
+      if (started !== 1 || late.join() !== 'true,false') {
+        throw new Error(lateListener.name + ': onEvent, registered at 11 s, was handed ' + started
+          + ' stems-started and late events [' + late.join(', ') + '], expected 1 and [true, false]');
+      }
+      expectSameEvents(lateListener, lateUnity);
+    });
+    check('input-queue-capped', () => {
+      if (pastCap.flushed !== INPUT_QUEUE_BATCHES) {
+        throw new Error(pastCap.name + ': onInput, registered at 10 s, was handed ' + pastCap.flushed
+          + ' batches, expected the cap of ' + INPUT_QUEUE_BATCHES);
+      }
+      const first = pastCap.batches[0].startFrame;
+      if (first <= pastCap.f0) throw new Error(pastCap.name + ': the first batch starts at frame ' + first + ', so nothing was dropped');
+      // Dropped from the front only. The helper takes the first batch as its
+      // timeline's origin and refuses a gap, so the rest must run unbroken.
+      expectBatches(pastCap, first);
+    });
+    check('concurrent-create-ok', () => {
+      const rejected = concurrent.settled.filter((s) => s.status === 'rejected');
+      if (rejected.length > 0) {
+        throw new Error(rejected.length + ' of 2 players created at once on one context rejected: ' + rejected[0].reason);
+      }
+      if (concurrent.adds !== 1) {
+        throw new Error('2 players created at once on one context added the module ' + concurrent.adds + ' times, expected once');
+      }
+    });
   } catch (e) {
     results.push({ name: 'probe', ok: false, detail: String((e && e.stack) || e) });
   }
@@ -1462,6 +1562,7 @@ window.__run = async () => {
 const PLAYER_TESTS = [
   'fill-is-silent', 'delay-exact', 'unity-reconstructs', 'solo-exact', 'mute-exact', 'late-unity-plays-raw',
   'late-not-unity-silent', 'late-recovers', 'stems-started-once', 'input-batches', 'stale-generation-ignored', 'envelope',
+  'late-listener-loses-nothing', 'input-queue-capped', 'concurrent-create-ok',
 ];
 
 /** Electron main for part D: one hidden window, the probe, the results. */
