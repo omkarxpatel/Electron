@@ -35,8 +35,8 @@ const CHANNELS = 2;
 
 // ── Output layout ─────────────────────────────────────────────────────────
 // The engine wires the first two; the spectrum's analysers read the rest.
-const MIX_OUTPUT = 0;
-const RAW_OUTPUT = 1;
+export const MIX_OUTPUT = 0;
+export const RAW_OUTPUT = 1;
 const FIRST_STEM_OUTPUT = 2;
 const OUTPUT_COUNT = FIRST_STEM_OUTPUT + STEM_ORDER.length;
 

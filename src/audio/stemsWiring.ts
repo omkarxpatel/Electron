@@ -1,4 +1,4 @@
-import type { StemsPlayer } from './stemsPlayer';
+import { MIX_OUTPUT, RAW_OUTPUT, type StemsPlayer } from './stemsPlayer';
 
 /**
  * Where the Stems screen's player sits in the engine's graph, and how it comes
@@ -22,10 +22,6 @@ import type { StemsPlayer } from './stemsPlayer';
  * Unwiring puts back exactly the graph it found: no delay may outlive the
  * screen (anti-goal 1).
  */
-
-// The player's output layout: see stemsPlayer.ts.
-const MIX_OUTPUT = 0;
-const RAW_OUTPUT = 1;
 
 // ── Wiring ────────────────────────────────────────────────────────────────
 

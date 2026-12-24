@@ -1114,13 +1114,14 @@ const NEAREST_BELOW_UNITY = [1, 1, 1, 1 - 2 ** -24];
 const INPUT_QUEUE_BATCHES = Math.ceil((D + RATE_HZ) / BATCH_FRAMES);
 // The wiring runs' taps, each on its own pair of destination channels.
 const TAPS = ['preamp', 'abRaw', 'measureTap', 'preEqTap'];
-// When a wiring run opens Stems, closes it, opens it again, and turns the
-// pre-EQ feed off or on, in seconds.
+// When a wiring run opens Stems, closes it, opens it again, turns the pre-EQ
+// feed off or on, and closes it with the feed off, in seconds.
 const WIRE_S = 1;
 const UNWIRE_S = 4;
 const REWIRE_S = 5;
 const DETACH_S = 8;
 const ATTACH_S = 9;
+const UNWIRE_DETACHED_S = 10;
 // autoLevel and preamp at wire time. preEqTap sits behind both: 0.4.
 const AUTO_LEVEL_GAIN = 0.5;
 const PREAMP_GAIN = 0.8;
@@ -1416,12 +1417,14 @@ async function createTwoAtOnce() {
  * named. Each of TAPS lands on its own pair of destination channels.
  *
  * At each 1 s boundary t it suspends, runs at(t, rig), where rig.wire() makes
- * a player and wires it in, then pushes the stems for [t, t + 1 s) to every
- * player made so far. A player that has been unwired keeps getting its stems
- * and is disposed only after the render, so whatever unwire leaves connected
- * is heard. Each player's input batches are kept in run.batches, in the
- * order the players were made. A suspend that throws still resumes, so the
- * render ends and says why instead of timing out.
+ * a player at CUT and wires it in, then pushes the stems for [t, t + 1 s) to
+ * every player made so far. CUT, not unity: the input is the stems' sum, so
+ * at unity output 0 and output 1 carry the same samples, and no tap could
+ * tell which of the two it hears. A player that has been unwired keeps
+ * getting its stems and is disposed only after the render, so whatever
+ * unwire leaves connected is heard. Each player's input batches are kept in
+ * run.batches, in the order the players were made. A suspend that throws
+ * still resumes, so the render ends and says why instead of timing out.
  */
 async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached = false, at }) {
   const ctx = new OfflineAudioContext({ numberOfChannels: TAPS.length * CHANNELS, length: LENGTH, sampleRate: RATE_HZ });
@@ -1458,6 +1461,8 @@ async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached =
     wiring: null,
     async wire() {
       const player = await createStemsPlayer(ctx, { delayFrames: D, generation: GENERATION });
+      // Its 20 ms ramp ends inside the fill, long before output 0 plays.
+      player.setGains(CUT, false);
       const own = [];
       player.onInput((startFrame, interleaved) => own.push({ startFrame, interleaved }));
       batches.push(own);
@@ -1610,12 +1615,14 @@ window.__run = async () => {
         if (t === ATTACH_S) rig.wiring.setPreEqAttached(true);
       },
     });
-    // Opens at 1 s with the feed on and autoLevel and preamp off unity. The feed goes off at 8 s.
+    // Opens at 1 s with the feed on and autoLevel and preamp off unity. The
+    // feed goes off at 8 s, and Stems closes at 10 s with it still off.
     const wiredAttached = await renderWired('wired-attached', {
       autoLevelGain: AUTO_LEVEL_GAIN, preampGain: PREAMP_GAIN, attached: true,
       at: async (t, rig) => {
         if (t === WIRE_S) await rig.wire();
         if (t === DETACH_S) rig.wiring.setPreEqAttached(false);
+        if (t === UNWIRE_DETACHED_S) rig.wiring.unwire();
       },
     });
     // Opens at 0 and closes at 4 s, while the stem mix is playing. From the
@@ -1821,7 +1828,8 @@ window.__run = async () => {
     const tap = (name) => TAPS.indexOf(name);
     const live = (c, s, n) => input[c][n];
     const raw = (c, s) => input[c][s];
-    const stemMix = (c, s) => mixOf(UNITY, c, s);
+    // The wiring runs' players play at CUT: see renderWired.
+    const stemMix = (c, s) => mixOf(CUT, c, s);
     const times = (gain, want) => (c, s, n) => gain * want(c, s, n);
     check('routes-stem-mix-to-sound-path', () => {
       const opened = frameAt(WIRE_S);
@@ -1842,9 +1850,9 @@ window.__run = async () => {
       expectSilent(wiredAttached, pre, opened, opened + D, 'preEqTap in the fill');
       // Copies started at 1 instead of the live gains read 2.5 times too loud here.
       expectOutput(wiredAttached, pre, opened + D, frameAt(DETACH_S), times(behind, raw), 'preEqTap, the raw input D late through the copies,');
-      expectSilent(wiredAttached, pre, frameAt(DETACH_S), LENGTH, 'preEqTap once detached');
+      expectSilent(wiredAttached, pre, frameAt(DETACH_S), frameAt(UNWIRE_DETACHED_S), 'preEqTap once detached');
       // The stem mix goes in at autoLevel, so the sound path keeps both real gains.
-      expectOutput(wiredAttached, tap('preamp'), opened + D, LENGTH, times(behind, stemMix), 'preamp, the stem mix through autoLevel and preamp,');
+      expectOutput(wiredAttached, tap('preamp'), opened + D, frameAt(UNWIRE_DETACHED_S), times(behind, stemMix), 'preamp, the stem mix through autoLevel and preamp,');
       // Detached when Stems opened, the copies feed nothing until attached.
       expectSilent(wired, pre, 0, frameAt(ATTACH_S), 'preEqTap while detached');
       expectOutput(wired, pre, frameAt(ATTACH_S), LENGTH, raw, 'preEqTap once attached while wired');
@@ -1870,6 +1878,9 @@ window.__run = async () => {
             + b.interleaved[k] + ' at frame ' + (b.startFrame + Math.floor(k / CHANNELS)));
         }
       }
+      // Closed with the feed off, nothing goes back on preEqTap: unwire puts
+      // the feed back as it stands at the close, not as it stood at the open.
+      expectSilent(wiredAttached, tap('preEqTap'), frameAt(UNWIRE_DETACHED_S), LENGTH, 'preEqTap once Stems closed with the feed off');
     });
     check('rewire-not-doubled', () => {
       const reopened = frameAt(REWIRE_S);
