@@ -132,7 +132,7 @@ async function partA() {
     const { computeStemsDelay, delayFrames, effectiveGains, UNITY_MIX } = await load('src/audio/stemsTiming.js');
     const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending, heardAt, heardValueAt } = await load('src/state/heardPlayback.js');
     const { createEnvelopeRing, pushEnvelope, laneValue, levelFraction, meterPeak, holdPeak, PEAK_HOLD_MS } = await load('src/audio/stemEnvelopes.js');
-    const { stageBandEdges, stageBandCentresHz, createStageBands, measureStageBands, summarizeStagePart } = await load('src/audio/stemStage.js');
+    const { stageBandEdges, stageBandEdgeHz, stageBandCentresHz, createStageBands, measureStageBands, summarizeStagePart } = await load('src/audio/stemStage.js');
     const { encodeAudio, encodeReset, FrameReader, FRAME_STEMS, FRAME_STATUS } = await load('electron/stemsFrames.js');
     const { STEMS_CLOSED, stemsReducer: r, stemsDelayMs, stemsEngineDelayS, isStemsOpen, stemsButtonState } = await load('src/audio/stemsMachine.js');
 
@@ -290,6 +290,14 @@ async function partA() {
         const c = stageBandCentresHz(e, sr, 4096);
         eq(c.length, e.length - 1);
         for (let i = 1; i < c.length; i++) if (!(c[i] > c[i - 1])) fail(`centres not increasing at ${i} (${sr})`);
+        // Bin k is centred on k * sr / 4096, so a band of bins [a, b) spans a - 0.5 to b - 0.5 bins.
+        // Drawn from a to b, every band sat half a bin high, and a 100 Hz bass above the 100 Hz line.
+        for (let hz = 40; hz < 15000; hz *= 1.01) {
+          const band = bandOf(hz);
+          const lo = stageBandEdgeHz(e[band], sr, 4096), hi = stageBandEdgeHz(e[band + 1], sr, 4096);
+          if (!(lo <= hz && hz < hi)) fail(`${hz.toFixed(1)} Hz is in band ${band}, which spans ${lo.toFixed(1)} to ${hi.toFixed(1)} Hz (${sr})`);
+          near(c[band], Math.sqrt(lo * hi), 1e-6 * hi);
+        }
       }
     });
     test('measureStageBands', () => {

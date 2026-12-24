@@ -7,6 +7,7 @@ import {
   createStageBands,
   measureStageBands,
   stageBandCentresHz,
+  stageBandEdgeHz,
   stageBandEdges,
   summarizeStagePart,
   type StageBands,
@@ -119,12 +120,14 @@ interface Taps {
 function createLayout(sampleRate: number): Layout {
   const edges = stageBandEdges(sampleRate, STAGE_FFT_SIZE, STAGE_LO_HZ, STAGE_HI_HZ, STAGE_BANDS_PER_OCTAVE);
   const count = edges.length - 1;
-  const hzPerBin = sampleRate / STAGE_FFT_SIZE;
   const loLog2 = new Float32Array(count);
   const hiLog2 = new Float32Array(count);
   for (let b = 0; b < count; b++) {
-    loLog2[b] = Math.log2(edges[b] * hzPerBin);
-    hiLog2[b] = Math.log2(edges[b + 1] * hzPerBin);
+    // Clamped to the plot's floor: the lowest band reaches under STAGE_LO_HZ
+    // (to 26.9 Hz at 44.1 kHz, 11.7 Hz at 96 kHz), and its dots would land
+    // among the axis labels under the plot. No edge reaches past STAGE_HI_HZ.
+    loLog2[b] = Math.max(LO_LOG2, Math.log2(stageBandEdgeHz(edges[b], sampleRate, STAGE_FFT_SIZE)));
+    hiLog2[b] = Math.log2(stageBandEdgeHz(edges[b + 1], sampleRate, STAGE_FFT_SIZE));
   }
   return {
     sampleRate,

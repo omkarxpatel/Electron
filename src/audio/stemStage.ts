@@ -31,11 +31,20 @@ export function stageBandEdges(sampleRate: number, fftSize: number, loHz: number
   return Int32Array.from(edges);
 }
 
+/** Where a band edge sits in Hz. Bin k is centred on k·Δf and covers half a
+ *  bin either side, so a band that starts at bin k starts at (k − 0.5)·Δf.
+ *  Taken as k·Δf, every band was drawn half a bin high: 0.16 octave at 50 Hz
+ *  and 0.08 at 100 Hz, which put a 100 Hz bass above the 100 Hz line. */
+export function stageBandEdgeHz(edge: number, sampleRate: number, fftSize: number): number {
+  return (edge - 0.5) * (sampleRate / fftSize);
+}
+
 /** Geometric centre of each band's frequency span. */
 export function stageBandCentresHz(edges: Int32Array, sampleRate: number, fftSize: number): Float32Array {
-  const hzPerBin = sampleRate / fftSize;
   const out = new Float32Array(Math.max(0, edges.length - 1));
-  for (let b = 0; b < out.length; b++) out[b] = Math.sqrt(edges[b] * edges[b + 1]) * hzPerBin;
+  for (let b = 0; b < out.length; b++) {
+    out[b] = Math.sqrt(stageBandEdgeHz(edges[b], sampleRate, fftSize) * stageBandEdgeHz(edges[b + 1], sampleRate, fftSize));
+  }
   return out;
 }
 
