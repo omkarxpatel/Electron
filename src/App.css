@@ -9585,6 +9585,7 @@
   grid-template-columns: 440px 1fr;
   gap: 16px;
   --stems-row-h: 56px;
+  padding-bottom: 18px;
 }
 
 .stems-rows {
@@ -9704,9 +9705,45 @@
 }
 
 .stems-spectrum {
+  position: relative;
+  overflow: hidden;
   flex: 1 1 auto;
   min-height: 120px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* Both canvases fill their box and are sized to it in device pixels, so the
+   box, not the canvas, decides the layout. */
+.stems-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Under the lanes, outside the box: the box is exactly as tall as the four
+   rows beside it, so the axis hangs below it and the body leaves room. */
+.stems-axis {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  margin-top: 3px;
+  height: 14px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.4);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.stems-axis span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.stems-axis span:first-child {
+  transform: none;
 }

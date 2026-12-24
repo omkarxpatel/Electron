@@ -5,13 +5,16 @@ import { laneValue } from '../audio/stemEnvelopes';
 import { MAX_WINDOW_MS, STEM_DISPLAY_ORDER, STEM_ORDER, effectiveGains, type StemName } from '../audio/stemsTiming';
 import { useFrameBudget } from '../hooks/frameBudget';
 import { frameDue } from '../state/quality';
+import { StemLanes } from './StemLanes';
+import { StemSpectrum } from './StemSpectrum';
+import { PART_COLOURS } from './stemColours';
 
 /**
  * The Stems screen: what is playing, split into vocals, drums, bass and other,
  * each with its own solo, mute and level.
  *
- * This is the shell. The scrolling lanes and the spectrum are drawn into
- * `.stems-lanes` and `.stems-spectrum`, which are empty boxes here.
+ * The rows are here. The scrolling lanes and the spectrum are drawn into
+ * `.stems-lanes` and `.stems-spectrum` by StemLanes and StemSpectrum.
  */
 
 interface Props {
@@ -21,15 +24,6 @@ interface Props {
   panelOpen: boolean;
   onTogglePanel: () => void;
 }
-
-// Fixed, not the palette's: a part keeps its colour in the rows, the lanes and
-// the spectrum, so it can be followed across all three.
-const PART_COLOURS: Record<StemName, string> = {
-  vocals: '#f472b6',
-  drums: '#fbbf24',
-  bass: '#60a5fa',
-  other: '#34d399',
-};
 
 const PART_LABELS: Record<StemName, string> = {
   vocals: 'Vocals',
@@ -141,11 +135,14 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel }: Props
           })}
         </div>
         <div className="stems-lanes">
+          <StemLanes envelopes={envelopes} mix={mix} active={active} />
           <StemsOverlay state={state} />
         </div>
       </div>
 
-      <div className="stems-spectrum" />
+      <div className="stems-spectrum">
+        <StemSpectrum player={session.player} mix={mix} active={active} />
+      </div>
     </section>
   );
 }

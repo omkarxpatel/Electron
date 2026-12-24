@@ -1136,7 +1136,10 @@ async function partC() {
 // pair of channels, and the capture compensation it delays.
 
 /** The page's script. It returns the results; it never decides pass or fail. */
-const PLAYER_PROBE = `import { createStemsPlayer, delayFrames, scheduleCompensation, wireStems } from './player.js';
+const PLAYER_PROBE = `import {
+  createStemsPlayer, delayFrames, scheduleCompensation, wireStems,
+  createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps,
+} from './player.js';
 
 const RATE_HZ = 48000;
 // 12 s, not 8: D is 3.53 s, so an 8 s render plays source frames up to only
@@ -1178,6 +1181,11 @@ const WIRE_S = 1;
 const UNWIRE_S = 4;
 const REWIRE_S = 5;
 const DETACH_S = 8;
+// The spectrum's analysers: attached, read once, detached.
+const SPECTRUM_ATTACH_S = 6;
+const SPECTRUM_READ_S = 8;
+const SPECTRUM_DETACH_S = 9;
+const SPECTRUM_FFT = 4096;
 const ATTACH_S = 9;
 const UNWIRE_DETACHED_S = 10;
 // autoLevel and preamp at wire time. preEqTap sits behind both: 0.4.
@@ -1516,6 +1524,10 @@ async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached =
   const players = [];
   const batches = [];
   const rig = {
+    ctx,
+    players,
+    // What a case records in its at callback, handed back on the run.
+    found: {},
     wiring: null,
     async wire() {
       const player = await createStemsPlayer(ctx, { delayFrames: D, generation: GENERATION });
@@ -1545,7 +1557,7 @@ async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached =
   const rendered = await ctx.startRendering();
   for (const player of players) player.dispose();
   if (errors.length > 0) throw new Error(name + ': ' + errors.join('; '));
-  const run = { name, out: [], batches };
+  const run = { name, out: [], batches, found: rig.found };
   for (let ch = 0; ch < TAPS.length * CHANNELS; ch++) run.out.push(rendered.getChannelData(ch));
   return run;
 }
@@ -1705,6 +1717,26 @@ window.__run = async () => {
       at: async (t, rig) => {
         if (t === 0 || t === REWIRE_S) await rig.wire();
         if (t === UNWIRE_S) rig.wiring.unwire();
+      },
+    });
+    // Opens at 1 s. The Stems screen's four analysers go onto the player at
+    // 6 s as the component puts them there, are read at 8 s, and come off at 9 s.
+    const spectrum = await renderWired('spectrum', {
+      at: async (t, rig) => {
+        if (t === WIRE_S) await rig.wire();
+        if (t === SPECTRUM_ATTACH_S) {
+          rig.found.analysers = createSpectrumAnalysers(rig.ctx);
+          connectSpectrumTaps(rig.players[0].node, rig.found.analysers);
+        }
+        if (t === SPECTRUM_READ_S) {
+          rig.found.endFrame = Math.round(rig.ctx.currentTime * RATE_HZ);
+          rig.found.heard = rig.found.analysers.map((a) => {
+            const data = new Float32Array(a.fftSize);
+            a.getFloatTimeDomainData(data);
+            return data;
+          });
+        }
+        if (t === SPECTRUM_DETACH_S) disconnectSpectrumTaps(rig.players[0].node, rig.found.analysers);
       },
     });
     const compensation = await renderCompensation();
@@ -1951,6 +1983,35 @@ window.__run = async () => {
       for (const name of ['preamp', 'abRaw']) expectOutput(rewired, tap(name), reopened + D, LENGTH, stemMix, name + ', the second stem mix,');
       for (const name of ['measureTap', 'preEqTap']) expectOutput(rewired, tap(name), reopened + D, LENGTH, raw, name + ', the second raw input,');
     });
+    check('spectrum-taps-leave-sound-path', () => {
+      // The analysers are leaves on outputs 2 to 5. Anything between an output
+      // and its analyser leaves that output on a dead end, which stops the
+      // player (see stemSpectrumTaps), and output 0 is the sound. So the
+      // sound path must equal the plain wired run's, over the whole render,
+      // attached or not.
+      const opened = frameAt(WIRE_S);
+      expectOutput(spectrum, tap('preamp'), 0, opened, live, 'preamp before Stems opens');
+      expectOutput(spectrum, tap('preamp'), opened + D, LENGTH, stemMix, 'preamp, the stem mix D late, with the analysers attached,');
+      expectOutput(spectrum, tap('measureTap'), opened + D, LENGTH, raw, 'measureTap with the analysers attached');
+      // Each analyser hears its own stem: not the mix, not silence. It
+      // downmixes to mono, and the stems are pre-gain, so this is the plain
+      // stem and not the CUT the player plays at.
+      const { endFrame, heard } = spectrum.found;
+      if (!heard || heard.length !== STEMS) throw new Error('spectrum: the probe read no analysers at ' + SPECTRUM_READ_S + ' s');
+      if (!(endFrame - SPECTRUM_FFT > opened + D)) throw new Error('spectrum: the read at ' + endFrame + ' is inside the fill');
+      heard.forEach((data, i) => {
+        let worst = 0;
+        let energy = 0;
+        for (let j = 0; j < data.length; j++) {
+          const s = endFrame - data.length + j - D;
+          const want = (stems[i][0][s] + stems[i][1][s]) / 2;
+          worst = Math.max(worst, Math.abs(data[j] - want));
+          energy += data[j] * data[j];
+        }
+        if (!(energy > 0)) throw new Error('spectrum: analyser ' + i + ' heard silence at ' + SPECTRUM_READ_S + ' s');
+        if (!(worst <= TOLERANCE)) throw new Error('spectrum: analyser ' + i + ' is off its own stem by ' + worst + '; limit ' + TOLERANCE);
+      });
+    });
     check('compensation-lands-d-later', () => {
       // Scheduled for audio captured 3.53 s before: untouched until 3.53 s
       // after the call, then the same glide as with the screen closed.
@@ -1993,6 +2054,7 @@ const PLAYER_TESTS = [
   'unity-switches-on-the-ramp-frame', 'stems-started-once', 'input-batches', 'stale-generation-ignored', 'envelope',
   'late-listener-loses-nothing', 'input-queue-capped', 'concurrent-create-ok',
   'routes-stem-mix-to-sound-path', 'pre-eq-sees-raw-through-copies', 'unwire-restores-live', 'rewire-not-doubled',
+  'spectrum-taps-leave-sound-path',
   'compensation-lands-d-later', 'close-cancels-pending-compensation',
 ];
 
@@ -2021,7 +2083,8 @@ async function partD() {
       join(work, 'entry.ts'),
       `export { createStemsPlayer } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsPlayer'))};\n`
         + `export { delayFrames } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsTiming'))};\n`
-        + `export { scheduleCompensation, wireStems } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsWiring'))};\n`,
+        + `export { scheduleCompensation, wireStems } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsWiring'))};\n`
+        + `export { createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemSpectrumTaps'))};\n`,
     );
     execFileSync(ESBUILD, [join(work, 'entry.ts'), '--bundle', '--format=esm', '--platform=browser', `--outfile=${join(work, 'player.js')}`], { stdio: 'pipe' });
     // Read from the app's page, not restated here, so a policy change that
