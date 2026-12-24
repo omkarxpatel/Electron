@@ -9599,6 +9599,14 @@
   -webkit-app-region: no-drag;
 }
 
+/* No lyric line is drawn (lyrics off, no track, instrumental, or plain text
+   only, which ImmersiveLyrics does not show), so the space reserved above sat
+   empty. Not animated: the canvases re-layout on resize, and a transition
+   would repaint them blank for its whole length. */
+.stems-screen[data-lyric-space='none'] {
+  padding-bottom: 18px;
+}
+
 .stems-header {
   display: flex;
   align-items: center;

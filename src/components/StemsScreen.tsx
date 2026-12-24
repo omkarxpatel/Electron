@@ -5,6 +5,8 @@ import { holdPeak, levelFraction, meterPeak, type PeakHold } from '../audio/stem
 import { MAX_WINDOW_MS, STEM_DISPLAY_ORDER, STEM_ORDER, effectiveGains } from '../audio/stemsTiming';
 import { useFrameBudget } from '../hooks/frameBudget';
 import { frameDue } from '../state/quality';
+import { useHeardPlayback } from '../state/useHeardPlayback';
+import { useLyrics } from '../lyrics/useLyrics';
 import { StemLanes } from './StemLanes';
 import { StemSpectrum } from './StemSpectrum';
 import { StemStage } from './StemStage';
@@ -31,12 +33,28 @@ interface Props {
   onTogglePanel: () => void;
   /** What the macOS slider took off the capture, in dB, for the visuals to add back. */
   captureCompensationDb: number;
+  /** Whether App is drawing the lyric line over this screen (settings.showLyrics). */
+  lyricsShown: boolean;
 }
 
-export function StemsScreen({ session, active, panelOpen, onTogglePanel, captureCompensationDb }: Props) {
+export function StemsScreen({ session, active, panelOpen, onTogglePanel, captureCompensationDb, lyricsShown }: Props) {
   const { state, mix, setPart, envelopes, close } = session;
   const { active: budgetActive, frameCapHz } = useFrameBudget();
   const meterActive = active && budgetActive;
+
+  // Same arguments as ImmersiveLyrics, so the cache and the in-flight dedupe
+  // share one fetch. With lyrics off the title is null: useLyrics then does
+  // nothing, so a track the user chose not to see lyrics for is not sent to
+  // the lyrics service just to size a padding.
+  const { playback } = useHeardPlayback();
+  const track = playback?.item ?? null;
+  const lyrics = useLyrics(
+    lyricsShown ? (track?.name ?? null) : null,
+    track?.artists?.[0]?.name ?? null,
+    track?.album?.name,
+    track?.duration_ms,
+  );
+  const lyricSpace = lyricsShown && (lyrics.loading || lyrics.lines.length > 0) ? 'reserved' : 'none';
 
   const meterRefs = useRef<Array<HTMLDivElement | null>>([]);
   // The loop outlives any one render; it reads the newest of these.
@@ -111,7 +129,7 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
   }, [meterActive, envelopes]);
 
   return (
-    <section className="stems-screen" aria-label="Stems">
+    <section className="stems-screen" data-lyric-space={lyricSpace} aria-label="Stems">
       <header className="stems-header">
         <span className="stems-title">STEMS</span>
         <StemsPill state={state} />

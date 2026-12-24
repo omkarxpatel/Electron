@@ -735,6 +735,7 @@ function AppContent() {
             panelOpen={panelOpen}
             onTogglePanel={handleTogglePanel}
             captureCompensationDb={captureCompensationDb}
+            lyricsShown={settings.showLyrics}
           />
         </SectionBoundary>
       )}
