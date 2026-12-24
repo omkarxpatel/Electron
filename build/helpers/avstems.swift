@@ -9,6 +9,9 @@
 //
 //   avstems run (--model <dir> | --passthrough) [--warmup <n>]
 //
+// --model names the directory holding htdemucs.mlmodelc, or the
+// htdemucs.mlpackage it is compiled from the first time.
+//
 // --passthrough swaps the model for fixed gains, source i = k[i] × mix with
 // k = [0.1, 0.2, 0.3, 0.4], so that everything around the model (protocol,
 // windowing, crossfades, resampling, lifecycle) can be checked exactly.
@@ -28,6 +31,7 @@
 // misframe everything after it. Diagnostics, if ever needed, go to stderr.
 
 import AVFoundation
+import CoreML
 import Foundation
 
 // ── Layout ───────────────────────────────────────────────────────────
@@ -162,10 +166,15 @@ func emit(_ frame: [UInt8]) {
 /// Exits once every frame already queued is out, so main never reads half a
 /// frame. Exits on the writer queue itself, so nothing queued later can
 /// follow. Never called from the writer queue.
+///
+/// _exit, not exit: the compute thread may be inside Core ML, and exit's
+/// atexit handlers and static destructors would tear down what it is still
+/// using, turning a clean exit into a crash. Nothing is lost by skipping
+/// them: every byte goes out through unbuffered write(2).
 func exitAfterQueuedFrames(_ code: Int32, last frame: [UInt8]? = nil) -> Never {
     writer.sync { () -> Never in
         if let frame { writeAll(frame) }
-        exit(code)
+        _exit(code)
     }
 }
 
@@ -238,6 +247,10 @@ final class Resampler {
               let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: RESAMPLER_CHUNK_FRAMES)
         else { return nil }
         converter.primeMethod = .normal
+        // .medium is the default (read on macOS 26.4.1), pinned: the errors
+        // above were measured with it, and a macOS that changed the default
+        // would change them with nothing here to show why.
+        converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
         self.converter = converter
         self.input = input
         self.output = output
@@ -291,6 +304,70 @@ final class Resampler {
     }
 }
 
+// ── Model ────────────────────────────────────────────────────────────
+
+/// HT-Demucs through Core ML. Made and used only on the compute queue.
+final class Separator {
+    private let model: MLModel
+    /// The model's input, [1, 2, WINDOW_FRAMES], refilled for every window:
+    /// windows run one at a time.
+    private let mix: MLMultiArray
+
+    /// Loads <directory>/htdemucs.mlmodelc, first compiling it from the
+    /// htdemucs.mlpackage the download unpacked if this is the first run.
+    init(directory: String) throws {
+        let folder = URL(fileURLWithPath: directory, isDirectory: true)
+        let compiled = folder.appendingPathComponent("htdemucs.mlmodelc")
+        if !FileManager.default.fileExists(atPath: compiled.path) {
+            let package = folder.appendingPathComponent("htdemucs.mlpackage")
+            // compileModel leaves its result in a temporary directory the
+            // system clears when it likes, so it moves next to the package at
+            // once. The package goes after: kept, the model would hold 810 MB
+            // of disk instead of 405.
+            let temporary = try MLModel.compileModel(at: package)
+            try FileManager.default.moveItem(at: temporary, to: compiled)
+            try FileManager.default.removeItem(at: package)
+        }
+        let configuration = MLModelConfiguration()
+        // Measured on an M5: .all ran as fast as .cpuAndGPU (the Neural Engine
+        // goes unused), 0.49 to 0.55 s a window. .cpuOnly took 1.3 s, too
+        // close to the 1.5 s a window may take.
+        configuration.computeUnits = .all
+        model = try MLModel(contentsOf: compiled, configuration: configuration)
+        mix = try MLMultiArray(shape: [1, 2, NSNumber(value: WINDOW_FRAMES)], dataType: .float32)
+    }
+
+    /// The window goes in raw. demucs's command line normalizes a track by
+    /// its mean and deviation first; done per window, that moved no benchmark
+    /// score by more than 0.01 dB, since HT-Demucs normalizes inside the
+    /// network.
+    func separate(_ left: [Float], _ right: [Float]) throws -> [[Float]] {
+        // Both arrays go through their strides, as in the spike: the layout
+        // of an MLMultiArray is Core ML's to choose, and reading a padded one
+        // as dense would shift every plane after the first.
+        let inStrides = mix.strides.map(\.intValue)
+        let input = mix.dataPointer.assumingMemoryBound(to: Float.self)
+        for i in 0..<WINDOW_FRAMES {
+            input[i * inStrides[2]] = left[i]
+            input[inStrides[1] + i * inStrides[2]] = right[i]
+        }
+        let result = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["mix": MLFeatureValue(multiArray: mix)]))
+        // Any other output read through these strides would read out of
+        // bounds rather than fail.
+        guard let sources = result.featureValue(for: "sources")?.multiArrayValue,
+              sources.dataType == .float32,
+              sources.shape.map(\.intValue) == [1, PLANE_COUNT, WINDOW_FRAMES]
+        else {
+            fail("model", "the model's output is not sources, float32 [1, \(PLANE_COUNT), \(WINDOW_FRAMES)]")
+        }
+        let outStrides = sources.strides.map(\.intValue)
+        let output = sources.dataPointer.assumingMemoryBound(to: Float.self)
+        return (0..<PLANE_COUNT).map { plane in
+            (0..<WINDOW_FRAMES).map { output[plane * outStrides[1] + $0 * outStrides[2]] }
+        }
+    }
+}
+
 // ── Compute ──────────────────────────────────────────────────────────
 
 /// One serial queue for every window, warm-up included: stdin goes on being
@@ -298,13 +375,26 @@ final class Resampler {
 /// the order they were cut.
 let compute = DispatchQueue(label: "avstems.compute", qos: .userInitiated)
 
+/// The model once it has loaded; nil in passthrough. Set on the compute queue
+/// before the first window, and only ever read there.
+var separator: Separator?
+
 /// The compute step: one 44.1 kHz stereo window of WINDOW_FRAMES frames in,
 /// PLANE_COUNT planes of WINDOW_FRAMES frames out, in STEM_ORDER, each L then
 /// R. Passthrough stands in for the model here and nowhere else.
 func separate(_ left: [Float], _ right: [Float]) -> [[Float]] {
-    (0..<PLANE_COUNT).map { plane in
-        let gain = PASSTHROUGH_GAINS[plane / 2]
-        return (plane % 2 == 0 ? left : right).map { gain * $0 }
+    guard let separator else {
+        return (0..<PLANE_COUNT).map { plane in
+            let gain = PASSTHROUGH_GAINS[plane / 2]
+            return (plane % 2 == 0 ? left : right).map { gain * $0 }
+        }
+    }
+    do {
+        return try separator.separate(left, right)
+    } catch {
+        // Not skipped: a window with no stems would leave a hole the frame
+        // clock cannot see, and every stem after it out of step.
+        fail("model", error.localizedDescription)
     }
 }
 
@@ -312,10 +402,20 @@ func milliseconds(since startNs: UInt64) -> Double {
     Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1e6
 }
 
-/// The model's first window pays its GPU compile, so D is measured on windows
-/// of silence before any audio, and `ready` carries every timing.
-func warmUp(windows: Int) {
+/// Loads the model, then times windows of silence: the model's first window
+/// pays its GPU compile, so D is measured on these before any audio, and
+/// `ready` carries every timing. All of it on the compute queue, so stdin goes
+/// on being read while a 405 MB model compiles, and windows cut meanwhile
+/// wait their turn behind it.
+func loadAndWarmUp(modelDirectory: String?, windows: Int) {
     compute.async {
+        if let modelDirectory {
+            do {
+                separator = try Separator(directory: modelDirectory)
+            } catch {
+                fail("model", error.localizedDescription)
+            }
+        }
         let silence = [Float](repeating: 0, count: WINDOW_FRAMES)
         var timingsMs: [Double] = []
         for _ in 0..<windows {
@@ -613,9 +713,12 @@ func serve() -> Never {
                 fail("protocol", "AUDIO carries \(length) bytes, not a start frame and whole stereo float32 frames")
             }
             let frames = (length - 8) / 8
-            // loadUnaligned: the samples sit 13 bytes into the frame, and a
-            // plain Float load needs 4-byte alignment. Host order is
-            // little-endian on both Apple architectures.
+            // One sample at a time, not memcpy into a new [Float]: a zero-frame
+            // AUDIO frame is legal, and the empty array it makes is allowed a
+            // nil base address, which the memcpy's baseAddress! would trap on.
+            // Unaligned because a byte array promises a Float nothing about
+            // alignment. Host order is little-endian on both Apple
+            // architectures.
             let (left, right) = payload.withUnsafeBytes { raw in
                 ((0..<frames).map { raw.loadUnaligned(fromByteOffset: 8 + 8 * $0, as: Float.self) },
                  (0..<frames).map { raw.loadUnaligned(fromByteOffset: 12 + 8 * $0, as: Float.self) })
@@ -673,8 +776,7 @@ while argumentIndex < arguments.count {
     argumentIndex += 1
 }
 guard passthrough != (modelDirectory != nil) else { fail("protocol", usage) }
-if modelDirectory != nil { fail("model", "not implemented") }
 
-warmUp(windows: warmupWindows)
+loadAndWarmUp(modelDirectory: modelDirectory, windows: warmupWindows)
 serve()
 #endif

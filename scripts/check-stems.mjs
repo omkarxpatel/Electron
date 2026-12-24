@@ -9,6 +9,7 @@
  *
  *   A  import-free modules, compiled standalone with tsc and run under node
  *   B  avstems --passthrough over stdin and stdout
+ *   C  avstems with the real model on Apple Loops mixes
  *   E  the model download under node, and the helper supervisor in real Electron main
  *
  *   npm run check:stems -- [--only A,C] [--model-dir <dir>] [--fetch-model]
@@ -20,8 +21,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // ── Arguments ─────────────────────────────────────────────────────────────
@@ -288,6 +289,9 @@ const SIGNAL_AMPLITUDES = [0.2, 0.15, 0.1, 0.05, 0.02];
 const BLOCK_FRAMES = 2048;
 const STEP_S = 0.5;
 const QUIET_MS = 100;
+/** A helper that never pauses for QUIET_MS would otherwise hang part B
+ *  instead of failing it. */
+const QUIET_TIMEOUT_MS = 10000;
 const EXIT_WITHIN_MS = 2000;
 /** A write the helper does not take within this has stopped reading stdin. */
 const SEND_TIMEOUT_MS = 5000;
@@ -393,11 +397,11 @@ function frameReader(onFrame) {
   };
 }
 
-/** Every helper part B starts, so a failed assertion cannot leave one running. */
+/** Every helper parts B and C start, so a failed assertion cannot leave one running. */
 const helpers = new Set();
 
-function startHelper() {
-  const child = spawn(AVSTEMS, ['run', '--passthrough'], { stdio: ['pipe', 'pipe', 'pipe'] });
+function startHelper(args = ['run', '--passthrough']) {
+  const child = spawn(AVSTEMS, args, { stdio: ['pipe', 'pipe', 'pipe'] });
   const h = { child, frames: [], lastOutputMs: performance.now(), exit: null, closed: false, error: null, stderr: '' };
   helpers.add(h);
   h.exited = new Promise((resolve) => {
@@ -424,7 +428,12 @@ function startHelper() {
   child.stderr.on('data', (data) => {
     h.stderr += data;
   });
-  const read = frameReader((type, body) => h.frames.push(decodeFrame(type, body)));
+  // Stamped on arrival: part C's keeps-up compares it with when the audio went.
+  const read = frameReader((type, body) => {
+    const frame = decodeFrame(type, body);
+    frame.atMs = performance.now();
+    h.frames.push(frame);
+  });
   child.stdout.on('data', (chunk) => {
     h.lastOutputMs = performance.now();
     read(chunk);
@@ -470,8 +479,10 @@ function send(h, frame) {
 async function quiet(h) {
   const since = performance.now();
   for (;;) {
-    const idleMs = performance.now() - Math.max(h.lastOutputMs, since);
+    const now = performance.now();
+    const idleMs = now - Math.max(h.lastOutputMs, since);
     if (idleMs >= QUIET_MS || h.closed) return;
+    if (now - since >= QUIET_TIMEOUT_MS) fail(`the helper never paused for ${QUIET_MS} ms in ${QUIET_TIMEOUT_MS} ms`);
     await sleep(QUIET_MS - idleMs);
   }
 }
@@ -622,6 +633,38 @@ async function resetStartsNewTimeline() {
   });
 }
 
+/** A passthrough window took 1.4 ms on an M5, so a warm-up this long holds
+ *  the compute queue for about 1.4 s, while both generations go out in under
+ *  20 ms: generation 1's windows are cut, and the RESET and generation 2
+ *  land, while those windows still wait behind it. */
+const STALE_WARMUP_WINDOWS = 1000;
+
+/** reset-starts-new-timeline cannot see a missing drop: windows run in order,
+ *  so generation 1's always land before generation 2's either way. Here they
+ *  are still queued when the RESET lands, so only the epoch checks keep
+ *  them out. */
+async function resetDropsStaleWindows() {
+  const first = makeSignal(48000, 5, (j) => j);
+  const second = makeSignal(44100, 6, (j) => 2 * j);
+  const h = startHelper(['run', '--passthrough', '--warmup', String(STALE_WARMUP_WINDOWS)]);
+  await test('reset-drops-stale-windows', async () => {
+    await send(h, resetFrame(48000, 1));
+    await sendSignal(h, first, 48000, ORIGIN_FRAME, 1);
+    await send(h, resetFrame(44100, 2));
+    await sendSignal(h, second, 44100, 0, 2);
+    // A warm-up that ended first would have run generation 1's windows
+    // before the RESET, and the test would pass without dropping anything.
+    if (statuses(h).length > 0) fail(`the warm-up ended before generation 2 was sent, so nothing was left queued: ${JSON.stringify(statuses(h)[0])}`);
+    await ready(h);
+    await quiet(h);
+    await finish(h);
+    const stale = stemsOf(h, 1);
+    if (stale.length > 0) fail(`generation 1 wrote ${stale.length} STEMS frames after the RESET, the first from frame ${stale[0].start - ORIGIN_FRAME}`);
+    expectTiling(stemsOf(h, 2), 0);
+    expectExact(stemsOf(h, 2), second, 0, 1e-6);
+  });
+}
+
 async function refused(name, frames) {
   const h = startHelper();
   await test(name, async () => {
@@ -652,23 +695,354 @@ async function exitsOn(name, stop, expectedCode) {
   });
 }
 
+/** A failed assertion leaves its helper running. SIGTERM only: CLAUDE.md
+ *  forbids SIGKILL on helpers, and these need nothing more. */
+async function stopHelpers() {
+  const left = [...helpers].filter((h) => !h.closed);
+  for (const h of left) h.child.kill('SIGTERM');
+  await Promise.race([Promise.all(left.map((h) => h.done)), sleep(EXIT_WITHIN_MS)]);
+}
+
 async function partB() {
   current = 'setup';
   if (!existsSync(AVSTEMS)) fail(`${AVSTEMS} is missing; run: bash scripts/build-helper.sh`);
   try {
     for (const rate of [44100, 48000, 96000]) await passthroughAt(rate);
     await resetStartsNewTimeline();
+    await resetDropsStaleWindows();
     await refused('audio-before-reset-is-refused', [audioFrame(0, new Float32Array(BLOCK_FRAMES * 2))]);
     const block = new Float32Array(BLOCK_FRAMES * 2);
     await refused('gap-is-refused', [resetFrame(48000, 1), audioFrame(0, block), audioFrame(BLOCK_FRAMES + 128, block)]);
     await exitsOn('exits-on-eof', (h) => h.child.stdin.end(), 0);
     await exitsOn('exits-on-sigterm', (h) => h.child.kill('SIGTERM'));
   } finally {
-    // A failed assertion leaves its helper running. SIGTERM only: CLAUDE.md
-    // forbids SIGKILL on helpers, and this one needs nothing more.
-    const left = [...helpers].filter((h) => !h.closed);
-    for (const h of left) h.child.kill('SIGTERM');
-    await Promise.race([Promise.all(left.map((h) => h.done)), sleep(EXIT_WITHIN_MS)]);
+    await stopHelpers();
+  }
+}
+
+// ── Part C: avstems with the real model ───────────────────────────────────
+//
+// The spec's benchmark, rebuilt: mixes made from Apple Loops, so the true
+// parts are known exactly, separated by HT-Demucs through the helper's own
+// windowing, crossfades and resampling. Scores have to land within 1 dB of
+// the benchmark's chosen-layout row, not on it: the AAC loops do not decode
+// bit-identically twice. The model runs on the GPU; no audio device is
+// opened, and the decoded loops in the temp dir are Apple's material, not
+// captured audio.
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
+const ESBUILD = join(REPO_ROOT, 'node_modules/.bin/esbuild');
+
+/** Where --fetch-model puts the model: the check's own, never the app's. */
+const MODEL_CACHE_DIR = join(homedir(), 'Library/Caches/av-stems-check/htdemucs');
+/** Where the app downloads it. userData is named after productName, "Electron". */
+const APP_MODEL_DIR = join(homedir(), 'Library/Application Support/Electron/models/htdemucs');
+const MODEL_FILES = ['htdemucs.mlmodelc', 'htdemucs.mlpackage'];
+const LOOPS_DIR = '/Library/Audio/Apple Loops/Apple';
+/** The spec's benchmark table, loop and gain. "Other" is the guitar plus the clav. */
+const LOOPS = {
+  drums: ['09 Disco Funk/Down With It Beat 01.caf', 0.8],
+  bass: ['09 Disco Funk/Down With It Slap Bass 01.caf', 0.9],
+  guitar: ['09 Disco Funk/Down With It Funk Guitar 01.caf', 0.6],
+  clav: ['09 Disco Funk/Down With It Synth Clav.caf', 0.5],
+  talkbox: ['09 Disco Funk/Down With It Vox Synth.caf', 0.9],
+  gospel: ['Apple Loops for GarageBand/Gospel Improv 01.caf', 0.9],
+};
+const MIX_S = 40;
+const MIX_PEAK = 0.9;
+/** The benchmark's span: the whole mix except its first and last 7.8 s. */
+const SCORE_FROM_S = 7.8;
+const SCORE_TO_S = 32.2;
+/** The benchmark's chosen-layout row, in STEM_ORDER. */
+const BENCHMARK_SDR_DB = { gospel: [11.64, 9.87, 4.99, 13.16], talkbox: [11.88, 9.7, 0.78, 0.08] };
+const SDR_TOLERANCE_DB = 1.0;
+const SEAM_WINDOW_S = 0.5;
+const SEAM_TOLERANCE_DB = 1.0;
+const RECONSTRUCT_MIN_DB = 10;
+const MODEL_WARMUP_WINDOWS = 4;
+// The helper's layout (avstems.swift), in 44.1 kHz frames.
+const SEPARATION_RATE_HZ = 44100;
+const HOP_FRAMES = 88200;
+const REGION_OFFSET_FRAMES = 66150;
+const PLATEAU_HALF_FRAMES = 33075;
+/** More than the output converter ever keeps back: at most 35 frames,
+ *  measured (avstems.swift, Resampler). */
+const RESAMPLER_HOLDBACK_FRAMES = 64;
+/** A first run compiles the .mlpackage, then the GPU kernels: the spike's very
+ *  first window took 12.9 s on its own. */
+const MODEL_READY_TIMEOUT_MS = 300000;
+/** From a timeline's last AUDIO. 20 windows at 1.5 s, the most one may take,
+ *  come to 30 s. */
+const STEMS_TIMEOUT_MS = 60000;
+
+/** Bundles a TypeScript module for plain node and imports it. */
+async function importBundle(work, source) {
+  const out = join(work, `${basename(source, '.ts')}.mjs`);
+  execFileSync(ESBUILD, [join(REPO_ROOT, source), '--bundle', '--platform=node', '--format=esm', `--outfile=${out}`], { stdio: 'pipe' });
+  return import(pathToFileURL(out).href);
+}
+
+/** The app's own download code, pointed at the pinned Hugging Face original
+ *  and the same sha256, into the check's cache. */
+async function fetchModel(work) {
+  const { ensureStemsModel, MODEL_SOURCE_URL, MODEL_SHA256, MODEL_BYTES } = await importBundle(work, 'electron/stemsModel.ts');
+  console.log(`fetching the model (${Math.round(MODEL_BYTES / 1e6)} MB) into ${MODEL_CACHE_DIR}`);
+  const startMs = performance.now();
+  await ensureStemsModel({
+    dir: MODEL_CACHE_DIR,
+    url: MODEL_SOURCE_URL,
+    sha256: MODEL_SHA256,
+    bytes: MODEL_BYTES,
+    fetchImpl: fetch,
+    signal: new AbortController().signal,
+    onProgress: () => {},
+  });
+  console.log(`model ready in ${((performance.now() - startMs) / 1000).toFixed(1)} s`);
+}
+
+/** The first directory holding the model, compiled or not. */
+function findModel() {
+  const dirs = [options.modelDir, process.env.STEMS_MODEL_DIR, MODEL_CACHE_DIR, APP_MODEL_DIR].filter(Boolean);
+  const found = dirs.find((dir) => MODEL_FILES.some((name) => existsSync(join(dir, name))));
+  if (!found) fail('part C needs the model: rerun with --fetch-model (downloads 287 MB) or --model-dir <dir>');
+  return resolve(found);
+}
+
+/** The samples of a WAV afconvert wrote as LEF32: its data chunk, interleaved L,R. */
+function readWavData(path) {
+  const file = readFileSync(path);
+  for (let at = 12; at + 8 <= file.length; ) {
+    const size = file.readUInt32LE(at + 4);
+    if (file.toString('latin1', at, at + 4) === 'data') {
+      // Copied out: a Float32Array needs 4-byte alignment.
+      return new Float32Array(file.buffer.slice(file.byteOffset + at + 8, file.byteOffset + at + 8 + size));
+    }
+    at += 8 + size + (size & 1);
+  }
+  fail(`${path} has no data chunk`);
+}
+
+/** Decodes loops at `rate` the benchmark's way, afconvert straight to the rate. */
+function decodeLoops(work, rate, names) {
+  const dir = join(work, String(rate));
+  mkdirSync(dir);
+  const loops = {};
+  for (const name of names) {
+    const loop = join(LOOPS_DIR, LOOPS[name][0]);
+    if (!existsSync(loop)) fail(`${loop} is missing: part C builds its mixes from Apple's loops`);
+    const wav = join(dir, `${name}.wav`);
+    execFileSync('afconvert', ['-f', 'WAVE', '-d', `LEF32@${rate}`, '-c', '2', loop, wav], { stdio: 'pipe' });
+    loops[name] = readWavData(wav);
+  }
+  return loops;
+}
+
+/** A loop tiled to `frames` and scaled by `gain`. */
+function tile(loop, frames, gain) {
+  const loopFrames = loop.length / 2;
+  const out = new Float32Array(frames * 2);
+  for (let n = 0; n < frames; n++) {
+    const m = n % loopFrames;
+    out[2 * n] = loop[2 * m] * gain;
+    out[2 * n + 1] = loop[2 * m + 1] * gain;
+  }
+  return out;
+}
+
+/** Drums, bass, other and `vocals`, then one common factor on all of them so
+ *  the mix peaks at MIX_PEAK. Parts and mix are interleaved L,R. */
+function buildMix(loops, rate, vocals) {
+  const frames = MIX_S * rate;
+  const part = (name) => tile(loops[name], frames, LOOPS[name][1]);
+  const clav = part('clav');
+  const parts = [part('drums'), part('bass'), part('guitar').map((x, k) => x + clav[k]), part(vocals)];
+  const mix = parts[0].map((x, k) => x + parts[1][k] + parts[2][k] + parts[3][k]);
+  const scale = MIX_PEAK / mix.reduce((peak, x) => Math.max(peak, Math.abs(x)), 0);
+  return { mix: mix.map((x) => x * scale), parts: parts.map((p) => p.map((x) => x * scale)) };
+}
+
+/** Sends `signal` in BLOCK_FRAMES-frame AUDIO frames, each when its last frame
+ *  would have been captured, and returns when each one went. */
+async function sendPaced(h, signal, rate, origin) {
+  const sends = [];
+  const total = signal.length / 2;
+  const startMs = performance.now();
+  for (let sent = 0; sent < total; ) {
+    const n = Math.min(BLOCK_FRAMES, total - sent);
+    const waitMs = startMs + ((sent + n) / rate) * 1000 - performance.now();
+    if (waitMs > 0) await sleep(waitMs);
+    // Writes to a dead helper still call back (its EPIPE is swallowed), so
+    // without this the loop would run out its 40 s before anything noticed.
+    if (h.closed) fail(`the helper ${describeEnd(h)} during the paced run`);
+    sends.push({ start: origin + sent, frames: n, atMs: performance.now() });
+    await send(h, audioFrame(origin + sent, signal.subarray(2 * sent, 2 * (sent + n))));
+    sent += n;
+  }
+  return sends;
+}
+
+/** Where a mix's stems end, counted from its origin, once every window its
+ *  input completes has run. Window w runs once input reaches w·H at 44.1 kHz
+ *  and makes frames final up to w·H − d + a, so 40 s, exactly 20 hops, ends
+ *  at 39.25 s. Resampled, the input converter holds back the last few frames,
+ *  so window 20 never runs (37.25 s), and the output converter keeps a few. */
+function finalStemsEnd(rate) {
+  const resampled = rate !== SEPARATION_RATE_HZ;
+  const windows = (MIX_S * SEPARATION_RATE_HZ) / HOP_FRAMES - (resampled ? 1 : 0);
+  const end = windows * HOP_FRAMES - REGION_OFFSET_FRAMES + PLATEAU_HALF_FRAMES;
+  return resampled ? Math.floor((end * rate) / SEPARATION_RATE_HZ) - RESAMPLER_HOLDBACK_FRAMES : end;
+}
+
+function stemsEnd(h, generation) {
+  const last = stemsOf(h, generation).at(-1);
+  return last ? last.start + last.frames - ORIGIN_FRAME : 0;
+}
+
+/** One generation's STEMS frames as interleaved L,R per part, on the mix's frame indices. */
+function assembleStems(stems, frames) {
+  const parts = STEM_NAMES.map(() => new Float32Array(frames * 2));
+  for (const s of stems) {
+    for (let j = 0; j < s.frames; j++) {
+      const n = s.start - ORIGIN_FRAME + j;
+      for (let i = 0; i < 4; i++) {
+        parts[i][2 * n] = s.planes[2 * i * s.frames + j];
+        parts[i][2 * n + 1] = s.planes[(2 * i + 1) * s.frames + j];
+      }
+    }
+  }
+  return parts;
+}
+
+/** 10·log10(Σs² / Σ(s − ŝ)²) over frames [from, to), both channels in one sum. */
+function sdr(truth, estimate, from, to) {
+  let signal = 0;
+  let error = 0;
+  for (let k = 2 * from; k < 2 * to; k++) {
+    signal += truth[k] ** 2;
+    error += (truth[k] - estimate[k]) ** 2;
+  }
+  return 10 * Math.log10(signal / error);
+}
+
+async function partC() {
+  current = 'setup';
+  if (!existsSync(AVSTEMS)) fail(`${AVSTEMS} is missing; run: bash scripts/build-helper.sh`);
+  const work = mkdtempSync(join(tmpdir(), 'stems-check-c-'));
+  try {
+    if (options.fetchModel) {
+      current = 'fetch-model';
+      await fetchModel(work);
+      current = 'setup';
+    }
+    const modelDir = findModel();
+    // Bundled here, not taken from part A's output, so --only C stands alone.
+    const { computeStemsDelay, delayFrames } = await importBundle(work, 'src/audio/stemsTiming.ts');
+    const at44 = decodeLoops(work, 44100, ['drums', 'bass', 'guitar', 'clav', 'talkbox', 'gospel']);
+    const at48 = decodeLoops(work, 48000, ['drums', 'bass', 'guitar', 'clav', 'gospel']);
+    const timelines = [
+      { id: 'gospel-44k', rate: 44100, paced: false, expected: BENCHMARK_SDR_DB.gospel, ...buildMix(at44, 44100, 'gospel') },
+      { id: 'talkbox-44k', rate: 44100, paced: false, expected: BENCHMARK_SDR_DB.talkbox, ...buildMix(at44, 44100, 'talkbox') },
+      { id: 'gospel-48k', rate: 48000, paced: true, expected: BENCHMARK_SDR_DB.gospel, ...buildMix(at48, 48000, 'gospel') },
+    ];
+    console.log(`model: ${modelDir}`);
+    const h = startHelper(['run', '--model', modelDir, '--warmup', String(MODEL_WARMUP_WINDOWS)]);
+
+    let delay;
+    await test('ready-reported', async () => {
+      await waitUntil(h, () => statuses(h).length > 0, 'a STATUS', MODEL_READY_TIMEOUT_MS);
+      const first = statuses(h)[0];
+      const ok = first.ready === true && Array.isArray(first.warmupMs) && first.warmupMs.length === MODEL_WARMUP_WINDOWS
+        && first.warmupMs.every((ms) => Number.isFinite(ms) && ms >= 0);
+      if (!ok) fail(`the first STATUS was ${JSON.stringify(first)}`);
+      delay = computeStemsDelay(first.warmupMs);
+      if (delay.kind !== 'ok') fail(`computeStemsDelay(${show(first.warmupMs)}) is ${show(delay)}`);
+      console.log(`warm-up: ${first.warmupMs.map((ms) => ms.toFixed(0)).join(', ')} ms; D = ${delay.delayS.toFixed(3)} s`);
+    });
+
+    await test('streaming', async () => {
+      for (const [i, t] of timelines.entries()) {
+        t.generation = i + 1;
+        await send(h, resetFrame(t.rate, t.generation));
+        if (t.paced) t.sends = await sendPaced(h, t.mix, t.rate, ORIGIN_FRAME);
+        else await sendSignal(h, t.mix, t.rate, ORIGIN_FRAME, t.generation);
+        // The next RESET drops whatever is still queued, so every window
+        // this input completes has to be in first.
+        const target = finalStemsEnd(t.rate);
+        await waitUntil(h, () => stemsEnd(h, t.generation) >= target, `${t.id} stems through frame ${target}`, STEMS_TIMEOUT_MS);
+      }
+      await finish(h);
+    });
+    for (const t of timelines) test(`contiguous (${t.id})`, () => expectTiling(stemsOf(h, t.generation), ORIGIN_FRAME));
+
+    // Every number first, so that a failed assertion still shows them all.
+    for (const t of timelines) {
+      t.stems = assembleStems(stemsOf(h, t.generation), t.mix.length / 2);
+      t.from = Math.round(SCORE_FROM_S * t.rate);
+      t.to = Math.round(SCORE_TO_S * t.rate);
+      t.sdr = t.parts.map((truth, i) => sdr(truth, t.stems[i], t.from, t.to));
+    }
+    const windowMs = statuses(h).filter((s) => typeof s.window === 'number').map((s) => s.ms).sort((a, b) => a - b);
+    const meanMs = windowMs.reduce((sum, ms) => sum + ms, 0) / windowMs.length;
+    const p95Ms = windowMs[Math.min(windowMs.length - 1, Math.floor(windowMs.length * 0.95))];
+
+    // Seams, on gospel at 44.1 kHz: window w hands over to window w + 1 half
+    // a hop after its region's centre, at w·88200 − 22050, and the midpoint
+    // between two handovers is the next region's centre.
+    const gospel = timelines[0];
+    const half = Math.round((SEAM_WINDOW_S * gospel.rate) / 2);
+    const centres = (offset) => {
+      const found = [];
+      for (let w = 1; ; w++) {
+        const c = w * HOP_FRAMES - REGION_OFFSET_FRAMES + offset;
+        if (c + half > gospel.to) return found;
+        if (c - half >= gospel.from) found.push(c);
+      }
+    };
+    const boundaries = centres(HOP_FRAMES / 2);
+    const midways = centres(HOP_FRAMES);
+    const meanSdr = (i, at) => at.reduce((sum, c) => sum + sdr(gospel.parts[i], gospel.stems[i], c - half, c + half), 0) / at.length;
+    const seams = STEM_NAMES.map((_, i) => ({ boundary: meanSdr(i, boundaries), midway: meanSdr(i, midways) }));
+    const sum = gospel.stems[0].map((x, k) => x + gospel.stems[1][k] + gospel.stems[2][k] + gospel.stems[3][k]);
+    const reconstructDb = sdr(gospel.mix, sum, gospel.from, gospel.to);
+
+    const paced = timelines[2];
+    const delayMs = (delayFrames(delay.delayS, paced.rate) / paced.rate) * 1000;
+    current = 'keeps-up';
+    let latest = null;
+    for (const s of stemsOf(h, paced.generation)) {
+      const sent = paced.sends.find((e) => s.start >= e.start && s.start < e.start + e.frames);
+      if (!sent) fail(`a STEMS frame starts at frame ${s.start - ORIGIN_FRAME}, which was never sent`);
+      const lateMs = s.atMs - (sent.atMs + delayMs);
+      if (!latest || lateMs > latest.lateMs) latest = { lateMs, frame: s.start - ORIGIN_FRAME };
+    }
+
+    console.log(`windows: mean ${meanMs.toFixed(0)} ms, p95 ${p95Ms.toFixed(0)} ms over ${windowMs.length}`);
+    for (const t of timelines) console.log(`sdr-${t.id}: ${STEM_NAMES.map((name, i) => `${name} ${t.sdr[i].toFixed(2)}`).join(', ')} dB`);
+    console.log(`seam-free, across ${boundaries.length} crossfades / between them: ${STEM_NAMES.map((name, i) => `${name} ${seams[i].boundary.toFixed(2)} / ${seams[i].midway.toFixed(2)}`).join(', ')} dB`);
+    console.log(`reconstructs: ${reconstructDb.toFixed(2)} dB`);
+    console.log(`keeps-up: the closest STEMS frame came ${(-latest.lateMs).toFixed(0)} ms inside D (${delayMs.toFixed(0)} ms)`);
+
+    for (const t of timelines) {
+      test(`sdr-${t.id}`, () => {
+        t.sdr.forEach((db, i) => {
+          if (!(Math.abs(db - t.expected[i]) <= SDR_TOLERANCE_DB)) fail(`${STEM_NAMES[i]} scored ${db.toFixed(2)} dB, expected ${t.expected[i]} +/- ${SDR_TOLERANCE_DB}`);
+        });
+      });
+    }
+    test('seam-free', () => {
+      seams.forEach(({ boundary, midway }, i) => {
+        if (!(boundary >= midway - SEAM_TOLERANCE_DB)) fail(`${STEM_NAMES[i]} scored ${boundary.toFixed(2)} dB across crossfades and ${midway.toFixed(2)} dB between them; limit ${SEAM_TOLERANCE_DB} dB lower`);
+      });
+    });
+    test('reconstructs', () => {
+      if (!(reconstructDb >= RECONSTRUCT_MIN_DB)) fail(`the stems sum to the mix within ${reconstructDb.toFixed(2)} dB; limit ${RECONSTRUCT_MIN_DB} dB`);
+    });
+    test('keeps-up', () => {
+      if (latest.lateMs > 0) fail(`the STEMS frame from frame ${latest.frame} arrived ${latest.lateMs.toFixed(0)} ms after its audio was sent plus D (${delayMs.toFixed(0)} ms)`);
+    });
+  } finally {
+    await stopHelpers();
+    rmSync(work, { recursive: true, force: true });
   }
 }
 
@@ -679,8 +1053,6 @@ async function partB() {
 // did-start-navigation), so it runs in Electron main against
 // `avstems run --passthrough`. Nothing here opens an audio device.
 
-const REPO_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
-const ESBUILD = join(REPO_ROOT, 'node_modules/.bin/esbuild');
 const ELECTRON_BIN = join(REPO_ROOT, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
 const ELECTRON_TIMEOUT_MS = 90000;
 
@@ -709,9 +1081,7 @@ function startModelServer(zip) {
 }
 
 async function partEDownload(work) {
-  const bundle = join(work, 'stemsModel.mjs');
-  execFileSync(ESBUILD, [join(REPO_ROOT, 'electron/stemsModel.ts'), '--bundle', '--platform=node', '--format=esm', `--outfile=${bundle}`], { stdio: 'pipe' });
-  const { ensureStemsModel } = await import(pathToFileURL(bundle).href);
+  const { ensureStemsModel } = await importBundle(work, 'electron/stemsModel.ts');
 
   // Zip the .mlpackage directory itself with --keepParent, so the archive's
   // top level is htdemucs.mlpackage/, the layout of the real model zip.
@@ -1089,7 +1459,7 @@ async function partE() {
 
 // ── Runner ────────────────────────────────────────────────────────────────
 
-const PARTS = { A: partA, B: partB, E: partE };
+const PARTS = { A: partA, B: partB, C: partC, E: partE };
 
 const selected = options.only ?? ALL_PARTS;
 const unknown = selected.filter((p) => !ALL_PARTS.includes(p));
