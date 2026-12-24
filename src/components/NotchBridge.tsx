@@ -25,7 +25,7 @@ interface Props {
 }
 
 export function NotchBridge({ albumPalette }: Props): null {
-  const { savedCurrent, togglePlay, next, previousOrRestart, seek, toggleShuffle, toggleSaveCurrent } =
+  const { savedCurrent, togglePlay, next, previousOrRestart, seek, toggleShuffle, toggleSaveCurrent, playback: live } =
     usePlayback();
   const { playback } = useHeardPlayback();
 
@@ -77,6 +77,9 @@ export function NotchBridge({ albumPalette }: Props): null {
       accent: albumPalette?.glowColor ?? null,
       ambient: albumPalette?.ambient ?? null,
       isPlaying: playback?.is_playing === true,
+      // Its own field rather than isPlaying read live: that would start and
+      // stop the panel's clock D before the sound does. See NotchState.
+      livePlaying: live?.is_playing === true,
       progressMs: playback?.progress_ms ?? 0,
       durationMs,
       shuffle: playback?.shuffle_state === true,
@@ -90,6 +93,7 @@ export function NotchBridge({ albumPalette }: Props): null {
     albumPalette?.glowColor,
     albumPalette?.ambient,
     playback?.is_playing,
+    live?.is_playing,
     playback?.progress_ms,
     playback?.shuffle_state,
     durationMs,

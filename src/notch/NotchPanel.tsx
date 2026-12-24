@@ -205,12 +205,13 @@ export function NotchPanel() {
                 >
                   <PrevIcon />
                 </button>
+                {/* Live, not heard: toggle decides from it. See NotchState. */}
                 <button
                   className="notch-btn notch-btn-play"
                   onClick={() => send({ kind: 'toggle' })}
-                  aria-label={state.isPlaying ? 'Pause' : 'Play'}
+                  aria-label={state.livePlaying ? 'Pause' : 'Play'}
                 >
-                  {state.isPlaying ? <PauseIcon /> : <PlayIcon />}
+                  {state.livePlaying ? <PauseIcon /> : <PlayIcon />}
                 </button>
                 <button
                   className="notch-btn"

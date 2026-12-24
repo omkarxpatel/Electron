@@ -237,6 +237,7 @@ const SCENES = [
         accent: '#e8913a',
         ambient: '#1d3b4a',
         isPlaying: true,
+        livePlaying: true,
         progressMs: 96000,
         durationMs: 202000,
         shuffle: true,
@@ -267,7 +268,7 @@ const SCENES = [
       // Change the tour's playlist step and this goes stale.
       ['notch:state', {
         title: 'Undertow', artist: 'Aster & Ives, Violet Hours', artUrl: COVERS[5] ?? NOTCH_ART,
-        accent: '#367c48', ambient: 'rgba(54, 124, 72, 0.18)', isPlaying: true,
+        accent: '#367c48', ambient: 'rgba(54, 124, 72, 0.18)', isPlaying: true, livePlaying: true,
         progressMs: 42000, durationMs: 296895, shuffle: false, saved: false,
         lyrics: [
           { time: 29, text: 'Hold the note a little longer' },
@@ -291,7 +292,7 @@ const SCENES = [
       ['notch:metrics', { menuBarHeight: 32 }],
       ['notch:state', {
         title: 'Paper Lanterns', artist: 'Violet Hours', artUrl: NOTCH_ART,
-        accent: '#e8913a', ambient: '#1d3b4a', isPlaying: true,
+        accent: '#e8913a', ambient: '#1d3b4a', isPlaying: true, livePlaying: true,
         progressMs: 96000, durationMs: 202000, shuffle: true, saved: true, lyrics: null,
       }],
       ['notch:expanded', false],

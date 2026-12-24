@@ -13,7 +13,7 @@ import { useHeardPlayback } from '../state/useHeardPlayback';
  *   ↓  transport commands from the tray's menu items
  */
 export function TrayBridge(): null {
-  const { togglePlay, next, previousOrRestart } = usePlayback();
+  const { togglePlay, next, previousOrRestart, playback: live } = usePlayback();
   // The tray title names the song being heard, not the one Spotify moved on to.
   const { playback } = useHeardPlayback();
 
@@ -37,7 +37,10 @@ export function TrayBridge(): null {
   const item = playback?.item ?? null;
   const title = item?.name ?? '';
   const artist = item?.artists.map((a) => a.name).join(', ') ?? '';
-  const isPlaying = playback?.is_playing === true;
+  // Live, as the player bar's icon is: the wording says what the item will
+  // do, and togglePlay decides from the live state. Read heard, it offered
+  // Pause for D after a pause made elsewhere, and choosing it resumed.
+  const isPlaying = live?.is_playing === true;
 
   useEffect(() => {
     window.api.tray.setNowPlaying(title ? { title, artist, isPlaying } : null);

@@ -245,7 +245,14 @@ export interface NotchState {
   accent: string | null;
   /** Second, cooler album colour for the ambient wash. */
   ambient: string | null;
+  /** Whether what is being heard is playing: D behind Spotify while Stems is
+   *  open, the same otherwise. Drives the panel's progress clock, its level
+   *  bars and main's idle hide. */
   isPlaying: boolean;
+  /** Spotify's own play state, for the play button, because toggle decides
+   *  from it. Shown from isPlaying, the button offered Pause for D after a
+   *  pause made elsewhere, and pressing it resumed playback. */
+  livePlaying: boolean;
   progressMs: number;
   durationMs: number;
   shuffle: boolean;

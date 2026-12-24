@@ -36,7 +36,13 @@ export interface NotchState {
   /** Second, cooler album colour. Gives the ambient wash somewhere to travel
    *  to; a one-colour gradient reads as a flat vignette. */
   ambient: string | null;
+  /** Whether what is being heard is playing: D behind Spotify while Stems is
+   *  open, the same otherwise. Drives the panel's clock, its level bars and
+   *  the idle hide here. */
   isPlaying: boolean;
+  /** Spotify's own play state, which the play button shows: toggle decides
+   *  from it. Ignored here. */
+  livePlaying: boolean;
   progressMs: number;
   durationMs: number;
   shuffle: boolean;
