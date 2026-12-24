@@ -9509,3 +9509,200 @@
   font-size: 11.5px;
   color: var(--accent-bright);
 }
+
+/* ── Stems screen ─────────────────────────────────────────────────────── */
+
+/* The screen replaces the chrome rather than covering it: leaving the top
+   bar, workspace and visualizer strip in the flow would put a full-height
+   workspace under a position:absolute screen, and the EQ and Spotify poll
+   would keep laying it out for nobody. The player bar stays. */
+.app[data-stems='true'] .topbar,
+.app[data-stems='true'] .main-area,
+.app[data-stems='true'] .viz-banner {
+  display: none;
+}
+
+.stems-screen {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  /* The lyric line sits at bottom: 132px of .app (see .immersive-lyrics), so
+     the content stops above it instead of running underneath. */
+  padding: 18px 24px 72px;
+  position: relative;
+  /* Below .settings-panel (z-index 10), as .immersive-controls is. */
+  z-index: 1;
+  -webkit-app-region: no-drag;
+}
+
+.stems-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-top: 6px;
+}
+
+.stems-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.stems-pill {
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.75);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Amber only when separation has fallen behind: it is the one state that
+   means the sound is not what the screen says it is. */
+.stems-pill[data-late='true'] {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.stems-controls {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.stems-body {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: 440px 1fr;
+  gap: 16px;
+  --stems-row-h: 56px;
+}
+
+.stems-rows {
+  display: grid;
+  grid-auto-rows: var(--stems-row-h);
+  gap: 8px;
+}
+
+.stems-row {
+  display: grid;
+  grid-template-columns: 84px 26px 26px 56px minmax(0, 1fr) 38px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+}
+
+.stems-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.stems-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--part);
+  flex: none;
+}
+
+.stems-toggle {
+  height: 24px;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.55);
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.stems-toggle:hover {
+  color: #fff;
+}
+
+.stems-toggle[aria-pressed='true'] {
+  color: #0b0b0e;
+  background: var(--part);
+  border-color: var(--part);
+}
+
+.stems-meter {
+  --level: 0;
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.stems-meter-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--part);
+  transform: scaleX(var(--level));
+  transform-origin: left center;
+}
+
+.stems-level {
+  width: 100%;
+  min-width: 0;
+  accent-color: var(--part);
+  cursor: pointer;
+}
+
+.stems-percent {
+  font-size: 11px;
+  text-align: right;
+  color: rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+/* One box beside the four rows, as tall as they are. The lanes are drawn
+   into it, so it must not size itself from its content. */
+.stems-lanes {
+  position: relative;
+  min-height: calc(var(--stems-row-h) * 4 + 8px * 3);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.stems-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 24px;
+  text-align: center;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.stems-overlay-detail {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.stems-spectrum {
+  flex: 1 1 auto;
+  min-height: 120px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}

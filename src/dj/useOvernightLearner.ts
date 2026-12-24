@@ -95,6 +95,7 @@ export interface LearnerDeps {
   onsetTapRef: { current: OnsetTap | null };
   loudnessTapRef: { current: LoudnessTap | null };
   inputLive: boolean;                       // !!audioSource.stream
+  stemsOpen: boolean;                       // the Stems screen delays what the capture hears
   live: boolean;                            // audioActive
   aiEnhance: boolean; setAiEnhance(on: boolean): void;
   rememberTracks: boolean; setRememberTracks(on: boolean): void;
@@ -604,6 +605,9 @@ function createRunner(
       if (state.kind !== 'idle' && state.kind !== 'done') return;
       if (!preflightDevice) return;
       const d = depsRef.current;
+      // The run steps through Spotify and measures the live capture, which
+      // Stems holds D behind.
+      if (d.stemsOpen) return;
       // A restore still set is the last run's, whose cleanup this Start
       // cancels: the settings now on may be the ones that run forced on, so
       // reading them would lose the user's own for good.

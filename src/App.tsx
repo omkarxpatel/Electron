@@ -22,7 +22,15 @@ import type { LiveMeasurement } from './components/DjPanel';
 import { useTrackMemory } from './state/trackMemory';
 import { useOvernightLearner } from './dj/useOvernightLearner';
 import { useAudioEngine } from './audio/useAudioEngine';
-import { STEMS_CLOSED, stemsDelayMs, stemsEngineDelayS, stemsReducer } from './audio/stemsMachine';
+import {
+  STEMS_CLOSED,
+  isStemsOpen,
+  stemsButtonState,
+  stemsDelayMs,
+  stemsEngineDelayS,
+  stemsReducer,
+} from './audio/stemsMachine';
+import { StemsScreen } from './components/StemsScreen';
 import { HeardPlaybackContext, useHeardPlaybackState } from './state/useHeardPlayback';
 import { useStemsSession } from './state/useStemsSession';
 import { useAudioOutput } from './audio/useAudioOutput';
@@ -235,8 +243,11 @@ function AppContent() {
     captureCompensationDb,
     stemsEngineDelayS(stems),
   );
-  // Task 9 binds the result; noUnusedLocals forbids a binding nothing reads.
-  useStemsSession(stems, dispatchStems, stemsPlayerState);
+  const stemsSession = useStemsSession(stems, dispatchStems, stemsPlayerState);
+  const stemsOpen = isStemsOpen(stems);
+  // SpotifySection owns the Auto DJ session; the Stems button needs to know
+  // when it is on, because the two cannot run together.
+  const [autoDjOn, setAutoDjOn] = useState(false);
   // A device coming or going can leave the capture live, unmuted and silent —
   // no event fires, so neither watchdog in useAudioSource sees it and the
   // input has to be picked again by hand. Needs the analyser to tell silence
@@ -297,6 +308,7 @@ function AppContent() {
     onsetTapRef,
     loudnessTapRef,
     inputLive: !!audioSource.stream,
+    stemsOpen,
     live: audioActive,
     aiEnhance: eq.state.aiEnhance,
     setAiEnhance: eq.setAiEnhance,
@@ -349,8 +361,10 @@ function AppContent() {
       transitionRef,
       learner,
       atWork,
+      stemsOpen,
+      onAutoDjChange: setAutoDjOn,
     }),
-    [liveMeasurement, trackMemory.recall, audioActive, duckGainRef, voiceGainRef, transitionRef, learner, atWork],
+    [liveMeasurement, trackMemory.recall, audioActive, duckGainRef, voiceGainRef, transitionRef, learner, atWork, stemsOpen],
   );
   // A run counts as activity even while its input is lost and nothing is
   // audible: a silent update restarting the app mid-run would end the night.
@@ -418,6 +432,19 @@ function AppContent() {
   const [djStage, setDjStage] = useState(false);
   const chromePeek = useChromePeek(djStage);
   const showPlayerBar = library.authed && !djStage;
+  const stemsButton = stemsButtonState({
+    supported: window.api.stems.supported,
+    hasInput: hasSource,
+    live: playthrough,
+    learnerActive,
+    autoDjOn,
+  });
+  // The DJ stage hides the top bar this button lives in, and would sit under
+  // the Stems screen, so it is left first.
+  const handleOpenStems = useCallback((): void => {
+    setDjStage(false);
+    stemsSession.open();
+  }, [stemsSession.open]);
   /** The visualizer strip above the player bar. One value drives both the
    *  render and `data-viz-strip`, because the Spotify overlay is positioned
    *  to clear the strip and has to know when it isn't there. */
@@ -471,21 +498,24 @@ function AppContent() {
     return { accent: accentColor, themeStyle: style };
   }, [effectivePalette]);
 
-  // Esc leaves visuals-only mode. Registered only while immersive so we
-  // don't add a global key listener for a mode that is usually off, and so
-  // Esc keeps its normal meaning (closing the settings panel) otherwise.
+  // Esc leaves visuals-only mode or the Stems screen. Registered only while
+  // one is up so we don't add a global key listener for a mode that is
+  // usually off, and so Esc keeps its normal meaning (closing the settings
+  // panel) otherwise.
+  const closeStems = stemsSession.close;
   useEffect(() => {
-    if (!settings.immersive) return;
+    if (!settings.immersive && !stemsOpen) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return;
       // One Esc should undo one thing. With the drawer open, Esc closes it
-      // and stays immersive; a second Esc leaves immersive.
+      // and stays put; then Stems exits; then visuals-only mode.
       if (panelOpen) setPanelOpen(false);
+      else if (stemsOpen) closeStems();
       else update('immersive', false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [settings.immersive, panelOpen, update]);
+  }, [settings.immersive, stemsOpen, panelOpen, update, closeStems]);
 
   /* Whether the pointer has sat still over the visuals long enough to hide.
    * VisualizerBanner owns when this flips — it owns the pointer events — but
@@ -559,6 +589,7 @@ function AppContent() {
     <div
       className="app"
       data-immersive={settings.immersive ? 'true' : 'false'}
+      data-stems={stemsOpen ? 'true' : 'false'}
       data-right-collapsed={rightCollapsed ? 'true' : 'false'}
       data-viz-strip={showVizStrip ? 'true' : 'false'}
       data-dj-stage={djStage ? 'true' : 'false'}
@@ -589,6 +620,8 @@ function AppContent() {
         panelOpen={panelOpen}
         onTogglePanel={handleTogglePanel}
         onEnterImmersive={handleEnterImmersive}
+        stems={stemsButton}
+        onOpenStems={handleOpenStems}
       />
 
       <main className={`main-area ${showPlayerBar ? 'has-player-bar' : ''}`}>
@@ -635,7 +668,7 @@ function AppContent() {
               baselineRef={baselineRef}
               // Visual only (curve halo, activity bars, meters); AI Enhance
               // does not read it, so the sound is the same either way.
-              active={isActive && !reducedInBackground}
+              active={isActive && !reducedInBackground && !stemsOpen}
               playthrough={playthrough}
               togglePlaythrough={handleTogglePlaythrough}
               hasSource={hasSource}
@@ -667,11 +700,22 @@ function AppContent() {
           analyserL={visualAnalyserL}
           analyserR={visualAnalyserR}
           settings={resolved}
-          active={isActive}
+          active={isActive && !stemsOpen}
           paletteOverride={albumPalette}
           quality={visualizerKnobs}
           onCursorIdleChange={setCursorIdle}
         />
+        </SectionBoundary>
+      )}
+
+      {stemsOpen && (
+        <SectionBoundary label="Stems screen">
+          <StemsScreen
+            session={stemsSession}
+            active={isActive}
+            panelOpen={panelOpen}
+            onTogglePanel={handleTogglePanel}
+          />
         </SectionBoundary>
       )}
 
@@ -696,7 +740,7 @@ function AppContent() {
         onSignOutSpotify={library.signOut}
       />
 
-      {settings.immersive && settings.showLyrics && <ImmersiveLyrics active={isActive} />}
+      {(settings.immersive || stemsOpen) && settings.showLyrics && <ImmersiveLyrics active={isActive} />}
 
       {settings.immersive && (
         <div className="immersive-controls">

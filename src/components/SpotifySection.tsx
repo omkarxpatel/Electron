@@ -28,6 +28,10 @@ export interface DjBridge {
   voiceGainRef: { current: GainNode | null };
   transitionRef: { current: TransitionNodes | null };
   learner: OvernightLearner;
+  /** The Stems screen is open: Auto DJ may not start. */
+  stemsOpen: boolean;
+  /** Auto DJ went on or off, for the Stems button's disabled state. */
+  onAutoDjChange: (on: boolean) => void;
   /** What the DJ view's "AI at work" card reads. */
   atWork: AtWorkSources;
 }
@@ -120,12 +124,15 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
     voiceGainRef: dj.voiceGainRef,
     transitionRef: dj.transitionRef,
     learner: dj.learner,
+    stemsOpen: dj.stemsOpen,
   });
   const mixLatched = anyLatched(djSession.mix.state);
   const mixLatchedRef = useRef(false);
   mixLatchedRef.current = mixLatched;
   const releaseMix = djSession.mix.releaseAll;
   const autoDjOn = djSession.auto.on;
+  const onAutoDjChange = dj.onAutoDjChange;
+  useEffect(() => onAutoDjChange(autoDjOn), [autoDjOn, onAutoDjChange]);
   /** Uri of whatever the player is playing FROM, so the library can mark that
    *  tile. Memoised on the uri rather than read straight off `playback`: the
    *  library grid is memo'd, and handing it a value that changes on every

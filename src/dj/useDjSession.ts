@@ -488,8 +488,11 @@ export function useDjSession(options: {
   voiceGainRef: { current: GainNode | null };
   transitionRef: { current: TransitionNodes | null };
   learner: OvernightLearner;
+  /** Stems delays what is heard by D, and Auto DJ schedules its transitions
+   *  and voice from live playback, so they would land D early. */
+  stemsOpen: boolean;
 }): DjSession {
-  const { playlists, playback, live, recall, audible, duckGainRef, voiceGainRef, transitionRef, learner } = options;
+  const { playlists, playback, live, recall, audible, duckGainRef, voiceGainRef, transitionRef, learner, stemsOpen } = options;
   const folders = usePlaylistFolders();
   const [sourceId, setSourceId] = useState<string>('');
   const [request, setRequest] = useState<string>('');
@@ -1191,6 +1194,9 @@ export function useDjSession(options: {
 
   const setAutoOn = useCallback(
     (on: boolean) => {
+      // The Stems button is disabled while Auto DJ is on, and this is the
+      // other half of that rule: no path may turn it on under an open screen.
+      if (on && stemsOpen) return;
       // Not a Mix now: with Auto DJ off every hand control still works, and
       // pulling one mid-outro would cut the song the user just asked to mix
       // out of. One still queueing its pick has no hand seam yet, and is the
@@ -1215,7 +1221,7 @@ export function useDjSession(options: {
         ensureSeam(kept.trackId, kept.pick, 'auto');
       }
     },
-    [currentlyPlayingId, cancelSeam, ensureSeam],
+    [currentlyPlayingId, cancelSeam, ensureSeam, stemsOpen],
   );
 
   // A new song. Whatever was planned for the last one is finished with,

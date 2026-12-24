@@ -3,6 +3,7 @@ import { AudioSourceSelector } from './AudioSourceSelector';
 import { OutputDeviceSelector } from './OutputDeviceSelector';
 import type { SourceMode } from '../audio/useAudioSource';
 import type { SinkVolumeState } from '../types/api';
+import type { StemsButton } from '../audio/stemsMachine';
 
 /**
  * Top app bar: brand + audio source + audio output + settings gear.
@@ -33,6 +34,9 @@ interface Props {
   onTogglePanel: () => void;
   // Visuals-only mode
   onEnterImmersive: () => void;
+  // Stems screen
+  stems: StemsButton;
+  onOpenStems: () => void;
 }
 
 export const ChromeBar = memo(ChromeBarImpl);
@@ -53,6 +57,8 @@ function ChromeBarImpl({
   panelOpen,
   onTogglePanel,
   onEnterImmersive,
+  stems,
+  onOpenStems,
 }: Props) {
   return (
     <header className="topbar">
@@ -103,6 +109,21 @@ function ChromeBarImpl({
           // whatever the OS plays, so there is no one device to collide with.
           inputDeviceId={sourceMode === 'device' ? sourceDeviceId : null}
         />
+        {stems.kind !== 'hidden' && (
+          <button
+            className="icon-button"
+            onClick={onOpenStems}
+            aria-label="Stems"
+            disabled={stems.kind === 'disabled'}
+            title={
+              stems.kind === 'disabled'
+                ? stems.reason
+                : "Stems: split what's playing into vocals, drums, bass and other (Esc to exit)"
+            }
+          >
+            <StemsIcon />
+          </button>
+        )}
         <button
           className="icon-button"
           onClick={onEnterImmersive}
@@ -121,6 +142,14 @@ function ChromeBarImpl({
         </button>
       </div>
     </header>
+  );
+}
+
+function StemsIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path d="M3 3v10M6.5 5v6M10 2.5v11M13.5 5.5v5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
   );
 }
 
