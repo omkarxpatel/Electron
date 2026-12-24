@@ -10,6 +10,7 @@
  *   A  import-free modules, compiled standalone with tsc and run under node
  *   B  avstems --passthrough over stdin and stdout
  *   C  avstems with the real model on Apple Loops mixes
+ *   D  the player worklet, in an OfflineAudioContext in a hidden Electron window
  *   E  the model download under node, and the helper supervisor in real Electron main
  *
  *   npm run check:stems -- [--only A,C] [--model-dir <dir>] [--fetch-model]
@@ -1062,6 +1063,465 @@ async function partC() {
   }
 }
 
+// ── Part D: the player worklet ────────────────────────────────────────────
+//
+// The real `stems-player` processor, in an OfflineAudioContext in a hidden
+// Electron window, under the app's own CSP: the processor loads from a blob:
+// URL, and from 1.4.13 to 1.4.30 that policy refused every worklet while a
+// page with no policy passed. Offline rendering is deterministic and opens no
+// audio device. Every one of the six stereo outputs lands on its own pair of
+// destination channels, so each is compared sample by sample against the
+// stems and input the page made.
+
+/** The page's script. It returns the results; it never decides pass or fail. */
+const PLAYER_PROBE = `import { createStemsPlayer, delayFrames } from './player.js';
+
+const RATE_HZ = 48000;
+// 12 s, not 8: D is 3.53 s, so an 8 s render plays source frames up to only
+// 4.47 s, and the late cases happen at 5 to 6 s.
+const RENDER_S = 12;
+const LENGTH = RENDER_S * RATE_HZ;
+const D = delayFrames(3.53, RATE_HZ);
+const GENERATION = 1;
+const STEMS = 4;
+const CHANNELS = 2;
+const OUTPUTS = 2 + STEMS;
+const TOLERANCE = 1e-6;
+// Written out, not imported from stemsTiming, so a changed constant fails here.
+const RAMP_FRAMES = 0.02 * RATE_HZ;
+const BATCH_FRAMES = 2048;
+const ENVELOPE_FRAMES = 480;
+const ENVELOPE_FLOATS = 20;
+const frameAt = (s) => Math.round(s * RATE_HZ);
+// The late cases push nothing for source [STOP_S, RESUME_S).
+const STOP_S = 5;
+const RESUME_S = 6;
+const LATE_FROM = frameAt(STOP_S) + D;
+const LATE_TO = frameAt(RESUME_S) + D;
+const UNITY = [1, 1, 1, 1];
+const CUT = [1, 1, 0.5, 1];
+
+/** mulberry32: seeded, so every run renders the same stems. */
+function noise(seed, amplitude) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return amplitude * ((((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1);
+  };
+}
+function sinePair(f1, a1, f2, a2, phase) {
+  let k = 0;
+  return () => {
+    const t = k++ / RATE_HZ;
+    return a1 * Math.sin(2 * Math.PI * f1 * t + phase) + a2 * Math.sin(2 * Math.PI * f2 * t + 2 * phase);
+  };
+}
+
+// In STEM_ORDER (drums, bass, other, vocals), L then R.
+const stems = [
+  [noise(1, 0.15), noise(2, 0.15)],
+  [sinePair(55, 0.12, 110, 0.06, 0), sinePair(55, 0.12, 110, 0.06, Math.PI / 3)],
+  [sinePair(330, 0.08, 495, 0.05, 0.5), sinePair(330, 0.08, 495, 0.05, 0.5 + Math.PI / 3)],
+  [noise(3, 0.1), noise(4, 0.1)],
+].map((pair) => pair.map((next) => {
+  const ch = new Float32Array(LENGTH);
+  for (let k = 0; k < LENGTH; k++) ch[k] = next();
+  return ch;
+}));
+// Their exact sum, so unity has nothing to hide behind.
+const input = [0, 1].map((c) => {
+  const ch = new Float32Array(LENGTH);
+  for (let k = 0; k < LENGTH; k++) ch[k] = stems[0][c][k] + stems[1][c][k] + stems[2][c][k] + stems[3][c][k];
+  return ch;
+});
+const inputBuffer = new AudioBuffer({ numberOfChannels: CHANNELS, length: LENGTH, sampleRate: RATE_HZ });
+input.forEach((ch, c) => inputBuffer.copyToChannel(ch, c));
+
+/** The wire layout: plane (stem * 2 + channel), each one chunk long. */
+function planar(start, frames, sign) {
+  const p = new Float32Array(STEMS * CHANNELS * frames);
+  for (let i = 0; i < STEMS; i++) {
+    for (let c = 0; c < CHANNELS; c++) {
+      const plane = (i * CHANNELS + c) * frames;
+      for (let j = 0; j < frames; j++) p[plane + j] = sign * stems[i][c][start + j];
+    }
+  }
+  return p;
+}
+
+/**
+ * One render. At each 1 s boundary t it suspends, pushes the stems for
+ * source [t, t + 1 s) as generation pushFor(t) (null pushes nothing), applies
+ * gainsAt(t) if there are any, and resumes. The stems run 1 s ahead of the
+ * capture, so the ring never holds more than D + 1 s.
+ *
+ * With startS the player is only built and connected at that boundary, so
+ * its first quantum, f0, is not frame 0. In the app it never is: a player
+ * that counted frames from 0 instead of the context's frame would key its
+ * batches where no stems ever land, and play the raw capture forever.
+ *
+ * With disconnectS the input is unplugged at that boundary, as a capture blip
+ * can leave it: the player must carry on with silence rather than stall.
+ */
+async function render(name, { pushFor = () => GENERATION, gainsAt = () => null, startS = 0, disconnectS = null } = {}) {
+  const ctx = new OfflineAudioContext({ numberOfChannels: OUTPUTS * CHANNELS, length: LENGTH, sampleRate: RATE_HZ });
+  ctx.destination.channelInterpretation = 'discrete';
+  const merger = ctx.createChannelMerger(OUTPUTS * CHANNELS);
+  merger.connect(ctx.destination);
+  const source = new AudioBufferSourceNode(ctx, { buffer: inputBuffer });
+  source.start(0);
+  if (startS > 0) {
+    // Chromium does not advance a source that nothing pulls. Left unconnected
+    // until startS, it was measured playing the buffer from its first frame
+    // from then on. Pulled through a silent gain, it keeps the context's
+    // time, as the live capture does.
+    const keepTime = new GainNode(ctx, { gain: 0 });
+    source.connect(keepTime);
+    keepTime.connect(ctx.destination);
+  }
+
+  const run = { name, f0: frameAt(startS), inputEnd: disconnectS === null ? LENGTH : frameAt(disconnectS), events: [], batches: [], out: [] };
+  const errors = [];
+  const lastEnvelope = (LENGTH - run.f0) / ENVELOPE_FRAMES / (ENVELOPE_FLOATS / STEMS);
+  let envelopes = 0;
+  let drained = () => {};
+  const allIn = new Promise((resolve) => {
+    drained = resolve;
+  });
+  let player = null;
+  const start = async () => {
+    player = await createStemsPlayer(ctx, { delayFrames: D, generation: GENERATION });
+    for (let k = 0; k < OUTPUTS; k++) {
+      const split = ctx.createChannelSplitter(CHANNELS);
+      player.node.connect(split, k);
+      for (let c = 0; c < CHANNELS; c++) split.connect(merger, c, k * CHANNELS + c);
+    }
+    source.connect(player.node);
+    player.onEvent((e) => {
+      run.events.push(e);
+      if (e.kind === 'envelope' && ++envelopes === lastEnvelope) drained();
+    });
+    player.onInput((startFrame, interleaved) => run.batches.push({ startFrame, interleaved }));
+  };
+  if (startS === 0) await start();
+  // Registers the processor before rendering, so nothing has to load while
+  // the context is suspended.
+  else (await createStemsPlayer(ctx, { delayFrames: D, generation: GENERATION })).dispose();
+  for (let t = 0; t < RENDER_S; t++) {
+    ctx.suspend(t).then(async () => {
+      if (t === startS && !player) await start();
+      if (t === disconnectS) source.disconnect(player.node);
+      if (player) {
+        const generation = pushFor(t);
+        if (generation !== null) {
+          player.pushStems(generation, frameAt(t), frameAt(1), planar(frameAt(t), frameAt(1), generation === GENERATION ? 1 : -1));
+        }
+        const gains = gainsAt(t);
+        if (gains) player.setGains(gains, gains.every((g) => g === 1));
+      }
+      return ctx.resume();
+    }).catch((e) => errors.push('the suspend at ' + t + ' s failed: ' + e));
+  }
+  const rendered = await ctx.startRendering();
+  // Rendering can resolve with the worklet's last messages still crossing.
+  // The final envelope goes out in the last quantum and the port keeps order,
+  // so once it is in, everything posted before it is too.
+  await Promise.race([allIn, new Promise((resolve) => setTimeout(resolve, 5000))]);
+  if (player) player.dispose();
+  if (errors.length > 0) throw new Error(name + ': ' + errors.join('; '));
+  for (let ch = 0; ch < OUTPUTS * CHANNELS; ch++) run.out.push(rendered.getChannelData(ch));
+  return run;
+}
+
+const outputAt = (run, k, c, n) => run.out[k * CHANNELS + c][n];
+/** What the player was fed for source frame s: the input until it was unplugged. */
+const rawOf = (run, c, s) => (s < run.inputEnd ? input[c][s] : 0);
+function mixOf(gains, c, s) {
+  let sum = 0;
+  for (let i = 0; i < STEMS; i++) sum += gains[i] * stems[i][c][s];
+  return sum;
+}
+/** What setGains promises: linear from the gains in force to the new ones
+ *  over RAMP_FRAMES, from the frame the call was made at. */
+function gainsAtFrame(changes, n) {
+  let gains = UNITY;
+  for (const change of changes) {
+    if (n < change.frame) break;
+    const x = Math.min(1, (n - change.frame) / RAMP_FRAMES);
+    gains = gains.map((g, i) => g + (change.gains[i] - g) * x);
+  }
+  return gains;
+}
+const lateEvents = (run) => run.events.filter((e) => e.kind === 'late').map((e) => e.late);
+
+/** Throws on the worst error over output frames [from, to), both channels.
+ *  A sample that is not finite counts as infinitely wrong, so a NaN cannot
+ *  compare its way through. want(c, s, n) gets the source frame s = n - D. */
+function expectOutput(run, k, from, to, want, what) {
+  let worst = { error: 0, n: -1, c: -1 };
+  for (let n = from; n < to; n++) {
+    for (let c = 0; c < CHANNELS; c++) {
+      const got = outputAt(run, k, c, n);
+      const error = Number.isFinite(got) ? Math.abs(got - want(c, n - D, n)) : Infinity;
+      if (error > worst.error) worst = { error, n, c };
+    }
+  }
+  if (worst.error > TOLERANCE) {
+    throw new Error(run.name + ': ' + what + ' is off by ' + worst.error + ' at output frame ' + worst.n
+      + ' (source ' + (worst.n - D) + ', channel ' + worst.c + '); limit ' + TOLERANCE);
+  }
+}
+/** Silence is exact: the player writes zeros, so anything else leaked in. */
+function expectSilent(run, k, from, to, what) {
+  for (let n = from; n < to; n++) {
+    for (let c = 0; c < CHANNELS; c++) {
+      const got = outputAt(run, k, c, n);
+      if (got !== 0) {
+        throw new Error(run.name + ': ' + what + ' is ' + got + ' at output frame ' + n
+          + ' (source ' + (n - D) + ', channel ' + c + '), not silence');
+      }
+    }
+  }
+}
+function expectStems(run, from, to, what) {
+  for (let i = 0; i < STEMS; i++) expectOutput(run, 2 + i, from, to, (c, s) => stems[i][c][s], 'output ' + (2 + i) + ' ' + what);
+}
+function expectLateEvents(run, expected) {
+  const got = lateEvents(run);
+  if (got.join() !== expected.join()) {
+    throw new Error(run.name + ': late events were [' + got.join(', ') + '], expected [' + expected.join(', ') + ']');
+  }
+}
+
+window.__run = async () => {
+  const results = [];
+  const check = (name, fn) => {
+    try {
+      fn();
+      results.push({ name, ok: true });
+    } catch (e) {
+      results.push({ name, ok: false, detail: String((e && e.message) || e) });
+    }
+  };
+  try {
+    const soloAndMute = [{ frame: frameAt(4), gains: [0, 0, 0, 1] }, { frame: frameAt(6), gains: [0, 1, 1, 1] }];
+    const skipStop = (t) => (t === STOP_S ? null : GENERATION);
+    const unity = await render('unity');
+    const solo = await render('solo-then-mute', { gainsAt: (t) => soloAndMute.find((g) => g.frame === frameAt(t))?.gains ?? null });
+    const lateUnity = await render('late-at-unity', { pushFor: skipStop });
+    const lateCut = await render('late-not-at-unity', { pushFor: skipStop, gainsAt: (t) => (t === 0 ? CUT : null) });
+    // Generation 2's stems are the true stems negated, so if one ever plays
+    // it cannot pass for the late path's silence or for generation 1.
+    const stale = await render('stale-generation', { pushFor: (t) => (t === STOP_S ? 2 : GENERATION) });
+    const midStart = await render('started-mid-render', { startS: 2 });
+    const unplugged = await render('input-disconnected', { disconnectS: 7 });
+    const runs = [unity, solo, lateUnity, lateCut, stale, midStart, unplugged];
+
+    check('fill-is-silent', () => {
+      for (const run of runs) for (let k = 0; k < OUTPUTS; k++) expectSilent(run, k, 0, run.f0 + D, 'output ' + k + ' in the fill');
+    });
+    check('delay-exact', () => {
+      for (const run of [unity, midStart, unplugged]) {
+        expectOutput(run, 0, run.f0 + D, LENGTH, (c, s) => mixOf(UNITY, c, s), 'output 0, the stem mix,');
+        expectOutput(run, 1, run.f0 + D, LENGTH, (c, s) => rawOf(run, c, s), 'output 1, the raw input,');
+        expectStems(run, run.f0 + D, LENGTH, 'against its stem');
+        // Lateness is judged from f0 on: the fill has no stems and is not late.
+        expectLateEvents(run, []);
+      }
+      // Unplugged, the delay line keeps time on silence.
+      expectSilent(unplugged, 1, unplugged.inputEnd + D, LENGTH, 'output 1 once the input is unplugged');
+    });
+    check('unity-reconstructs', () => {
+      for (const run of [unity, midStart]) expectOutput(run, 0, run.f0 + D, LENGTH, (c, s) => input[c][s], 'output 0 against the input');
+    });
+    check('solo-exact', () => {
+      expectOutput(solo, 0, D, frameAt(4), (c, s) => mixOf(UNITY, c, s), 'output 0 before the solo');
+      expectOutput(solo, 0, frameAt(4), frameAt(4.02), (c, s, n) => mixOf(gainsAtFrame(soloAndMute, n), c, s), 'output 0 in the ramp to the solo');
+      expectOutput(solo, 0, frameAt(4.02), frameAt(6), (c, s) => stems[3][c][s], 'output 0 with vocals soloed');
+      // Pre-gain: the spectrum still shows every part while one is soloed.
+      expectStems(solo, D, LENGTH, 'while soloed or muted');
+    });
+    check('mute-exact', () => {
+      expectOutput(solo, 0, frameAt(6), frameAt(6.02), (c, s, n) => mixOf(gainsAtFrame(soloAndMute, n), c, s), 'output 0 in the ramp to the mute');
+      expectOutput(solo, 0, frameAt(6.02), LENGTH, (c, s) => mixOf([0, 1, 1, 1], c, s), 'output 0 with drums muted');
+    });
+    check('late-unity-plays-raw', () => {
+      const lateTrue = lateEvents(lateUnity).filter((late) => late).length;
+      if (lateTrue !== 1) throw new Error(lateUnity.name + ': ' + lateTrue + ' late: true events, expected exactly 1');
+      // Late begins where the stems stop, not when a later chunk arrives.
+      expectStems(lateUnity, D, LATE_FROM, 'before the stems stop');
+      for (let i = 0; i < STEMS; i++) expectSilent(lateUnity, 2 + i, LATE_FROM, LATE_TO, 'output ' + (2 + i) + ' while late');
+      for (let n = LATE_FROM; n < LENGTH; n++) {
+        for (let c = 0; c < CHANNELS; c++) {
+          if (outputAt(lateUnity, 0, c, n) === 0 && Math.abs(input[c][n - D]) > TOLERANCE) {
+            throw new Error(lateUnity.name + ': a gap: output 0 is 0 at output frame ' + n + ' (source ' + (n - D)
+              + ', channel ' + c + ') where the input is ' + input[c][n - D]);
+          }
+        }
+      }
+      expectOutput(lateUnity, 0, LATE_FROM, LENGTH, (c, s) => input[c][s], 'output 0 from source 5 s');
+      expectOutput(lateUnity, 1, LATE_FROM, LATE_TO, (c, s) => input[c][s], 'output 1 while late');
+    });
+    check('late-not-unity-silent', () => {
+      const lateTrue = lateEvents(lateCut).filter((late) => late).length;
+      if (lateTrue !== 1) throw new Error(lateCut.name + ': ' + lateTrue + ' late: true events, expected exactly 1');
+      expectOutput(lateCut, 0, D, LATE_FROM, (c, s) => mixOf(CUT, c, s), 'output 0 before the stems stop');
+      expectSilent(lateCut, 0, LATE_FROM, LATE_TO, 'output 0 while late');
+      expectOutput(lateCut, 1, LATE_FROM, LATE_TO, (c, s) => input[c][s], 'output 1 while late');
+    });
+    check('late-recovers', () => {
+      for (const [run, gains] of [[lateUnity, UNITY], [lateCut, CUT]]) {
+        expectLateEvents(run, [true, false]);
+        expectOutput(run, 0, LATE_TO, LENGTH, (c, s) => mixOf(gains, c, s), 'output 0 once the stems resume');
+        expectStems(run, LATE_TO, LENGTH, 'once the stems resume');
+      }
+    });
+    check('stems-started-once', () => {
+      for (const run of runs) {
+        const started = run.events.filter((e) => e.kind === 'stems-started').length;
+        if (started !== 1) throw new Error(run.name + ': ' + started + ' stems-started events, expected exactly 1');
+      }
+    });
+    check('input-batches', () => {
+      // Unplugged, the batches stay contiguous and carry silence.
+      for (const run of [unity, midStart, unplugged]) {
+        const batches = run.batches;
+        const expected = Math.floor((LENGTH - run.f0) / BATCH_FRAMES);
+        if (batches.length !== expected) throw new Error(run.name + ': ' + batches.length + ' batches arrived, expected ' + expected);
+        batches.forEach((batch, j) => {
+          // f0 is the frame the render was at when the player was connected.
+          if (batch.startFrame !== run.f0 + j * BATCH_FRAMES) {
+            throw new Error(run.name + ': batch ' + j + ' starts at frame ' + batch.startFrame + ', expected ' + (run.f0 + j * BATCH_FRAMES));
+          }
+          if (!(batch.interleaved instanceof Float32Array) || batch.interleaved.length !== BATCH_FRAMES * CHANNELS) {
+            throw new Error(run.name + ': batch ' + j + ' is not ' + BATCH_FRAMES * CHANNELS + ' interleaved floats');
+          }
+          for (let f = 0; f < BATCH_FRAMES; f++) {
+            for (let c = 0; c < CHANNELS; c++) {
+              const got = batch.interleaved[f * CHANNELS + c];
+              const want = rawOf(run, c, batch.startFrame + f);
+              if (!(Math.abs(got - want) <= TOLERANCE)) {
+                throw new Error(run.name + ': batch ' + j + ' holds ' + got + ' for frame ' + (batch.startFrame + f) + ', channel ' + c + '; the input is ' + want);
+              }
+            }
+          }
+        });
+      }
+    });
+    check('stale-generation-ignored', () => {
+      for (let i = 0; i < STEMS; i++) expectSilent(stale, 2 + i, LATE_FROM, LATE_TO, 'output ' + (2 + i) + ' where only generation 2 was pushed');
+      expectStems(stale, D, LATE_FROM, 'before the generation-2 chunk');
+      expectStems(stale, LATE_TO, LENGTH, 'after the generation-2 chunk');
+      expectOutput(stale, 0, LATE_FROM, LATE_TO, (c, s) => input[c][s], 'output 0 on the late path at unity');
+      expectLateEvents(stale, [true, false]);
+    });
+    check('envelope', () => {
+      const pointsPerEvent = ENVELOPE_FLOATS / STEMS;
+      // Soloed and muted, too: the points are pre-gain, so they cannot change.
+      const notLate = (s) => s < frameAt(STOP_S) || s >= frameAt(RESUME_S);
+      for (const [run, played] of [[unity, () => true], [solo, () => true], [lateUnity, notLate], [midStart, () => true]]) {
+        const posts = run.events.filter((e) => e.kind === 'envelope');
+        const bad = posts.find((e) => !(e.points instanceof Float32Array) || e.points.length !== ENVELOPE_FLOATS);
+        if (bad) throw new Error(run.name + ': an envelope event carried ' + (bad.points && bad.points.length) + ' floats, expected ' + ENVELOPE_FLOATS);
+        // Intervals of output from f0, the player's first frame.
+        const intervals = (LENGTH - run.f0) / ENVELOPE_FRAMES;
+        if (posts.length * pointsPerEvent !== intervals) {
+          throw new Error(run.name + ': ' + posts.length + ' envelope events, expected ' + intervals / pointsPerEvent);
+        }
+        for (let j = 0; j < intervals; j++) {
+          const points = posts[Math.floor(j / pointsPerEvent)].points;
+          const from = run.f0 + j * ENVELOPE_FRAMES;
+          for (let i = 0; i < STEMS; i++) {
+            let want = 0;
+            for (let n = from; n < from + ENVELOPE_FRAMES; n++) {
+              const s = n - D;
+              if (s < run.f0 || !played(s)) continue;
+              for (let c = 0; c < CHANNELS; c++) want = Math.max(want, Math.abs(stems[i][c][s]));
+            }
+            const got = points[(j % pointsPerEvent) * STEMS + i];
+            // Fill and late intervals are exactly 0, not merely small.
+            if (want === 0 ? got !== 0 : !(Math.abs(got - want) <= TOLERANCE)) {
+              throw new Error(run.name + ': envelope point ' + j + ' (output frames ' + from + ' to '
+                + (from + ENVELOPE_FRAMES - 1) + '), stem ' + i + ' is ' + got + ', expected ' + want);
+            }
+          }
+        }
+      }
+    });
+  } catch (e) {
+    results.push({ name: 'probe', ok: false, detail: String((e && e.stack) || e) });
+  }
+  return results;
+};
+`;
+
+/** Every case the probe must report. A probe that died early, or a case
+ *  renamed by mistake, would otherwise pass by reporting nothing. */
+const PLAYER_TESTS = [
+  'fill-is-silent', 'delay-exact', 'unity-reconstructs', 'solo-exact', 'mute-exact', 'late-unity-plays-raw',
+  'late-not-unity-silent', 'late-recovers', 'stems-started-once', 'input-batches', 'stale-generation-ignored', 'envelope',
+];
+
+/** Electron main for part D: one hidden window, the probe, the results. */
+const PLAYER_HARNESS = `
+const { app, BrowserWindow } = require('electron');
+app.whenReady().then(async () => {
+  const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
+  let results;
+  try {
+    await win.loadFile(process.env.STEMS_PROBE_PAGE);
+    results = await win.webContents.executeJavaScript('window.__run()');
+  } catch (e) {
+    results = [{ name: 'probe page', ok: false, detail: String((e && e.stack) || e) }];
+  }
+  console.log('__RESULTS__' + JSON.stringify(results));
+  app.exit(0);
+});
+`;
+
+async function partD() {
+  current = 'setup';
+  const work = mkdtempSync(join(tmpdir(), 'stems-check-d-'));
+  try {
+    writeFileSync(
+      join(work, 'entry.ts'),
+      `export { createStemsPlayer } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsPlayer'))};\n`
+        + `export { delayFrames } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsTiming'))};\n`,
+    );
+    execFileSync(ESBUILD, [join(work, 'entry.ts'), '--bundle', '--format=esm', '--platform=browser', `--outfile=${join(work, 'player.js')}`], { stdio: 'pipe' });
+    // Read from the app's page, not restated here, so a policy change that
+    // refuses the worklet fails this part instead of shipping.
+    const csp = readFileSync(join(REPO_ROOT, 'index.html'), 'utf8').match(/http-equiv="Content-Security-Policy"\s+content="([^"]*)"/)?.[1];
+    if (!csp) fail('index.html has no Content-Security-Policy meta tag to run under');
+    // The script is a file, not inline: the app's policy refuses inline scripts.
+    writeFileSync(
+      join(work, 'probe.html'),
+      `<!doctype html><meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${csp}">\n<body><script type="module" src="./probe.js"></script></body>`,
+    );
+    writeFileSync(join(work, 'probe.js'), PLAYER_PROBE);
+
+    // runElectron (part E) strips ELECTRON_RUN_AS_NODE, gives Electron its own
+    // --user-data-dir, and stops it with SIGTERM then SIGKILL if it hangs.
+    const run = await runElectron(work, PLAYER_HARNESS, { STEMS_PROBE_PAGE: join(work, 'probe.html') }, ELECTRON_TIMEOUT_MS);
+    const marker = run.stdout.lastIndexOf('__RESULTS__');
+    current = 'electron harness';
+    if (run.stuck) fail(`Electron did not finish within ${ELECTRON_TIMEOUT_MS} ms and was stopped`);
+    if (marker < 0) fail(`Electron printed no results (exit ${run.child.exitCode}, signal ${run.child.signalCode}): ${(run.stdout + run.stderr).slice(-400)}`);
+    const results = JSON.parse(run.stdout.slice(marker + '__RESULTS__'.length).split('\n')[0]);
+    for (const r of results) {
+      current = r.name;
+      if (!r.ok) fail(r.detail);
+    }
+    current = 'electron harness';
+    const names = results.map((r) => r.name);
+    if (names.join() !== PLAYER_TESTS.join()) fail(`the probe reported [${names.join(', ')}], expected [${PLAYER_TESTS.join(', ')}]`);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
 // ── Part E: model download, and the helper supervisor ─────────────────────
 //
 // The download runs under node against a local server: it needs no Electron.
@@ -1475,7 +1935,7 @@ async function partE() {
 
 // ── Runner ────────────────────────────────────────────────────────────────
 
-const PARTS = { A: partA, B: partB, C: partC, E: partE };
+const PARTS = { A: partA, B: partB, C: partC, D: partD, E: partE };
 
 const selected = options.only ?? ALL_PARTS;
 const unknown = selected.filter((p) => !ALL_PARTS.includes(p));
