@@ -112,6 +112,7 @@ async function partA() {
         'src/audio/stemsTiming.ts',
         'src/state/heardPlayback.ts',
         'src/audio/stemEnvelopes.ts',
+        'src/audio/stemsMachine.ts',
         'electron/stemsFrames.ts',
         '--outDir', out,
         // Pinned to the repo root, not src: electron/stemsFrames.ts joins
@@ -131,6 +132,7 @@ async function partA() {
     const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending } = await load('src/state/heardPlayback.js');
     const { createEnvelopeRing, pushEnvelope, laneValue } = await load('src/audio/stemEnvelopes.js');
     const { encodeAudio, encodeReset, FrameReader, FRAME_STEMS, FRAME_STATUS } = await load('electron/stemsFrames.js');
+    const { STEMS_CLOSED, stemsReducer: r, stemsDelayMs, stemsEngineDelayS, isStemsOpen, stemsButtonState } = await load('src/audio/stemsMachine.js');
 
     const withPart = (mix, name, patch) => ({ ...mix, [name]: { ...mix[name], ...patch } });
 
@@ -190,6 +192,59 @@ async function partA() {
       near(laneValue(ring, 3, 0), 3004.3, 1e-3);
       near(laneValue(ring, 0, 2999), 5, 1e-3);
       eq(laneValue(ring, 0, 3000), 0);
+    });
+
+    // stemsMachine: the session from open to running, and every way out
+    test('stemsMachine', () => {
+      const ok = { kind: 'ok', delayS: 3.53, slowestMs: 530 };
+      let s = r(STEMS_CLOSED, { kind: 'open' });                   eq(s, { kind: 'preparing' });
+      s = r(s, { kind: 'downloading', receivedBytes: 1, totalBytes: 287214824 }); eq(s.kind, 'downloading');
+      s = r(s, { kind: 'starting' });                              eq(s, { kind: 'preparing' });
+      eq(stemsEngineDelayS(s), null); eq(stemsDelayMs(s), 0);      // audio stays live while preparing
+      s = r(s, { kind: 'measured', delay: ok });                   eq(s, { kind: 'filling', delayS: 3.53 });
+      eq(stemsEngineDelayS(s), 3.53); eq(stemsDelayMs(s), 3530);
+      s = r(s, { kind: 'player-started' });                        eq(s, { kind: 'filling', delayS: 3.53 });
+      s = r(s, { kind: 'stems-started' });                         eq(s, { kind: 'running', delayS: 3.53, late: false });
+      s = r(s, { kind: 'late', late: true });                      eq(s, { kind: 'running', delayS: 3.53, late: true });
+      eq(r(s, { kind: 'late', late: false }).late, false);
+      // rebuild-refills: a new player starts from empty again
+      eq(r(s, { kind: 'player-started' }), { kind: 'filling', delayS: 3.53 });
+      eq(r({ kind: 'filling', delayS: 3.53 }, { kind: 'late', late: true }), { kind: 'running', delayS: 3.53, late: true });
+      eq(r({ kind: 'preparing' }, { kind: 'measured', delay: { kind: 'too-slow', slowestMs: 1600 } }), { kind: 'too-slow', slowestMs: 1600 });
+      eq(r({ kind: 'running', delayS: 3.53, late: false }, { kind: 'failed', message: 'x' }), { kind: 'error', message: 'x' });
+      eq(r({ kind: 'error', message: 'x' }, { kind: 'stems-started' }), { kind: 'error', message: 'x' });
+      eq(r({ kind: 'preparing' }, { kind: 'unsupported', reason: 'y' }), { kind: 'unsupported', reason: 'y' });
+      eq(r({ kind: 'running', delayS: 3.53, late: true }, { kind: 'close' }), STEMS_CLOSED);
+      eq(r(STEMS_CLOSED, { kind: 'stems-started' }), STEMS_CLOSED);   // stragglers after close
+      eq(r(STEMS_CLOSED, { kind: 'failed', message: 'x' }), STEMS_CLOSED);
+      // reopen-resets: no delay survives a close
+      eq(r(r({ kind: 'running', delayS: 3.53, late: true }, { kind: 'close' }), { kind: 'open' }), { kind: 'preparing' });
+      // D is fixed for the session: a duplicate open re-sends ready, and that must not re-measure it
+      const filling = { kind: 'filling', delayS: 3.53 };
+      const running = { kind: 'running', delayS: 3.53, late: false };
+      for (const held of [filling, running]) {
+        eq(r(held, { kind: 'measured', delay: { kind: 'ok', delayS: 4.5, slowestMs: 1500 } }), held);
+        eq(r(held, { kind: 'measured', delay: { kind: 'too-slow', slowestMs: 1600 } }), held);
+        eq(r(held, { kind: 'starting' }), held);
+        eq(r(held, { kind: 'downloading', receivedBytes: 1, totalBytes: 2 }), held);
+      }
+      // terminal messages ignore everything but close
+      for (const t of [{ kind: 'too-slow', slowestMs: 1600 }, { kind: 'unsupported', reason: 'y' }, { kind: 'error', message: 'x' }]) {
+        eq(r(t, { kind: 'open' }), t);
+        eq(r(t, { kind: 'failed', message: 'z' }), t);
+        eq(r(t, { kind: 'close' }), STEMS_CLOSED);
+        eq(isStemsOpen(t), true);
+      }
+      eq(isStemsOpen(STEMS_CLOSED), false);
+    });
+    test('stemsButtonState', () => {
+      const base = { supported: true, hasInput: true, live: true, learnerActive: false, autoDjOn: false };
+      eq(stemsButtonState(base), { kind: 'enabled' });
+      eq(stemsButtonState({ ...base, supported: false, learnerActive: true }), { kind: 'hidden' });
+      eq(stemsButtonState({ ...base, learnerActive: true, autoDjOn: true }), { kind: 'disabled', reason: 'Stems is off while Learn playlists runs' });
+      eq(stemsButtonState({ ...base, autoDjOn: true }), { kind: 'disabled', reason: 'Turn off Auto DJ to use Stems' });
+      eq(stemsButtonState({ ...base, hasInput: false, live: false }), { kind: 'disabled', reason: 'Choose an audio source to use Stems' });
+      eq(stemsButtonState({ ...base, live: false }), { kind: 'disabled', reason: 'Turn on Live to use Stems' });
     });
 
     // stemsFrames: the wire format, byte for byte, then reassembly

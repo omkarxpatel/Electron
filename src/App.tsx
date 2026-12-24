@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { AlbumBackdrop } from './components/AlbumBackdrop';
 import { ChromeBar } from './components/ChromeBar';
 import { SettingsPanel } from './components/SettingsPanel';
@@ -22,6 +22,8 @@ import type { LiveMeasurement } from './components/DjPanel';
 import { useTrackMemory } from './state/trackMemory';
 import { useOvernightLearner } from './dj/useOvernightLearner';
 import { useAudioEngine } from './audio/useAudioEngine';
+import { STEMS_CLOSED, stemsEngineDelayS, stemsReducer } from './audio/stemsMachine';
+import { useStemsSession } from './state/useStemsSession';
 import { useAudioOutput } from './audio/useAudioOutput';
 import { useAudioSource } from './audio/useAudioSource';
 import { useCaptureStall } from './audio/useCaptureStall';
@@ -164,6 +166,8 @@ function AppContent() {
   // i.e. once per song. Declared above the audio engine because the level
   // match below has to reach it.
   const playback = usePlayback();
+  // Declared right after playback: the heard delay and autoLevelDb read it.
+  const [stems, dispatchStems] = useReducer(stemsReducer, STEMS_CLOSED);
   /**
    * Level match for the current track.
    *
@@ -209,6 +213,7 @@ function AppContent() {
   const {
     analyser, analyserL, analyserR, visualAnalyserL, visualAnalyserR, preEqAnalyserL, preEqAnalyserR,
     chromaAnalyser, limiter, loudnessTapRef, onsetTapRef, duckGainRef, voiceGainRef, transitionRef, setLearnMuted,
+    stemsPlayerState,
   } =
     useAudioEngine(
     audioSource.stream,
@@ -224,7 +229,10 @@ function AppContent() {
     autoLevelDb,
     0,
     captureCompensationDb,
+    stemsEngineDelayS(stems),
   );
+  // Task 9 binds the result; noUnusedLocals forbids a binding nothing reads.
+  useStemsSession(stems, dispatchStems, stemsPlayerState);
   // A device coming or going can leave the capture live, unmuted and silent —
   // no event fires, so neither watchdog in useAudioSource sees it and the
   // input has to be picked again by hand. Needs the analyser to tell silence

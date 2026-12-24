@@ -1,0 +1,181 @@
+import { useCallback, useEffect, useRef, useState, type Dispatch } from 'react';
+import type { StemsHelperState } from '../types/api';
+import { isStemsOpen, type StemsEvent, type StemsState } from '../audio/stemsMachine';
+import type { StemsPlayer } from '../audio/stemsPlayer';
+import type { StemsPlayerState } from '../audio/useAudioEngine';
+import { createEnvelopeRing, pushEnvelope, type EnvelopeRing } from '../audio/stemEnvelopes';
+import {
+  ENVELOPE_INTERVAL_MS,
+  UNITY_MIX,
+  computeStemsDelay,
+  effectiveGains,
+  type StemMix,
+  type StemName,
+  type StemPart,
+} from '../audio/stemsTiming';
+
+/** What the four lanes keep. The screen draws the newest 30 s. */
+const ENVELOPE_HISTORY_S = 30;
+
+export interface StemsSession {
+  state: StemsState;
+  mix: StemMix;
+  setPart(stem: StemName, patch: Partial<StemPart>): void;
+  open(): void;
+  close(): void;
+  /** One ring for the hook's lifetime, read in place on every animation frame. */
+  envelopes: EnvelopeRing;
+  player: StemsPlayer | null;
+}
+
+/** Connects the helper, the engine's player and the reducer. Nothing is
+ *  persisted: the open state and the part levels start fresh every launch. */
+export function useStemsSession(
+  state: StemsState,
+  dispatch: Dispatch<StemsEvent>,
+  playerState: StemsPlayerState,
+): StemsSession {
+  const [mix, setMix] = useState<StemMix>(UNITY_MIX);
+  const ringRef = useRef<EnvelopeRing>(null as unknown as EnvelopeRing);
+  if (ringRef.current === null) ringRef.current = createEnvelopeRing(ENVELOPE_HISTORY_S, ENVELOPE_INTERVAL_MS);
+
+  // The subscriptions are made once per mount, so they read the latest of
+  // these rather than the render they were made in.
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const mixRef = useRef(mix);
+  mixRef.current = mix;
+  const playerRef = useRef<StemsPlayer | null>(null);
+  const wiredRef = useRef<StemsPlayer | null>(null);
+  const seenNonIdleRef = useRef(false);
+
+  // ── Helper ──────────────────────────────────────────────────────────────
+  useEffect(() => {
+    const offState = window.api.stems.onState((h: StemsHelperState) => {
+      if (h.kind !== 'idle') seenNonIdleRef.current = true;
+      switch (h.kind) {
+        case 'ready':
+          dispatch({ kind: 'measured', delay: computeStemsDelay(h.warmupMs) });
+          break;
+        case 'idle':
+          // `close` sends idle synchronously and the next `open` sends
+          // `starting` synchronously, so a reopen inside one IPC round trip
+          // would meet the previous close's idle first. Taken for a crash it
+          // would show "Separation stopped unexpectedly" on a healthy open.
+          // Only an idle after this open has seen the helper come up counts.
+          if (isStemsOpen(stateRef.current) && seenNonIdleRef.current) {
+            dispatch({ kind: 'failed', message: 'Separation stopped unexpectedly' });
+          }
+          break;
+        case 'downloading':
+          dispatch({ kind: 'downloading', receivedBytes: h.receivedBytes, totalBytes: h.totalBytes });
+          break;
+        case 'starting':
+          dispatch({ kind: 'starting' });
+          break;
+        case 'unsupported':
+          dispatch({ kind: 'unsupported', reason: h.reason });
+          break;
+        case 'failed':
+          dispatch({ kind: 'failed', message: h.message });
+          break;
+      }
+    });
+    const offStems = window.api.stems.onStems((generation, startFrame, frames, planar) => {
+      playerRef.current?.pushStems(generation, startFrame, frames, planar);
+    });
+    return () => {
+      offState();
+      offStems();
+      // Unmounting closes the session. The state is read from the ref so that
+      // StrictMode's mount, cleanup, mount does not close a session that was
+      // never open, and a second cleanup cannot close one twice.
+      if (isStemsOpen(stateRef.current)) {
+        stateRef.current = { kind: 'closed' };
+        window.api.stems.close().catch(() => {});
+      }
+    };
+  }, [dispatch]);
+
+  // A slow Mac cannot separate in real time. Keep the message up and free the
+  // GPU. The idle that follows is ignored: too-slow ignores all but close.
+  const tooSlow = state.kind === 'too-slow';
+  useEffect(() => {
+    if (tooSlow) window.api.stems.close().catch(() => {});
+  }, [tooSlow]);
+
+  // ── Player ──────────────────────────────────────────────────────────────
+  // A graph rebuild while open makes a new player: a new object, generation
+  // and context clock. Each needs the whole sequence, in this order. The
+  // helper's timeline starts at the first audio after a reset, so the reset
+  // must precede the first batch the input flush hands over.
+  useEffect(() => {
+    if (playerState.kind === 'failed') {
+      // After a crash the graph stays wired and silent until D goes null, and
+      // `error` is what makes it go null.
+      dispatch({ kind: 'failed', message: playerState.message });
+      return;
+    }
+    if (playerState.kind !== 'ready') {
+      playerRef.current = null;
+      wiredRef.current = null;
+      return;
+    }
+    const player = playerState.player;
+    playerRef.current = player;
+    // StrictMode runs this twice for one player; a second reset would start a
+    // second helper timeline under the batches the first flush already sent.
+    if (wiredRef.current === player) return;
+    wiredRef.current = player;
+    window.api.stems.reset(player.sampleRate, player.generation);
+    // Forwards only: the first call hands over up to ~1.75 MB queued before it.
+    player.onInput((startFrame, interleaved) => window.api.stems.audio(startFrame, interleaved));
+    player.onEvent((e) => {
+      if (e.kind === 'envelope') pushEnvelope(ringRef.current, e.points);
+      else dispatch(e);
+    });
+    dispatch({ kind: 'player-started' });
+    const { gains, unity } = effectiveGains(mixRef.current);
+    player.setGains(gains, unity);
+  }, [playerState, dispatch]);
+
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!player) return;
+    const { gains, unity } = effectiveGains(mix);
+    player.setGains(gains, unity);
+  }, [mix]);
+
+  // ── Controls ────────────────────────────────────────────────────────────
+  const open = useCallback(() => {
+    seenNonIdleRef.current = false;
+    dispatch({ kind: 'open' });
+    setMix(UNITY_MIX);
+    // In place: the screen holds this object. laneValue reads 0 past count.
+    ringRef.current.head = 0;
+    ringRef.current.count = 0;
+    // The state arrives through onState; only a rejection needs handling here.
+    window.api.stems.open().catch((e: unknown) => {
+      dispatch({ kind: 'failed', message: e instanceof Error ? e.message : String(e) });
+    });
+  }, [dispatch]);
+
+  const close = useCallback(() => {
+    dispatch({ kind: 'close' });
+    window.api.stems.close().catch(() => {});
+  }, [dispatch]);
+
+  const setPart = useCallback((stem: StemName, patch: Partial<StemPart>) => {
+    setMix((m) => ({ ...m, [stem]: { ...m[stem], ...patch } }));
+  }, []);
+
+  return {
+    state,
+    mix,
+    setPart,
+    open,
+    close,
+    envelopes: ringRef.current,
+    player: playerState.kind === 'ready' ? playerState.player : null,
+  };
+}
