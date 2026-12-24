@@ -110,6 +110,8 @@ async function loadModules() {
       'src/dj/transitions.ts',
       'src/dj/mixControls.ts',
       'src/dj/wheel.ts',
+      'src/lyrics/parseLrc.ts',
+      'src/lyrics/wordTiming.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable. Without it tsc derives a
       // root from the common prefix of the inputs, so adding the first file
@@ -136,11 +138,13 @@ async function loadModules() {
   const transitions = await import(pathToFileURL(join(out, 'dj/transitions.js')).href);
   const mixControls = await import(pathToFileURL(join(out, 'dj/mixControls.js')).href);
   const wheel = await import(pathToFileURL(join(out, 'dj/wheel.js')).href);
+  const lrc = await import(pathToFileURL(join(out, 'lyrics/parseLrc.js')).href);
+  const words = await import(pathToFileURL(join(out, 'lyrics/wordTiming.js')).href);
   const loudness = await import(pathToFileURL(join(out, 'audio/loudness.js')).href);
-  return { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, wheel, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  return { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, wheel, lrc, words, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
-const { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, wheel, cleanup } = await loadModules();
+const { biquad, profiles, loudness, track, key, tempo, mix, commentary, intent, plan, machine, autodj, transitions, mixControls, wheel, lrc, words, cleanup } = await loadModules();
 const { buildBandCoefs, responseCurveDb, buildCurveSolver, solveBandGains, logSpacedFrequencies } =
   biquad;
 const { ENHANCE_PROFILES, ISO_10 } = profiles;
@@ -2411,6 +2415,130 @@ console.log('\nThe changeover line');
   }
   check('overlay: today\'s rules are kept', rowsOk);
   check('overlay: a latched control keeps it open', latchedOk);
+}
+
+// ── Kinetic lyrics ───────────────────────────────────────────────────────
+{
+  const {
+    countSyllables, splitWords, guessWordStarts, timeLine, wordFill, wordPop,
+    findVocalOnset, startClock, onVocalOnset,
+    LINE_FILL, MAX_SYLLABLE_S, ONSET_LATE_S, ONSET_EARLY_S,
+  } = words;
+  const { parseLrc } = lrc;
+  const near = (a, b) => Math.abs(a - b) < 1e-6;
+  const rising = (xs) => xs.every((x, i) => i === 0 || x >= xs[i - 1]);
+
+  const sy = { the: 1, time: 1, love: 1, light: 1, little: 2, particular: 4, "don't": 1, '123': 1, be: 1 };
+  check('syllables: common words count the way they are sung',
+    Object.entries(sy).every(([w, n]) => countSyllables(w) === n),
+    Object.entries(sy).map(([w]) => `${w}=${countSyllables(w)}`).join(' '));
+  check('syllables: Hangul counts one per block', countSyllables('사랑해') === 3);
+
+  const hold = splitWords('Hold the  light ');
+  check('words: split on spaces, the last has none after it',
+    hold.map((w) => w.text).join('|') === 'Hold|the|light' && hold.map((w) => w.spaceAfter).join() === 'true,true,false');
+  const ja = splitWords('夜に駆ける');
+  check('words: Japanese splits per character, with no spaces put in',
+    ja.length === 5 && ja.every((w) => !w.spaceAfter));
+
+  // The guess.
+  const line = splitWords('Paper lanterns over the water');
+  const g = guessWordStarts(line, 10, 14);
+  check('guess: the first word starts with the line', near(g.starts[0], 10));
+  check('guess: starts never go backwards', rising(g.starts));
+  check('guess: words fill most of the gap and stop short of the next line',
+    near(g.end, 10 + 4 * LINE_FILL), `end ${g.end.toFixed(2)}`);
+  const longer = guessWordStarts(line, 10, 60);
+  const syl = line.reduce((s, w) => s + w.syllables, 0);
+  check('guess: a long instrumental gap does not stretch the words across it',
+    near(longer.end, 10 + syl * MAX_SYLLABLE_S), `end ${longer.end.toFixed(2)}`);
+  const lastLine = guessWordStarts(line, 10, null);
+  check('guess: the last line still ends', Number.isFinite(lastLine.end) && lastLine.end > 10);
+  // "Paper" (2) gets twice the time of "the" (1).
+  const d = (i) => g.starts[i + 1] - g.starts[i];
+  check('guess: longer words get more time', near(d(0), 2 * d(3)), `${d(0).toFixed(3)} vs ${d(3).toFixed(3)}`);
+
+  // Word-tagged LRC.
+  const tagged = parseLrc('[00:12.00]<00:12.00>Hold <00:12.50>the <00:12.80>light <00:13.40>\n[00:14.00]Plain line');
+  check('lrc: word tags never reach the text', tagged[0].text === 'Hold the light', JSON.stringify(tagged[0].text));
+  check('lrc: a plain line is untouched', tagged[1].text === 'Plain line' && tagged[1].segments === undefined);
+  const tl = timeLine(tagged[0], tagged[1].time);
+  check('lrc: tagged words start exactly on their tags',
+    tl.starts.length === 3 && near(tl.starts[0], 12) && near(tl.starts[1], 12.5) && near(tl.starts[2], 12.8),
+    tl.starts.join());
+  check('lrc: the closing tag ends the last word', near(tl.end, 13.4), `${tl.end}`);
+  check('lrc: tagged words keep their spaces', tl.words.map((w) => w.spaceAfter).join() === 'true,true,false');
+  const glued = parseLrc('[00:05.00]<00:05.00>Hey<00:05.40> <00:05.60>you');
+  const gl = timeLine(glued[0], null);
+  check('lrc: a space in its own segment still separates words',
+    glued[0].text === 'Hey you' && gl.words.length === 2 && gl.words[0].spaceAfter, JSON.stringify(gl.words));
+
+  // Drawing.
+  check('fill: dark before its start, lit after its fade',
+    wordFill([1, 2], 3, 0, 0.9) === 0 && wordFill([1, 2], 3, 0, 1.5) === 1);
+  check('fill: a fast word lights within its own length',
+    wordFill([1, 1.1], 1.2, 0, 1.1) === 1);
+  check('pop: only from the word\'s start, and gone in half a second',
+    wordPop(2, 1.9) === 0 && near(wordPop(2, 2), 1) && wordPop(2, 2.5) < 0.05);
+
+  // The singer's onsets. Peaks per 10 ms point, newest at age 0.
+  const env = (fn) => (age) => fn(age);
+  const db = (x) => Math.pow(10, x / 20);
+  check('vocal onset: silence has none', findVocalOnset(env(() => db(-80)), 10, 6) === -1);
+  check('vocal onset: a steady voice has none', findVocalOnset(env(() => db(-20)), 10, 6) === -1);
+  check('vocal onset: a jump from quiet is found, and dated where it began',
+    findVocalOnset(env((a) => (a <= 3 ? db(-18) : db(-50))), 10, 6) === 3);
+  check('vocal onset: a jump that stays under the floor is breath, not a word',
+    findVocalOnset(env((a) => (a <= 3 ? db(-45) : db(-70))), 10, 6) === -1);
+
+  // The Stems player is fed ahead of the capture compensation, so at 50% on
+  // the Mac's slider a vocal peaking at -12 dBFS arrives at -44, under the
+  // floor, and only counts once the 32 dB is added back.
+  check('vocal onset: found at half volume once the slider is added back',
+    findVocalOnset(env((a) => (a <= 3 ? db(-12 - 32) : db(-64))), 10, 6, 32) === 3 &&
+      findVocalOnset(env((a) => (a <= 3 ? db(-12 - 32) : db(-64))), 10, 6, 0) === -1);
+  // One rise, seen in three batches of 5 points as the envelope arrives. The
+  // caller hands over only the new points each time.
+  {
+    const riseAt = 12; // points since the start of the recording
+    const series = (n) => (age) => (n - 1 - age >= riseAt ? db(-18) : db(-50));
+    const reports = [15, 20, 25].map((n) => findVocalOnset(series(n), 10, 5));
+    check('vocal onset: a rise is reported once, not again as it ages',
+      reports.filter((a) => a >= 0).length === 1, reports.join());
+  }
+  const clock = startClock([0, 1, 2, 3], 4);
+  const ahead = onVocalOnset(clock, 1.2);
+  check('stems: the guess lit a word early, so the words after it wait',
+    near(ahead.starts[1], 1) && near(ahead.starts[2], 2.2) && near(ahead.starts[3], 3.2) && ahead.heard[1] !== null,
+    ahead.starts.join());
+  const behind = onVocalOnset(clock, 1.0 + ONSET_LATE_S + 0.4);
+  check('stems: the singer is ahead of the guess, so the next word comes early',
+    near(behind.starts[2], 1.0 + ONSET_LATE_S + 0.4) && behind.heard[2] !== null, behind.starts.join());
+  const far = startClock([0, 3], 4);
+  check('stems: an onset far before the next word is ignored',
+    onVocalOnset(far, 3 - ONSET_EARLY_S - 0.5) === far);
+  // Word 1 is heard at 1.05. An onset 0.15 s later is inside ONSET_EARLY_S
+  // of word 2, so only the hold keeps it from being taken for word 2.
+  const confirmed = onVocalOnset(startClock([0, 1, 1.5], 2), 1.05);
+  const syllable = onVocalOnset(confirmed, 1.2);
+  check('stems: a long word\'s second syllable is not taken for the next word',
+    syllable === confirmed, syllable.starts.join());
+  // Word 1 was guessed at 1.0 and heard at 1.3, so word 2 is pushed from 2.0
+  // to 2.3, past this line's end at 2.1.
+  // Word 1 guessed at 1.0, heard at 1.3. A second onset 0.15 s later is the
+  // same word's next syllable: the hold runs from when it was heard.
+  {
+    const late = onVocalOnset(startClock([0, 1, 1.5], 2), 1.3);
+    const again = onVocalOnset(late, 1.45);
+    check('stems: the hold runs from when a late word was heard, not from its guess',
+      again === late, again.starts.join());
+  }
+  const shuffled = timeLine(parseLrc('[00:10.00]<00:12.50>Hold <00:12.00>the <00:13.00>light')[0], 15);
+  check('lrc: tags out of order still give starts that never go back',
+    rising(shuffled.starts), shuffled.starts.join());
+  const pushed = onVocalOnset(startClock([0, 1, 2], 2.1), 1.3);
+  check('stems: pushed words never pass the end of the line',
+    pushed.heard[1] !== null && near(pushed.starts[2], 2.1), pushed.starts.join());
 }
 
 cleanup();

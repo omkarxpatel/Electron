@@ -528,6 +528,13 @@ export function SettingsPanel({
             onToggle={() => update('showLyrics', !settings.showLyrics)}
             tooltip="Hide to reclaim the vertical space for the track list."
           />
+          <ToggleRow
+            title="Kinetic lyrics"
+            hint="Words light up as they're sung, in visuals-only mode and Stems"
+            value={settings.kineticLyrics}
+            onToggle={() => update('kineticLyrics', !settings.kineticLyrics)}
+            tooltip="The floating lyric line lights word by word, the word being sung pops, and the line grows when the music gets louder. Word timing is a guess unless the lyrics carry their own, or Stems is open and can hear the singer."
+          />
         </Section>
 
         <Section title="Performance">

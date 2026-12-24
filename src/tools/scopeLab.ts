@@ -66,6 +66,7 @@ function settingsFor(style: WaveformStyle): ResolvedSettings {
     customColors: ['#7c3aed', '#ec4899', '#f59e0b'],
     autoTintFromAlbumArt: false,
     showLyrics: false,
+    kineticLyrics: false,
     albumArtBackdrop: false,
     immersive: true,
     waveformStyle: style,

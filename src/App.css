@@ -6747,6 +6747,64 @@
   }
 }
 
+/* ── Kinetic lyrics ───────────────────────────────────────────────────── */
+
+/* The line itself rests at full opacity, and its words carry the dimming
+   instead: an unsung word sits where the whole line used to (0.34), a sung
+   one comes up to near white. Dimming both would multiply, and no word could
+   ever get brighter than the old resting line. */
+.immersive-lyrics[data-kinetic='true'] {
+  --lyric-rest: 1;
+  --kl-dim: 0.34;
+  --kl-lit: 0.95;
+  /* Grows with the music. From the bottom edge, because the line is anchored
+     there and the Stems screen leaves only a 12px gap above it. */
+  transform: translateX(-50%) scale(var(--kl-loud, 1));
+  transform-origin: 50% 100%;
+  /* The legibility shadow moves here from the text. Each word is its own
+     inline-block, painted after the one before it, so a per-word text-shadow
+     darkened the last letters of the previous word. Same two layers as the
+     text-shadow, at half the blur: drop-shadow's blur is a deviation, not a
+     radius. */
+  filter: drop-shadow(0 1px 5px rgba(0, 0, 0, 0.92)) drop-shadow(0 0 13px rgba(0, 0, 0, 0.35));
+}
+
+.immersive-lyrics[data-kinetic='true'] span {
+  text-shadow: none;
+}
+
+/* `.immersive-lyrics span` above also matches these, so each word would run
+   the line's entrance again and settle at 0.34 of a line already at 0.34. */
+.immersive-lyrics .kl-word {
+  animation: none;
+  opacity: calc(var(--kl-dim) + (var(--kl-lit) - var(--kl-dim)) * var(--f, 0));
+  /* The landing word rises a little, grows a little and warms toward the
+     accent, then settles as --p decays. */
+  transform: translateY(calc(var(--p, 0) * -3px)) scale(calc(1 + var(--p, 0) * 0.08));
+  color: color-mix(
+    in oklab,
+    var(--accent-bright, #ffffff) calc(8% + var(--p, 0) * 50%),
+    #f2f2f3
+  );
+}
+
+/* A line on its way out was sung: it leaves lit, not dimmed back down. */
+.immersive-lyrics span.is-leaving .kl-word {
+  --f: 1;
+  --p: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* The words still light as they are sung, which is timing, not motion.
+     Only the movement goes. */
+  .immersive-lyrics[data-kinetic='true'] {
+    transform: translateX(-50%);
+  }
+  .immersive-lyrics .kl-word {
+    transform: none;
+  }
+}
+
 /* ── Settings: which stage am I editing ───────────────────────────────── */
 
 .stage-notice {

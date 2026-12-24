@@ -142,6 +142,9 @@ export interface SharedSettings {
   autoTintFromAlbumArt: boolean;
   /** Show the lyrics pane (and the immersive lyric line). */
   showLyrics: boolean;
+  /** The immersive lyric line lights word by word as it is sung, pops the
+   *  landing word and grows with the music. Off gives the plain line. */
+  kineticLyrics: boolean;
   /** Blur the current album art behind the visualizer stage. */
   albumArtBackdrop: boolean;
   /** Visuals-only mode — hides chrome, EQ, and side panels. */
@@ -210,6 +213,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customColors: ['#7c3aed', '#ec4899', '#f59e0b'],
   autoTintFromAlbumArt: false,
   showLyrics: true,
+  kineticLyrics: true,
   albumArtBackdrop: false,
   // Never persisted as `true` — see load(). Immersive is a session mode, not
   // a preference; booting into a chrome-less window with no visible way out
@@ -283,6 +287,7 @@ function migrateLegacy(flat: Record<string, unknown>): Settings {
     autoTintFromAlbumArt:
       (flat.autoTintFromAlbumArt as boolean) ?? DEFAULT_SETTINGS.autoTintFromAlbumArt,
     showLyrics: (flat.showLyrics as boolean) ?? DEFAULT_SETTINGS.showLyrics,
+    kineticLyrics: DEFAULT_SETTINGS.kineticLyrics,
     albumArtBackdrop: (flat.albumArtBackdrop as boolean) ?? DEFAULT_SETTINGS.albumArtBackdrop,
     immersive: false,
     rememberTracks: (flat.rememberTracks as boolean) ?? DEFAULT_SETTINGS.rememberTracks,
@@ -323,6 +328,9 @@ function load(): Settings {
       // PALETTE_IDS.
       if (!isPaletteId(merged.palette)) {
         merged.palette = DEFAULT_SETTINGS.palette;
+      }
+      if (typeof merged.kineticLyrics !== 'boolean') {
+        merged.kineticLyrics = DEFAULT_SETTINGS.kineticLyrics;
       }
       if (!isBackgroundVisuals(merged.backgroundVisuals)) {
         merged.backgroundVisuals = DEFAULT_SETTINGS.backgroundVisuals;

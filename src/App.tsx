@@ -759,7 +759,15 @@ function AppContent() {
         onSignOutSpotify={library.signOut}
       />
 
-      {(settings.immersive || stemsOpen) && settings.showLyrics && <ImmersiveLyrics active={isActive} />}
+      {(settings.immersive || stemsOpen) && settings.showLyrics && (
+        <ImmersiveLyrics
+          active={isActive}
+          kinetic={settings.kineticLyrics}
+          loudnessTapRef={loudnessTapRef}
+          stemEnvelopes={stemsOpen ? stemsSession.envelopes : null}
+          vocalOffsetDb={captureCompensationDb}
+        />
+      )}
 
       {settings.immersive && (
         <div className="immersive-controls">

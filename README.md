@@ -91,7 +91,7 @@ A few more things about how it works:
 - **15 styles:** Spectrum, Ribbon, Radial, Dots, Mirror, Bars, Line, Filled, Particles, Silk, Scope, Bloom, Ripples, Expanse and Nova.
 - **16 palettes** plus a custom colour, each re-theming the whole interface.
 - **Auto-tint from album art.** The app takes its colours from the current cover, and the album backdrop dissolves from one cover to the next as tracks change.
-- **Full screen.** The visuals get the whole window, with the synced lyrics underneath.
+- **Full screen.** The visuals get the whole window, with the synced lyrics underneath, lighting up word by word as they're sung.
 - **Controls:** glow, motion trail, sensitivity and smoothing.
 
 <img alt="The bar visualizer in the ember palette" src="docs/media/visualizer-bars.png" />
