@@ -734,6 +734,7 @@ function AppContent() {
             active={isActive}
             panelOpen={panelOpen}
             onTogglePanel={handleTogglePanel}
+            captureCompensationDb={captureCompensationDb}
           />
         </SectionBoundary>
       )}

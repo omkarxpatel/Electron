@@ -2,19 +2,21 @@ import { useEffect, useMemo, useRef } from 'react';
 import type { StemsSession } from '../state/useStemsSession';
 import type { StemsState } from '../audio/stemsMachine';
 import { laneValue } from '../audio/stemEnvelopes';
-import { MAX_WINDOW_MS, STEM_DISPLAY_ORDER, STEM_ORDER, effectiveGains, type StemName } from '../audio/stemsTiming';
+import { MAX_WINDOW_MS, STEM_DISPLAY_ORDER, STEM_ORDER, effectiveGains } from '../audio/stemsTiming';
 import { useFrameBudget } from '../hooks/frameBudget';
 import { frameDue } from '../state/quality';
 import { StemLanes } from './StemLanes';
 import { StemSpectrum } from './StemSpectrum';
-import { PART_COLOURS } from './stemColours';
+import { StemStage } from './StemStage';
+import { PART_COLOURS, PART_LABELS } from './stemColours';
 
 /**
  * The Stems screen: what is playing, split into vocals, drums, bass and other,
  * each with its own solo, mute and level.
  *
- * The rows are here. The scrolling lanes and the spectrum are drawn into
- * `.stems-lanes` and `.stems-spectrum` by StemLanes and StemSpectrum.
+ * The rows are here. The scrolling lanes, the spectrum and the stereo stage
+ * are drawn into `.stems-lanes`, `.stems-spectrum` and `.stems-stage` by
+ * StemLanes, StemSpectrum and StemStage.
  */
 
 interface Props {
@@ -23,16 +25,11 @@ interface Props {
   active: boolean;
   panelOpen: boolean;
   onTogglePanel: () => void;
+  /** What the macOS slider took off the capture, in dB, for the visuals to add back. */
+  captureCompensationDb: number;
 }
 
-const PART_LABELS: Record<StemName, string> = {
-  vocals: 'Vocals',
-  drums: 'Drums',
-  bass: 'Bass',
-  other: 'Other',
-};
-
-export function StemsScreen({ session, active, panelOpen, onTogglePanel }: Props) {
+export function StemsScreen({ session, active, panelOpen, onTogglePanel, captureCompensationDb }: Props) {
   const { state, mix, setPart, envelopes, close } = session;
   const { active: budgetActive, frameCapHz } = useFrameBudget();
   const meterActive = active && budgetActive;
@@ -151,8 +148,13 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel }: Props
         </div>
       </div>
 
-      <div className="stems-spectrum">
-        <StemSpectrum player={session.player} mix={mix} active={active} />
+      <div className="stems-panel">
+        <div className="stems-spectrum">
+          <StemSpectrum player={session.player} mix={mix} active={active} />
+        </div>
+        <div className="stems-stage">
+          <StemStage player={session.player} mix={mix} active={active} compensationDb={captureCompensationDb} />
+        </div>
       </div>
     </section>
   );

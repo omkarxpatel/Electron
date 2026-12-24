@@ -8,3 +8,11 @@ export const PART_COLOURS: Record<StemName, string> = {
   bass: '#60a5fa',
   other: '#34d399',
 };
+
+// The rows and the stage name each part, and must agree.
+export const PART_LABELS: Record<StemName, string> = {
+  vocals: 'Vocals',
+  drums: 'Drums',
+  bass: 'Bass',
+  other: 'Other',
+};

@@ -9762,18 +9762,27 @@
   color: rgba(255, 255, 255, 0.5);
 }
 
-.stems-spectrum {
-  position: relative;
-  overflow: hidden;
+/* The spectrum on the left and the stereo stage on the right, two to one,
+   in whatever height the rows and the lyric's space leave. */
+.stems-panel {
   flex: 1 1 auto;
   min-height: 120px;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 16px;
+}
+
+.stems-spectrum,
+.stems-stage {
+  position: relative;
+  overflow: hidden;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
-/* Both canvases fill their box and are sized to it in device pixels, so the
-   box, not the canvas, decides the layout. */
+/* Each canvas fills its box and is sized to it in device pixels, so the box,
+   not the canvas, decides the layout. */
 .stems-canvas {
   position: absolute;
   inset: 0;
