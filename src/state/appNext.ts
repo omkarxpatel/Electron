@@ -130,14 +130,22 @@ const QUEUED_POLL_MS = 250;
  * and a song queued from the playlist that is playing is usually among them
  * already. Recorded on 1.5.14, that matched on the first read and the skip
  * went out without waiting at all.
+ *
+ * `onRead` sees each fresh read and when it was sent (performance.now()),
+ * for a caller keeping its own record of what is queued.
  */
-export async function untilQueued(trackId: string): Promise<void> {
+export async function untilQueued(
+  trackId: string,
+  onRead?: (q: Awaited<ReturnType<typeof getQueue>>, sentAtMs: number) => void,
+): Promise<void> {
   const deadline = Date.now() + QUEUED_WAIT_MS;
   for (;;) {
     // Fresh each time: the cached read is up to 3 s old, from before the add.
     invalidateQueueCache();
     try {
+      const sentAtMs = performance.now();
       const q = await getQueue();
+      onRead?.(q, sentAtMs);
       if (q?.queue?.[0]?.id === trackId) return;
     } catch {
       // A failed read is no reason to hold the skip back.

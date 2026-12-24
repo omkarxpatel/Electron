@@ -163,6 +163,23 @@ function autoStatusLine(
   }
 }
 
+/** The host card with Auto DJ off: why the deck shows the song it does
+ *  (upNextPick). It said "Showing the best fit" whatever it showed, over Mix
+ *  now's pick, Auto DJ's pick left queued, or a song queued earlier. */
+function offStatus(from: DjSession['upNextFrom'], hasPick: boolean): string {
+  switch (from) {
+    case 'mix':
+      return 'Auto DJ is off. Mixing into the next song.';
+    case 'plan':
+      return "Auto DJ is off. Its last pick is in Spotify's queue.";
+    case 'queued':
+      return "Auto DJ is off. This song is in Spotify's queue.";
+    case 'auto':
+    case 'best':
+      return hasPick ? 'Auto DJ is off. Showing the best fit.' : 'Auto DJ is off.';
+  }
+}
+
 export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onStage }: Props) {
   // Suggestions are computed, not a list you can edit — no source to remove
   // from. The row keeps its own button; the menu adds the rest.
@@ -188,9 +205,16 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
   const sentence = next ? pickSentence(next) : null;
   const runnersUp = picks.filter((p) => p.track.id !== next?.track.id).slice(0, RUNNERS_UP);
   const manualStatus = next ? session.queued[next.track.id] : undefined;
-  const canSwap = auto.on && auto.status.kind === 'picked';
+  // In Spotify's queue and not yet played, as the session recorded it when
+  // Spotify answered. A per-song mark here was never cleared: a song queued
+  // once stayed "Up next" and refused Queue for the rest of the session,
+  // long after it had played.
+  const inSpotifyQueue = (id: string): boolean => session.appQueued.includes(id);
+  const nextQueued = next !== null && inSpotifyQueue(next.track.id);
+  // Only while the deck shows Auto DJ's pick: a song already queued ahead of
+  // it is shown instead, and Swap would change a pick nobody can see.
+  const canSwap = auto.on && auto.status.kind === 'picked' && next?.track.id === auto.pick?.track.id;
   const committed = auto.status.kind === 'queued' || auto.status.kind === 'queueing';
-  const mixRunning = session.mixNowState.kind === 'queueing' || session.mixNowState.kind === 'mixing';
 
   // One rule for the row's button and the wheel's dot. A canvas click does
   // not go through a button's `disabled`, so without this a dot would queue
@@ -202,13 +226,12 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
     // for the pick, plays that one instead.
     if (session.mixNowState.kind === 'queueing') return false;
     if (auto.on) return !committed;
-    const status = session.queued[pick.track.id];
-    return status !== 'pending' && status !== 'done';
+    return session.queued[pick.track.id] !== 'pending' && !inSpotifyQueue(pick.track.id);
   };
   const choosePick = (pick: DjPick): void => {
     if (!isChoosable(pick)) return;
     if (auto.on) auto.choose(pick);
-    else void session.queueNow(pick.track, pickSentence(pick));
+    else void session.queueNow(pick, pickSentence(pick));
   };
 
   // Which song the pointer is on, in the list or on the wheel.
@@ -363,7 +386,7 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
         <div className="dj-deck2" data-role="next" data-status={auto.status.kind}>
           {/* "Best next" only while it is a suggestion: a song queued or
               being mixed into is next whatever the ranking now says. */}
-          <span className="dj-deck2-label">{auto.on || manualStatus === 'done' || mixRunning ? 'Up next' : 'Best next'}</span>
+          <span className="dj-deck2-label">{auto.on || session.upNextFrom !== 'best' ? 'Up next' : 'Best next'}</span>
           <div className="dj-deck2-body">
             {nextArt ? <img className="dj-deck2-art" src={nextArt} alt="" draggable={false} /> : <div className="dj-deck2-art dj-art-empty" />}
             <div className="dj-deck2-text">
@@ -387,15 +410,15 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
                       type="button"
                       className="dj-queue-btn"
                       onClick={() => {
-                        if (isChoosable(next)) void session.queueNow(next.track, sentence);
+                        if (isChoosable(next)) void session.queueNow(next, sentence);
                       }}
                       disabled={!isChoosable(next)}
                     >
-                      {manualStatus === 'done' ? 'Queued' : manualStatus === 'pending' ? '…' : 'Queue'}
+                      {nextQueued ? 'Queued' : manualStatus === 'pending' ? '…' : 'Queue'}
                     </button>
                   )
                 )}
-                {!auto.on && typeof manualStatus === 'string' && manualStatus !== 'pending' && manualStatus !== 'done' && (
+                {!auto.on && !nextQueued && typeof manualStatus === 'string' && manualStatus !== 'pending' && (
                   <span className="dj-next-error">{manualStatus}</span>
                 )}
               </div>
@@ -428,7 +451,7 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
         <p className="dj-host-line" aria-live="polite">
           {moodLine}
         </p>
-        <p className="dj-host-status">{auto.on ? statusText(auto.status) : 'Auto DJ is off. Showing the best fit.'}</p>
+        <p className="dj-host-status">{auto.on ? statusText(auto.status) : offStatus(session.upNextFrom, next !== null)}</p>
       </aside>
       </div>
 
@@ -680,10 +703,10 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
                         disabled={!isChoosable(pick)}
                         title={rowSentence}
                       >
-                        {status === 'done' ? 'Queued' : status === 'pending' ? '…' : 'Queue'}
+                        {inSpotifyQueue(pick.track.id) ? 'Queued' : status === 'pending' ? '…' : 'Queue'}
                       </button>
                     )}
-                    {typeof status === 'string' && status !== 'pending' && status !== 'done' && (
+                    {!inSpotifyQueue(pick.track.id) && typeof status === 'string' && status !== 'pending' && (
                       <span className="dj-row-error">{status}</span>
                     )}
                   </li>

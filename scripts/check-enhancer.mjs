@@ -2118,6 +2118,7 @@ console.log('\nThe changeover line');
   const {
     INITIAL_MIX, mixReduce, handLanes, anyLatched, lanesForStyle,
     mixNowBlock, mixNowMode, mixNowSchedule, mixNowStep, overlayMayClose, upNextPick, mixQueueFacts,
+    appQueuedAdd, appQueuedAhead, appQueuedAfterRead, APP_QUEUED_SETTLE_MS,
   } = mixControls;
   const run = (events, from = INITIAL_MIX) => events.reduce(mixReduce, from);
   const ev = {
@@ -2218,12 +2219,15 @@ console.log('\nThe changeover line');
     && lanesForStyle('filter').join() === 'filter'
     && lanesForStyle('echo').join() === 'echo');
 
-  const clear = { hasStage: true, playing: true, hasPick: true, learnerBusy: false, queuedByHand: false, queueing: false, mixing: false, switchInMs: 60_000 };
+  const clear = { hasStage: true, playing: true, hasPick: true, learnerBusy: false, skipUnsettled: false, queuedByHand: false, queueing: false, mixing: false, switchInMs: 60_000 };
   const REASONS = [
     ['hasStage', false, 'Live audio is off'],
     ['playing', false, 'Nothing playing'],
     ['hasPick', false, 'No pick yet'],
     ['learnerBusy', true, 'Paused while Learn playlists runs'],
+    // A skip Spotify never answered can still land. Pressed again, a second
+    // `next` went out on top of it and skipped past the pick.
+    ['skipUnsettled', true, 'Waiting to see if the last skip lands'],
     ['queuedByHand', true, 'Songs you queued play first'],
     ['queueing', true, 'Queueing the pick\u2026'],
     ['mixing', true, 'Already mixing'],
@@ -2311,17 +2315,54 @@ console.log('\nThe changeover line');
   // One song is next, and the deck, the handover view, the wheel and Mix now
   // all read it. Its rungs, highest first.
   {
-    const nx = (o) => upNextPick({ run: null, planQueued: null, autoOn: false, autoPick: null, best: null, ...o });
+    const full = (o) => upNextPick({ run: null, planQueued: null, appQueued: null, autoOn: false, autoPick: null, best: null, ...o });
+    const nx = (o) => full(o).pick;
     check('up next: Mix now\'s pick while it runs, over a re-ranked best and over Auto DJ',
-      nx({ run: 'X', best: 'Y' }) === 'X' && nx({ run: 'X', planQueued: 'Q', autoOn: true, autoPick: 'A' }) === 'X');
+      nx({ run: 'X', best: 'Y' }) === 'X' && nx({ run: 'X', planQueued: 'Q', appQueued: 'E', autoOn: true, autoPick: 'A' }) === 'X');
     check('up next: a pick Auto DJ queued, with Auto DJ off as well as on',
       nx({ planQueued: 'Q', best: 'Y' }) === 'Q' && nx({ planQueued: 'Q', autoOn: true, autoPick: 'A' }) === 'Q');
+    // SYS-B1: Mix now queued E, the listener started another song in
+    // Spotify, and E is still next in Spotify's queue. Without this rung the
+    // deck named the new song's best fit, and Mix now queued that behind E
+    // (the skip played E) or queued E a second time.
+    check('up next: a song the app queued earlier and has not played, after a queued plan pick',
+      nx({ appQueued: 'E', best: 'Y' }) === 'E' && nx({ appQueued: 'E', autoOn: true, autoPick: 'A' }) === 'E'
+      && nx({ planQueued: 'Q', appQueued: 'E' }) === 'Q');
     check('up next: Auto DJ\'s pick with it on, even with none yet',
       nx({ autoOn: true, autoPick: 'A', best: 'Y' }) === 'A' && nx({ autoOn: true, best: 'Y' }) === null);
     check('up next: otherwise the best fit', nx({ best: 'Y' }) === 'Y' && nx({}) === null);
+    // The host card says where the song came from, and "the best fit" only
+    // when it is (RR2-N2).
+    check('up next: says where it came from',
+      full({ run: 'X' }).from === 'mix' && full({ planQueued: 'Q' }).from === 'plan' && full({ appQueued: 'E' }).from === 'queued'
+      && full({ autoOn: true, autoPick: 'A' }).from === 'auto' && full({ best: 'Y' }).from === 'best' && full({}).from === 'best');
   }
   {
-    const qf = (o) => mixQueueFacts({ pickId: 'X', planQueuedId: null, handIds: [], maybeIds: [], upNextCount: 0, waitingCount: 0, handedOff: false, ...o });
+    // The session-wide record of what the app put in Spotify's queue.
+    const e = (id, atMs = 0, ids = [id]) => ({ id, ids, pick: id, atMs });
+    const idsOf = (l) => l.map((x) => x.id).join();
+    let l = appQueuedAdd([], e('A'));
+    l = appQueuedAdd(l, e('B'));
+    check('app queued: kept in the order Spotify took them', idsOf(l) === 'A,B');
+    check('app queued: one entry per song, however it was found queued', appQueuedAdd(l, e('A', 5)) === l);
+    check('app queued: an entry leaves when its song starts', idsOf(appQueuedAhead(l, ['A'])) === 'B' && idsOf(appQueuedAhead(l, ['B'])) === 'A');
+    check('app queued: another song starting leaves the list as it was, the same list', appQueuedAhead(l, ['Z']) === l);
+    check('app queued: a song relinked for this market starts under either id',
+      appQueuedAhead([e('P', 0, ['P', 'M'])], ['M']).length === 0 && appQueuedAhead([e('P', 0, ['P', 'M'])], ['P']).length === 0);
+    const S = APP_QUEUED_SETTLE_MS;
+    check('app queued: a fresh read that no longer lists a song shows it gone',
+      idsOf(appQueuedAfterRead(l, { ids: ['B', 'n9'], sentAtMs: S })) === 'B');
+    // Spotify applies commands out of order: a read sent straight after the
+    // add does not list it yet, and dropping it let Mix now queue it again.
+    check('app queued: a read sent before the add has settled proves nothing',
+      appQueuedAfterRead([e('A', 1_000)], { ids: [], sentAtMs: 1_000 + S - 1 }).length === 1
+      && appQueuedAfterRead([e('A', 1_000)], { ids: [], sentAtMs: 1_000 + S }).length === 0);
+    check('app queued: a read that lists everything leaves the same list', appQueuedAfterRead(l, { ids: ['A', 'B'], sentAtMs: S }) === l);
+    check('app queued: listed under its relinked id is still listed',
+      appQueuedAfterRead([e('P', 0, ['P', 'M'])], { ids: ['M'], sentAtMs: S }).length === 1);
+  }
+  {
+    const qf = (o) => mixQueueFacts({ pickId: 'X', planQueuedId: null, handIds: [], appIds: [], maybeIds: [], upNextCount: 0, waitingCount: 0, handedOff: false, ...o });
     const is = (r, a, m, h) => r.alreadyQueued === a && r.pickMaybeQueued === m && r.queuedByHand === h;
     check('queue facts: nothing known, nothing queued', is(qf({}), false, false, false));
     // Auto DJ queued X, was switched off, and Mix now was pressed on X. Read
@@ -2341,6 +2382,16 @@ console.log('\nThe changeover line');
     check('queue facts: a queued plan pick that is not this one does not make this one queued',
       !qf({ planQueuedId: 'Q' }).alreadyQueued);
     check('queue facts: with no pick nothing is already queued, and anything known is ahead', is(qf({ pickId: null, planQueuedId: 'Q', maybeIds: ['Q'] }), false, false, true));
+    // SYS-B1, RR2-O1: queued after another song, or by an Auto DJ switched
+    // off before Spotify answered, and still to play.
+    check('queue facts: a song the app queued earlier and has not played is already queued',
+      is(qf({ appIds: ['X'] }), true, false, false));
+    check('queue facts: one queued earlier and ahead of the pick is ahead of it',
+      is(qf({ appIds: ['E'] }), false, false, true) && is(qf({ appIds: ['E', 'X'] }), true, false, true));
+    check('queue facts: one queued earlier behind the pick is not ahead of it',
+      is(qf({ appIds: ['X', 'E'] }), true, false, false));
+    check('queue facts: a known queued song beats asking about a timed-out add of it',
+      is(qf({ appIds: ['X'], maybeIds: ['X'] }), true, false, false));
   }
 
   // Today's rules, inlined from SpotifySection.requestOverlayClose.

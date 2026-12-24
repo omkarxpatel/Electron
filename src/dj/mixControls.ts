@@ -129,7 +129,78 @@ export function lanesForStyle(style: TransitionStyle): readonly PadLane[] {
   }
 }
 
+// ── What the app has queued ───────────────────────────────────────────────
+
+/**
+ * A song the app put in Spotify's queue (Auto DJ's add, Mix now's, or a
+ * Queue button's) that has not started playing yet.
+ *
+ * Kept for the whole session rather than per playing song. Spotify keeps
+ * "Next in queue" when the listener starts another song, and the per-song
+ * lists forgot it: Mix now on the listener's song then queued a second song
+ * behind the first and the skip played the first under the second's outro,
+ * or queued the first again and it played twice.
+ */
+export interface AppQueued<P> {
+  /** The pick's own id, as the ranking and Mix now name it. */
+  id: string;
+  /** Every id it may play or be listed under: a track relinked for this
+   *  market plays under another id, with the playlist's in `linked_from`. */
+  ids: readonly string[];
+  pick: P;
+  /** When Spotify answered the add, ms on the caller's clock. */
+  atMs: number;
+}
+
+/**
+ * How long after Spotify answers an add a fresh queue read must have been
+ * sent before the song missing from it means it has gone. Spotify applies
+ * commands out of order (1.5.13, 1.5.16): a read sent straight after the add
+ * does not list it yet, and dropping it then let Mix now queue it again. Above
+ * the 3 s `untilQueued` waits for an add to show.
+ */
+export const APP_QUEUED_SETTLE_MS = 10_000;
+
+const sharesId = (a: readonly string[], b: readonly string[]): boolean => a.some((id) => b.includes(id));
+
+/** Appended: Spotify plays its queue in the order the songs were added.
+ *  Once per song: a timed-out add answered late and the queue read that
+ *  found it listed are one song in Spotify's queue, not two. */
+export function appQueuedAdd<P>(list: readonly AppQueued<P>[], e: AppQueued<P>): readonly AppQueued<P>[] {
+  return list.some((x) => x.id === e.id) ? list : [...list, e];
+}
+
+/**
+ * The entries still to come while `playingIds` plays, in queue order. An
+ * entry leaves when its song starts. Read in render as well as pruned on the
+ * song change, so the render that first shows the new song does not name it
+ * as next. The same list back when nothing left, so state set from it does
+ * not re-render.
+ */
+export function appQueuedAhead<P>(list: readonly AppQueued<P>[], playingIds: readonly string[]): readonly AppQueued<P>[] {
+  const ahead = list.filter((e) => !sharesId(e.ids, playingIds));
+  return ahead.length === list.length ? list : ahead;
+}
+
+/**
+ * The entries a fresh read of Spotify's queue leaves standing. One the read
+ * does not list has gone (played unseen, or removed in Spotify), but only if
+ * the read was sent long enough after the add: see APP_QUEUED_SETTLE_MS. A
+ * song still listed may only be the playing playlist's own copy further
+ * down, so being listed proves nothing and is kept.
+ */
+export function appQueuedAfterRead<P>(
+  list: readonly AppQueued<P>[],
+  read: { ids: readonly string[]; sentAtMs: number },
+): readonly AppQueued<P>[] {
+  const kept = list.filter((e) => sharesId(e.ids, read.ids) || read.sentAtMs < e.atMs + APP_QUEUED_SETTLE_MS);
+  return kept.length === list.length ? list : kept;
+}
+
 // ── Mix now ───────────────────────────────────────────────────────────────
+
+/** Where `upNextPick` found the song, which the host card says. */
+export type UpNextFrom = 'mix' | 'plan' | 'queued' | 'auto' | 'best';
 
 /**
  * The one song the DJ view names as next, and the one Mix now hands over to.
@@ -146,28 +217,34 @@ export function lanesForStyle(style: TransitionStyle): readonly PadLane[] {
  *    pick stays queued (Spotify cannot take it back), and the deck showed the
  *    re-ranked best instead: Mix now then queued that one behind it, or the
  *    same song a second time, and the skip played the queued one.
- * 3. With Auto DJ on, its pick, which may still be swapped.
- * 4. Otherwise the best fit right now.
+ * 3. The earliest song the app queued that is still to play
+ *    (`appQueuedAhead`). It is what Spotify plays next, whatever has been
+ *    played or picked since it was queued.
+ * 4. With Auto DJ on, its pick, which may still be swapped.
+ * 5. Otherwise the best fit right now.
  */
 export function upNextPick<P>(f: {
   run: P | null;
   planQueued: P | null;
+  appQueued: P | null;
   autoOn: boolean;
   autoPick: P | null;
   best: P | null;
-}): P | null {
-  if (f.run !== null) return f.run;
-  if (f.planQueued !== null) return f.planQueued;
-  return f.autoOn ? f.autoPick : f.best;
+}): { pick: P | null; from: UpNextFrom } {
+  if (f.run !== null) return { pick: f.run, from: 'mix' };
+  if (f.planQueued !== null) return { pick: f.planQueued, from: 'plan' };
+  if (f.appQueued !== null) return { pick: f.appQueued, from: 'queued' };
+  return f.autoOn ? { pick: f.autoPick, from: 'auto' } : { pick: f.best, from: 'best' };
 }
 
 /**
  * What Spotify is known to have queued after the playing song, as Mix now's
  * press reads it for `pickId`.
  *
- * - `alreadyQueued`: the pick is there, from Auto DJ's plan (on or off) or
- *   from the panel. The outro starts on the press; adding it again would
- *   play it twice.
+ * - `alreadyQueued`: the pick is there, from Auto DJ's plan (on or off),
+ *   from the panel, or from anything the app queued earlier in the session
+ *   that has not played. The outro starts on the press; adding it again
+ *   would play it twice.
  * - `pickMaybeQueued`: the pick's own request timed out, and may have
  *   landed. The press asks Spotify's queue rather than sending it again.
  * - `queuedByHand`: something else is ahead of the pick and the skip would
@@ -183,6 +260,9 @@ export function mixQueueFacts(f: {
   /** Songs the panel's Queue buttons or Mix now got into Spotify's queue
    *  for the playing song. */
   handIds: readonly string[];
+  /** Every song the app queued this session that is still to play, in
+   *  queue order (`appQueuedAhead`), whichever song it was queued after. */
+  appIds: readonly string[];
   /** Songs whose queue request for the playing song timed out. */
   maybeIds: readonly string[];
   upNextCount: number;
@@ -190,13 +270,19 @@ export function mixQueueFacts(f: {
   handedOff: boolean;
 }): { alreadyQueued: boolean; pickMaybeQueued: boolean; queuedByHand: boolean } {
   const { pickId } = f;
-  const alreadyQueued = pickId !== null && (f.planQueuedId === pickId || f.handIds.includes(pickId));
+  const alreadyQueued =
+    pickId !== null && (f.planQueuedId === pickId || f.handIds.includes(pickId) || f.appIds.includes(pickId));
   const pickMaybeQueued = pickId !== null && !alreadyQueued && f.maybeIds.includes(pickId);
+  // Queued earlier and ahead of the pick in Spotify's queue: all of them
+  // when the pick is not among them, since an add goes to the back.
+  const at = pickId === null ? -1 : f.appIds.indexOf(pickId);
+  const appAhead = at < 0 ? f.appIds.length > 0 : at > 0;
   const queuedByHand =
     f.upNextCount > 0 ||
     f.waitingCount > 0 ||
     (f.handedOff && !alreadyQueued && !pickMaybeQueued) ||
     f.handIds.some((id) => id !== pickId) ||
+    appAhead ||
     f.maybeIds.some((id) => id !== pickId);
   return { alreadyQueued, pickMaybeQueued, queuedByHand };
 }
@@ -213,6 +299,9 @@ export interface MixNowFacts {
   playing: boolean;
   hasPick: boolean;
   learnerBusy: boolean;
+  /** The last skip went unanswered and may still land (SKIP_SETTLE_MS in
+   *  useDjSession). */
+  skipUnsettled: boolean;
   queuedByHand: boolean;
   queueing: boolean;
   mixing: boolean;
@@ -230,6 +319,9 @@ export function mixNowBlock(f: MixNowFacts): string | null {
   if (!f.hasPick) return 'No pick yet';
   // The learner owns the queue; adding to it mid-run corrupts its playlists.
   if (f.learnerBusy) return 'Paused while Learn playlists runs';
+  // Spotify never answered the last skip, and it can still land: a second
+  // would go out on top of it and skip past the pick.
+  if (f.skipUnsettled) return 'Waiting to see if the last skip lands';
   // The skip would play the user's queued song, not the pick the outro was built for.
   if (f.queuedByHand) return 'Songs you queued play first';
   // A second press while the pick is in flight would queue it twice.
