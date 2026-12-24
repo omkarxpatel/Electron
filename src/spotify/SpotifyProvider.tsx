@@ -121,12 +121,6 @@ export function useLibrary(): LibraryContextValue {
   return v;
 }
 
-// ── Convenience selector: id of the track currently playing, or null. ──────
-
-export function useCurrentlyPlayingId(): string | null {
-  return usePlayback().playback?.item?.id ?? null;
-}
-
 // ── Provider ────────────────────────────────────────────────────────────────
 
 interface ProviderProps {

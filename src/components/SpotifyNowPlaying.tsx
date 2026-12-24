@@ -444,7 +444,7 @@ function SpotifyNowPlayingImpl({
             onTouchEnd={commitSeek}
             onKeyUp={commitSeek}
           />
-          {seekMark && duration > 0 && seekPending(seekMark.sentAtMs, heardReceivedAtMs) ? (
+          {delayMs > 0 && seekMark && duration > 0 && seekPending(seekMark.sentAtMs, heardReceivedAtMs) ? (
             <span
               className="np-seek-marker"
               style={{ left: `${(Math.min(seekMark.targetMs, duration) / duration) * 100}%` }}

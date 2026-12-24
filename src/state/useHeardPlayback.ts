@@ -32,7 +32,7 @@ export function useHeardPlayback(): HeardPlayback {
   return v;
 }
 
-/** Same derivation as useCurrentlyPlayingId, from what is being heard. */
+/** Id of the track being heard, or null: the item's id, as the live id was read before Stems. */
 export function useHeardPlayingId(): string | null {
   return useHeardPlayback().playback?.item?.id ?? null;
 }
