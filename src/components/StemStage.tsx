@@ -149,6 +149,12 @@ export function StemStage({ player, mix, active, compensationDb }: Props) {
   compensationDbRef.current = compensationDb;
   const frameCapHzRef = useRef(frameCapHz);
   frameCapHzRef.current = frameCapHz;
+  // Bumped by every layout, as in StemLanes. Setting canvas.width clears the
+  // bitmap, and the ResizeObserver runs after the frame has drawn, so with only
+  // the 30 Hz cap deciding, the stage stayed blank for up to three frames each
+  // time the lyric space opened or closed. A frame after a layout draws whatever
+  // the cap says.
+  const layoutCountRef = useRef(0);
 
   // As the spectrum's: a graph rebuild makes a new player, and the old node
   // goes with the analysers still hanging off it. Take them off the old one,
@@ -183,6 +189,7 @@ export function StemStage({ player, mix, active, compensationDb }: Props) {
       const box = canvas.getBoundingClientRect();
       canvas.width = Math.max(1, Math.round(box.width * dpr));
       canvas.height = Math.max(1, Math.round(box.height * dpr));
+      layoutCountRef.current += 1;
     };
     layout();
     const observer = new ResizeObserver(layout);
@@ -200,12 +207,15 @@ export function StemStage({ player, mix, active, compensationDb }: Props) {
     if (!g) return;
     let rafId = 0;
     let lastTick = 0;
+    let drawnLayout = -1;
     const tick = (now: number): void => {
       rafId = requestAnimationFrame(tick);
       // frameDue reads null as uncapped, so the stage's own cap stands alone then.
       const tierCapHz = frameCapHzRef.current;
-      if (!frameDue(now, lastTick, tierCapHz === null ? STAGE_MAX_HZ : Math.min(tierCapHz, STAGE_MAX_HZ))) return;
+      const capHz = tierCapHz === null ? STAGE_MAX_HZ : Math.min(tierCapHz, STAGE_MAX_HZ);
+      if (layoutCountRef.current === drawnLayout && !frameDue(now, lastTick, capHz)) return;
       lastTick = now;
+      drawnLayout = layoutCountRef.current;
       const taps = connectedRef.current ? tapsRef.current : null;
       drawStage(g, canvas.width, canvas.height, taps, gainsRef.current, compensationDbRef.current, now);
     };
