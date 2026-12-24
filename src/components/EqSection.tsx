@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { EqPanel } from './EqPanel';
 import { useAiEnhancer, type AiEffectTargets, type AiEnhancerStatus } from '../audio/useAiEnhancer';
-import { useCurrentlyPlayingId } from '../spotify/SpotifyProvider';
+import { useHeardPlayingId } from '../state/useHeardPlayback';
 import type { UseTrackMemoryReturn } from '../state/trackMemory';
 import type { LoudnessTap } from '../audio/loudnessTap';
 import type { OnsetTap } from '../audio/onsetTap';
@@ -153,7 +153,7 @@ export function EqSection({
   const onMeasurementRef = useRef(onMeasurement);
   onMeasurementRef.current = onMeasurement;
   const flashClearTimersRef = useRef<number[]>([]);
-  const playingId = useCurrentlyPlayingId();
+  const playingId = useHeardPlayingId();
   const trackId = measuringTrackIdOverride !== undefined ? measuringTrackIdOverride : playingId;
   // Looked up per render rather than per tick — the enhancer reads it through
   // a ref, and it only matters on the tick where trackId changes.

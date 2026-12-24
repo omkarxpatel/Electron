@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useRenderCount } from '../perf';
 import type { SpotifyPlaybackState, SpotifyImage } from '../spotify/types';
 import { formatDuration as formatTime } from '../shared/format';
@@ -6,6 +6,7 @@ import { requestOverlayNav } from '../spotify/navigation';
 import { shouldRestartTrack } from '../spotify/useSpotify';
 import { useFrameBudget } from '../hooks/frameBudget';
 import { frameDue } from '../state/quality';
+import { seekPending } from '../state/heardPlayback';
 
 interface Props {
   playback: SpotifyPlaybackState | null;
@@ -18,6 +19,15 @@ interface Props {
   cycleRepeat: () => void;
   toggleSaveCurrent: () => void;
   savedCurrent: boolean | null;
+  /** Spotify's own play state, for the play/pause icon only. `playback` is
+   *  what is being heard; togglePlay decides from the live state, so an icon
+   *  that followed the heard one would still read "pause" for D seconds after
+   *  a pause and a second press would resume playback. */
+  livePlaying: boolean;
+  /** When the heard snapshot arrived, to tell if a seek has been heard yet. */
+  heardReceivedAtMs: number;
+  /** How far behind Spotify the sound is. 0 with Stems closed. */
+  delayMs: number;
   /** The playing track isn't in the playlist that's open — i.e. Smart Shuffle
    *  spliced it in. Computed by NowPlayingBar, which has the track list. */
   suggested: boolean;
@@ -93,6 +103,9 @@ function SpotifyNowPlayingImpl({
   cycleRepeat,
   toggleSaveCurrent,
   savedCurrent,
+  livePlaying,
+  heardReceivedAtMs,
+  delayMs,
   suggested,
   onTrackContextMenu,
 }: Props) {
@@ -128,6 +141,8 @@ function SpotifyNowPlayingImpl({
   const draggingRef = useRef<boolean>(false);
   const seekLockUntilRef = useRef<number>(0);
   const lastPrevClickRef = useRef<number>(0);
+  // Where the last in-app seek was aimed, kept while Stems delays the sound.
+  const [seekMark, setSeekMark] = useState<{ targetMs: number; sentAtMs: number } | null>(null);
 
   /* Volume slider — also uncontrolled. */
   const volumeInputRef = useRef<HTMLInputElement>(null);
@@ -217,6 +232,16 @@ function SpotifyNowPlayingImpl({
 
   const commitSeek = (): void => {
     const v = Number(progressInputRef.current?.value ?? localProgressRef.current);
+    if (delayMs > 0) {
+      // The old spot plays out for D more seconds. Moving the thumb to the
+      // target now would show a position nobody is hearing, then snap back
+      // when the next poll lands and invite a second seek. Leave the thumb on
+      // the heard position and mark the target until it is heard.
+      seek(v);
+      setSeekMark({ targetMs: v, sentAtMs: Date.now() });
+      draggingRef.current = false;
+      return;
+    }
     seekLockUntilRef.current = Date.now() + POLL_LOCKOUT_MS;
     seek(v);
     localProgressRef.current = v;
@@ -366,7 +391,7 @@ function SpotifyNowPlayingImpl({
             onClick={togglePlay}
             aria-label="Play/Pause"
           >
-            {playback?.is_playing ? <IconPause /> : <IconPlay />}
+            {livePlaying ? <IconPause /> : <IconPlay />}
           </button>
           <button
             type="button"
@@ -403,6 +428,7 @@ function SpotifyNowPlayingImpl({
           <span ref={elapsedTimeRef} className="sp-time">
             {formatTime(initialProgress)}
           </span>
+          <div className="sp-progress-track">
           <input
             ref={progressInputRef}
             type="range"
@@ -418,6 +444,15 @@ function SpotifyNowPlayingImpl({
             onTouchEnd={commitSeek}
             onKeyUp={commitSeek}
           />
+          {seekMark && duration > 0 && seekPending(seekMark.sentAtMs, heardReceivedAtMs) ? (
+            <span
+              className="np-seek-marker"
+              style={{ left: `${(Math.min(seekMark.targetMs, duration) / duration) * 100}%` }}
+              title="Where you seeked to. You will hear it shortly."
+              aria-hidden
+            />
+          ) : null}
+          </div>
           <span className="sp-time">{formatTime(duration)}</span>
         </div>
       </div>

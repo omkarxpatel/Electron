@@ -5,6 +5,7 @@ import { SpotifyTrackList } from './SpotifyTrackList';
 import { prefetchLyrics } from '../lyrics/useLyrics';
 import { getQueue } from '../spotify/api';
 import { useLibrary, usePlayback } from '../spotify/SpotifyProvider';
+import { useHeardPlayback } from '../state/useHeardPlayback';
 import { useTransportShortcuts } from '../spotify/useTransportShortcuts';
 import type { SpotifyTrack } from '../spotify/types';
 import { onOverlayNav } from '../spotify/navigation';
@@ -82,6 +83,8 @@ interface Props {
 export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapsed, dj, djStage, onDjStage }: Props) {
   const library = useLibrary();
   const playback = usePlayback();
+  // Lyrics follow the sound; the DJ and up-next reads below stay live.
+  const heard = useHeardPlayback();
   // Here rather than in the queue page: the hand-off has to keep running
   // whether or not that page is open, and this section is mounted for as
   // long as Spotify is. Auto DJ is mounted here for the same reason.
@@ -389,7 +392,7 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
         {showLyrics && (
           <SectionBoundary label="lyrics">
             <Suspense fallback={null}>
-              <LyricsPane playback={playback.playback} active={active} />
+              <LyricsPane playback={heard.playback} active={active} />
             </Suspense>
           </SectionBoundary>
         )}

@@ -22,7 +22,8 @@ import type { LiveMeasurement } from './components/DjPanel';
 import { useTrackMemory } from './state/trackMemory';
 import { useOvernightLearner } from './dj/useOvernightLearner';
 import { useAudioEngine } from './audio/useAudioEngine';
-import { STEMS_CLOSED, stemsEngineDelayS, stemsReducer } from './audio/stemsMachine';
+import { STEMS_CLOSED, stemsDelayMs, stemsEngineDelayS, stemsReducer } from './audio/stemsMachine';
+import { HeardPlaybackContext, useHeardPlaybackState } from './state/useHeardPlayback';
 import { useStemsSession } from './state/useStemsSession';
 import { useAudioOutput } from './audio/useAudioOutput';
 import { useAudioSource } from './audio/useAudioSource';
@@ -168,6 +169,9 @@ function AppContent() {
   const playback = usePlayback();
   // Declared right after playback: the heard delay and autoLevelDb read it.
   const [stems, dispatchStems] = useReducer(stemsReducer, STEMS_CLOSED);
+  // What is being heard, D behind Spotify's snapshot. Song-timed consumers read
+  // it; actions and polling stay on `playback`.
+  const heard = useHeardPlaybackState(playback.playback, stemsDelayMs(stems));
   /**
    * Level match for the current track.
    *
@@ -184,11 +188,11 @@ function AppContent() {
    */
   const autoLevelDb = useMemo(() => {
     if (!settings.autoLevel) return 0;
-    const known = trackMemory.recall(playback.playback?.item?.id ?? null);
+    const known = trackMemory.recall(heard.playback?.item?.id ?? null);
     if (!known || known.lufs === null) return 0;
     const wanted = AUTO_LEVEL_TARGET_LUFS - known.lufs;
     return Math.max(-AUTO_LEVEL_MAX_DB, Math.min(AUTO_LEVEL_MAX_DB, wanted));
-  }, [settings.autoLevel, trackMemory, playback.playback?.item?.id]);
+  }, [settings.autoLevel, trackMemory, heard.playback?.item?.id]);
 
   /**
    * Live key and tempo of the playing track, pushed up by the enhancer.
@@ -260,8 +264,8 @@ function AppContent() {
   }, [analyser, setLearnMuted]);
   const library = useLibrary();
   const albumImageUrl = useMemo(
-    () => pickMediumImage(playback.playback?.item?.album?.images) ?? null,
-    [playback.playback?.item?.album?.images],
+    () => pickMediumImage(heard.playback?.item?.album?.images) ?? null,
+    [heard.playback?.item?.album?.images],
   );
   const hasSource = audioSource.stream !== null;
 
@@ -550,6 +554,7 @@ function AppContent() {
   }, [rightCollapsed]);
 
   return (
+    <HeardPlaybackContext.Provider value={heard}>
     <FrameBudgetContext.Provider value={frameBudget}>
     <div
       className="app"
@@ -719,6 +724,7 @@ function AppContent() {
       <PerfOverlay />
     </div>
     </FrameBudgetContext.Provider>
+    </HeardPlaybackContext.Provider>
   );
 }
 

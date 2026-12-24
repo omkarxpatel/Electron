@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { usePlayback } from '../spotify/SpotifyProvider';
+import { useHeardPlayback } from '../state/useHeardPlayback';
 import { useLyrics } from '../lyrics/useLyrics';
 import type { Palette } from '../visualizers/palettes';
 import type { NotchState } from '../types/api';
@@ -24,8 +25,9 @@ interface Props {
 }
 
 export function NotchBridge({ albumPalette }: Props): null {
-  const { playback, savedCurrent, togglePlay, next, previousOrRestart, seek, toggleShuffle, toggleSaveCurrent } =
+  const { savedCurrent, togglePlay, next, previousOrRestart, seek, toggleShuffle, toggleSaveCurrent } =
     usePlayback();
+  const { playback } = useHeardPlayback();
 
   const item = playback?.item ?? null;
   const title = item?.name ?? '';

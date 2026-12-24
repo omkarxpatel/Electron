@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SpotifyNowPlaying } from './SpotifyNowPlaying';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { usePlayback, useLibrary } from '../spotify/SpotifyProvider';
+import { useHeardPlayback } from '../state/useHeardPlayback';
 import { buildTrackMenuItems, createEditRunner } from '../spotify/trackMenu';
 import { usePlaylistIndex } from '../spotify/usePlaylistIndex';
 import { requestOverlayNav } from '../spotify/navigation';
@@ -23,6 +24,7 @@ const NOTICE_MS = 2600;
  */
 export function NowPlayingBar() {
   const p = usePlayback();
+  const heard = useHeardPlayback();
   const lib = useLibrary();
 
   // Smart Shuffle splices tracks that aren't in the playlist into the queue,
@@ -46,10 +48,10 @@ export function NowPlayingBar() {
   //
   // Liked Songs is excluded: it plays as a uri list with no context, so there
   // is nothing to compare against.
-  const item = p.playback?.item ?? null;
+  const item = heard.playback?.item ?? null;
   const trackId = item?.id ?? null;
   const originalId = item?.linked_from?.id ?? null;
-  const contextUri = p.playback?.context?.uri ?? null;
+  const contextUri = heard.playback?.context?.uri ?? null;
   const suggested =
     trackId !== null &&
     contextUri !== null &&
@@ -155,7 +157,10 @@ export function NowPlayingBar() {
         />
       )}
     <SpotifyNowPlaying
-      playback={p.playback}
+      playback={heard.playback}
+      livePlaying={p.playback?.is_playing === true}
+      heardReceivedAtMs={heard.receivedAtMs}
+      delayMs={heard.delayMs}
       togglePlay={p.togglePlay}
       next={p.next}
       previous={p.previous}

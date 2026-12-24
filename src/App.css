@@ -1920,6 +1920,29 @@
   max-width: 520px;
 }
 
+/* Wraps the progress input so the seek marker can sit on its track. */
+.sp-progress-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+/* Where an in-app seek was aimed, while Stems still has the old spot playing
+   out. Without it the thumb looks like it snapped back and invites a second
+   seek. */
+.np-seek-marker {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  background: var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
 .sp-time {
   font-size: 10.5px;
   color: rgba(255, 255, 255, 0.4);

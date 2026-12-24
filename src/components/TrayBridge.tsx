@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { usePlayback } from '../spotify/SpotifyProvider';
+import { useHeardPlayback } from '../state/useHeardPlayback';
 
 /**
  * Wiring between the menu-bar tray (main process) and the Spotify session
@@ -12,7 +13,9 @@ import { usePlayback } from '../spotify/SpotifyProvider';
  *   ↓  transport commands from the tray's menu items
  */
 export function TrayBridge(): null {
-  const { playback, togglePlay, next, previousOrRestart } = usePlayback();
+  const { togglePlay, next, previousOrRestart } = usePlayback();
+  // The tray title names the song being heard, not the one Spotify moved on to.
+  const { playback } = useHeardPlayback();
 
   // The transport subscription is registered once. Actions are read through a
   // ref so a new callback identity from the 1.5 s playback poll doesn't tear

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { usePlayback } from '../spotify/SpotifyProvider';
+import { useHeardPlayback } from '../state/useHeardPlayback';
 import { useLyrics } from '../lyrics/useLyrics';
 import { findCurrentLineIndex } from '../lyrics/parseLrc';
 
@@ -23,7 +23,7 @@ interface Props {
 }
 
 export function ImmersiveLyrics({ active }: Props) {
-  const { playback } = usePlayback();
+  const { playback } = useHeardPlayback();
   const track = playback?.item ?? null;
   const lyrics = useLyrics(
     track?.name ?? null,
