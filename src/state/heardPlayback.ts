@@ -129,3 +129,38 @@ export function heardAt<T extends Positioned | null>(
   }
   return { history, entry, delayMs, out: { playback, receivedAtMs: entry.receivedAtMs, delayMs } };
 }
+
+// ── A heard value ──────────────────────────────────────────────────────────
+
+/** What one render of useHeardValue leaves for the next, and its answer. */
+export interface HeardValue<T> {
+  history: readonly Timed<T>[];
+  value: T;
+}
+
+/**
+ * The value that was in effect delayMs ago, for one render: the one that
+ * belongs to what is being heard, as heardAt is for a playback snapshot. Pure,
+ * so the hook can run it during render. With delayMs 0 the answer is `live`
+ * itself. Looked up by time, a wall clock set back since the newest entry was
+ * stamped (Date.now() is not monotonic) would hand an older value to a screen
+ * with Stems closed.
+ */
+export function heardValueAt<T>(
+  history: readonly Timed<T>[],
+  live: T,
+  delayMs: number,
+  nowMs: number,
+): HeardValue<T> {
+  let next = history;
+  // Append only when the newest entry is not already `live`, as heardAt does:
+  // StrictMode renders twice, and a second append would stamp the value as
+  // arriving later than it did. Object.is, as React compares: with !== a NaN
+  // never equals itself, so it would be stamped again on every render.
+  if (next.length === 0 || !Object.is(next[next.length - 1].value, live)) {
+    next = pruneBefore([...next, { value: live, receivedAtMs: nowMs }], nowMs - HEARD_HISTORY_MS);
+  }
+  if (delayMs === 0) return { history: next, value: live };
+  // Never null: the history holds `live` at least.
+  return { history: next, value: (entryAt(next, nowMs - delayMs) as Timed<T>).value };
+}

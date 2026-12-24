@@ -31,7 +31,9 @@ interface Props {
   active: boolean;
   panelOpen: boolean;
   onTogglePanel: () => void;
-  /** What the macOS slider took off the capture, in dB, for the visuals to add back. */
+  /** What the macOS slider took off the capture, in dB, for the visuals to add
+   *  back: the value for what is heard, not the slider now. The stems drawn here
+   *  were captured D ago, under the slider as it was then (useHeardValue). */
   captureCompensationDb: number;
   /** Whether App is drawing the lyric line over this screen (settings.showLyrics). */
   lyricsShown: boolean;

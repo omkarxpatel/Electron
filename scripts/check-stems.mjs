@@ -130,7 +130,7 @@ async function partA() {
     execFileSync('node', ['-e', `require('fs').writeFileSync(${JSON.stringify(join(out, 'package.json'))}, '{"type":"module"}')`]);
     const load = (p) => import(pathToFileURL(join(out, p)).href);
     const { computeStemsDelay, delayFrames, effectiveGains, UNITY_MIX } = await load('src/audio/stemsTiming.js');
-    const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending, heardAt } = await load('src/state/heardPlayback.js');
+    const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending, heardAt, heardValueAt } = await load('src/state/heardPlayback.js');
     const { createEnvelopeRing, pushEnvelope, laneValue, levelFraction, meterPeak, holdPeak, PEAK_HOLD_MS } = await load('src/audio/stemEnvelopes.js');
     const { stageBandEdges, stageBandCentresHz, createStageBands, measureStageBands, summarizeStagePart } = await load('src/audio/stemStage.js');
     const { encodeAudio, encodeReset, FrameReader, FRAME_STEMS, FRAME_STATUS } = await load('electron/stemsFrames.js');
@@ -213,6 +213,24 @@ async function partA() {
       eq(heardAt(heardAt(null, null, 0, 0), null, 3500, 100).out.playback, null);
       const unknown = { ...at(0), progress_ms: null };
       eq(heardAt(heardAt(null, unknown, 0, 0), unknown, 3500, 100).out.playback === unknown, true);
+    });
+    test('heardValueAt', () => {
+      // The capture compensation with D = 3500 ms: the Mac's volume goes from 100% to 50% at 10000 ms.
+      let m = heardValueAt([], 0, 3500, 5000);
+      m = heardValueAt(m.history, 32, 3500, 10000);
+      eq(m.value, 0); // the stems on screen were captured at full volume
+      eq(heardValueAt(m.history, 32, 3500, 13499).value, 0);
+      eq(heardValueAt(m.history, 32, 3500, 13500).value, 32); // heard D after the move
+      eq(nextChangeMs(m.history, 3500, 10000), 13500); // when the hook wakes to show it
+      // StrictMode's second render passes the same value: not stamped again
+      eq(heardValueAt(m.history, 32, 3500, 12000).history === m.history, true);
+      // Stems closed: the live value itself, in the call it arrives
+      const live = { db: 6 };
+      eq(heardValueAt(m.history, live, 0, 13000).value === live, true);
+      eq(heardValueAt(m.history, 32, 0, 9000).value, 32); // even with the wall clock set back past the move
+      // A NaN equals itself here, so it is not appended on every render
+      const nan = heardValueAt([], NaN, 3500, 0);
+      eq(heardValueAt(nan.history, NaN, 3500, 1).history === nan.history, true);
     });
 
     test('stemEnvelopes', () => {

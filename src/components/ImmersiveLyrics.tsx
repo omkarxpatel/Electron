@@ -47,7 +47,8 @@ interface Props {
    *  vocal lane times the words to the singer. */
   stemEnvelopes: EnvelopeRing | null;
   /** The capture compensation in dB. The Stems player is fed ahead of it,
-   *  so the vocal lane reads low by the Mac's volume slider. */
+   *  so the vocal lane reads low by the Mac's volume slider. The value for
+   *  what is heard: the lane's audio was captured D ago (useHeardValue). */
   vocalOffsetDb: number;
 }
 
