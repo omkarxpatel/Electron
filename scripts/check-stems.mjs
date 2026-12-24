@@ -129,7 +129,7 @@ async function partA() {
     execFileSync('node', ['-e', `require('fs').writeFileSync(${JSON.stringify(join(out, 'package.json'))}, '{"type":"module"}')`]);
     const load = (p) => import(pathToFileURL(join(out, p)).href);
     const { computeStemsDelay, delayFrames, effectiveGains, UNITY_MIX } = await load('src/audio/stemsTiming.js');
-    const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending } = await load('src/state/heardPlayback.js');
+    const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending, heardAt } = await load('src/state/heardPlayback.js');
     const { createEnvelopeRing, pushEnvelope, laneValue } = await load('src/audio/stemEnvelopes.js');
     const { encodeAudio, encodeReset, FrameReader, FRAME_STEMS, FRAME_STATUS } = await load('electron/stemsFrames.js');
     const { STEMS_CLOSED, stemsReducer: r, stemsDelayMs, stemsEngineDelayS, isStemsOpen, stemsButtonState } = await load('src/audio/stemsMachine.js');
@@ -181,6 +181,36 @@ async function partA() {
       eq(seekPending(5000, 4000), true);
       eq(seekPending(5000, 6000), true); // a poll in flight at the seek can still carry the old position
       eq(seekPending(5000, 6100), false);
+    });
+    test('heardAt', () => {
+      // A poll every 1.5 s, from 0 ms; each progress_ms is the position as the snapshot arrived.
+      const at = (progressMs) => ({ progress_ms: progressMs, is_playing: true, item: { duration_ms: 200000 } });
+      const polls = [at(10000), at(11500), at(13000), at(14500), at(16000)];
+      // Stems never opened: each snapshot is the heard one, by identity, in the render it arrives
+      let m = null;
+      polls.forEach((p, k) => {
+        m = heardAt(m, p, 0, k * 1500);
+        eq(m.out.playback === p, true);
+        eq(m.out.receivedAtMs, k * 1500);
+      });
+      const quiet = heardAt(m, polls[4], 0, 6200);
+      eq(quiet.out === m.out, true); // nothing new: the same object, so no consumer re-anchors
+      // open, 0 -> 3500 ms at 6200: the snapshot in effect at 2700 arrived at 1500, re-anchored to 2700
+      m = heardAt(quiet, polls[4], 3500, 6200);
+      eq(m.out.playback.progress_ms, 12700);
+      eq([m.out.receivedAtMs, m.out.delayMs], [1500, 3500]);
+      // close, 3500 -> 0 at 7000: the newest snapshot arrived at 6000, re-anchored to now, not left 1 s behind
+      m = heardAt(m, polls[4], 0, 7000);
+      eq(m.out.playback.progress_ms, 17000);
+      eq([m.out.receivedAtMs, m.out.delayMs], [6000, 0]);
+      // the next poll after the close passes through unchanged
+      const next = at(17500);
+      m = heardAt(m, next, 0, 7500);
+      eq(m.out.playback === next, true);
+      // a delay change passes a null snapshot or a null position through, never invents one
+      eq(heardAt(heardAt(null, null, 0, 0), null, 3500, 100).out.playback, null);
+      const unknown = { ...at(0), progress_ms: null };
+      eq(heardAt(heardAt(null, unknown, 0, 0), unknown, 3500, 100).out.playback === unknown, true);
     });
 
     test('stemEnvelopes', () => {

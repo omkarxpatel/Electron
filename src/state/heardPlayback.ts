@@ -57,3 +57,75 @@ export function nextChangeMs<T>(history: readonly Timed<T>[], delayMs: number, n
 export function seekPending(seekSentAtMs: number, heardReceivedAtMs: number): boolean {
   return heardReceivedAtMs < seekSentAtMs + SEEK_LOCKOUT_MS;
 }
+
+// ── The heard snapshot ─────────────────────────────────────────────────────
+
+/** What a song-timed consumer reads. */
+export interface Heard<T> {
+  playback: T;
+  /** When the snapshot in `playback` arrived, for the seek marker. */
+  receivedAtMs: number;
+  delayMs: number;
+}
+
+/** What one render leaves for the next. */
+export interface HeardMemo<T> {
+  history: Timed<T>[];
+  entry: Timed<T>;
+  delayMs: number;
+  out: Heard<T>;
+}
+
+/** The fields a snapshot's position is re-anchored from. */
+interface Positioned {
+  progress_ms: number | null;
+  is_playing: boolean;
+  item: { duration_ms: number } | null;
+}
+
+/**
+ * The snapshot heard now, for one render. Pure, so the hook can run it during
+ * render: with delayMs 0 the heard snapshot must be the live one, by identity
+ * and in the same render, or every consumer runs one render behind
+ * usePlayback() with Stems closed.
+ *
+ * When the delay changes, the snapshot handed over was not heard delayMs after
+ * it arrived, so its own progress_ms is wrong by the difference, and it is
+ * re-anchored to the position heard now. That is Stems opening (0 to D) and
+ * closing (D to 0, which error and too-slow do too). When only the open
+ * re-anchored, every close handed over the newest live snapshot with a
+ * progress_ms up to one poll (1.5 s) old, and consumers anchor on a new
+ * snapshot as it arrives, so lyrics and progress trailed the sound by up to
+ * that much until the next poll. A null snapshot or a null position is passed
+ * through, not invented.
+ */
+export function heardAt<T extends Positioned | null>(
+  prev: HeardMemo<T> | null,
+  live: T,
+  delayMs: number,
+  nowMs: number,
+): HeardMemo<T> {
+  let history = prev ? prev.history : [];
+  // Append only when the newest entry is not already `live`: StrictMode runs
+  // render twice, and a second append would stamp the snapshot as received
+  // later than it was.
+  if (history.length === 0 || history[history.length - 1].value !== live) {
+    history = pruneBefore([...history, { value: live, receivedAtMs: nowMs }], nowMs - HEARD_HISTORY_MS);
+  }
+  // Never null: the history holds `live` at least.
+  const entry = entryAt(history, nowMs - delayMs) as Timed<T>;
+  if (prev && prev.entry === entry && prev.delayMs === delayMs) {
+    // Same entry, same delay: the same object, so the lyrics and progress
+    // clocks that re-anchor on a changed snapshot are not churned.
+    return { history, entry, delayMs, out: prev.out };
+  }
+  const v = entry.value;
+  let playback = v;
+  if (prev && prev.delayMs !== delayMs && v && v.progress_ms !== null) {
+    playback = {
+      ...v,
+      progress_ms: progressAt({ progress_ms: v.progress_ms, is_playing: v.is_playing, item: v.item }, entry.receivedAtMs, nowMs - delayMs),
+    };
+  }
+  return { history, entry, delayMs, out: { playback, receivedAtMs: entry.receivedAtMs, delayMs } };
+}
