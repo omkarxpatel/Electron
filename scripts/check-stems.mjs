@@ -2053,11 +2053,12 @@ window.__run = async () => {
       for (const name of ['measureTap', 'preEqTap']) expectOutput(rewired, tap(name), reopened + D, LENGTH, raw, name + ', the second raw input,');
     });
     check('spectrum-taps-leave-sound-path', () => {
-      // The analysers are leaves on outputs 2 to 5. Anything between an output
-      // and its analyser leaves that output on a dead end, which stops the
-      // player (see stemSpectrumTaps), and output 0 is the sound. So the
-      // sound path must equal the plain wired run's, over the whole render,
-      // attached or not.
+      // The analysers are leaves on outputs 2 to 5, and must leave the sound
+      // path as the plain wired run has it, over the whole render, attached
+      // or not. An output parked on a dead end did not stop the player here,
+      // measured on Electron 33.4.11, because output 0 is pulled: it is the
+      // analyser that hears silence, so the per-stem check below is the one
+      // that catches it (see stemSpectrumTaps).
       const opened = frameAt(WIRE_S);
       expectOutput(spectrum, tap('preamp'), 0, opened, live, 'preamp before Stems opens');
       expectOutput(spectrum, tap('preamp'), opened + D, LENGTH, stemMix, 'preamp, the stem mix D late, with the analysers attached,');

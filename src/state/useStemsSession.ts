@@ -134,8 +134,14 @@ export function useStemsSession(
     }
     const player = playerState.player;
     playerRef.current = player;
-    // StrictMode runs this twice for one player; a second reset would start a
-    // second helper timeline under the batches the first flush already sent.
+    // Once per player. The engine sends one ready for each, but this runs
+    // again for the same player on Fast Refresh, which re-runs effects
+    // whatever their deps, or on a ready re-sent for it. A second pass would
+    // reset the helper again, starting a second timeline under the batches
+    // the first flush already sent, and send a second player-started, which
+    // takes running back to filling with no stems-started left to end it: the
+    // player posts that once. StrictMode's extra pass runs only at mount,
+    // before any player exists.
     if (wiredRef.current === player) return;
     wiredRef.current = player;
     window.api.stems.reset(player.sampleRate, player.generation);

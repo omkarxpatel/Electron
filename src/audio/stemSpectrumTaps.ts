@@ -23,11 +23,14 @@ export function createSpectrumAnalysers(ctx: BaseAudioContext): AnalyserNode[] {
 
 /**
  * Each analyser is a LEAF on its own output: nothing between the player and
- * it, and nothing after it. That is load-bearing for the sound. Measured on
- * Electron 33.4.11, a worklet with no output connected is still pulled, but
- * one with an output left on a dead end is not, so a GainNode parked between
- * an output and its analyser stopped the player outright, and output 0 is the
- * sound the user hears. check:stems part D, spectrum-taps-leave-sound-path.
+ * it, and nothing after it. Chromium pulls an AnalyserNode with no outputs on
+ * its own, so a leaf hears its stem without a path to the destination. Put a
+ * GainNode on the output instead and leave it a dead end, and the analyser
+ * hears silence: on Electron 33.4.11 the player kept running, because output
+ * 0, the sound, is pulled, so nothing else showed it. check:stems part D's
+ * spectrum-taps-leave-sound-path catches that only through its "each
+ * analyser hears its own stem" assertion. It does not forbid a chain that is
+ * connected onward, which hears its stem and leaves the sound alone.
  */
 export function connectSpectrumTaps(node: AudioWorkletNode, analysers: readonly AnalyserNode[]): void {
   analysers.forEach((analyser, i) => node.connect(analyser, FIRST_STEM_OUTPUT + i));
