@@ -432,13 +432,20 @@ function AppContent() {
   const [djStage, setDjStage] = useState(false);
   const chromePeek = useChromePeek(djStage);
   const showPlayerBar = library.authed && !djStage;
-  const stemsButton = stemsButtonState({
-    supported: window.api.stems.supported,
-    hasInput: hasSource,
-    live: playthrough,
-    learnerActive,
-    autoDjOn,
-  });
+  // Memoized because ChromeBar is: stemsButtonState returns a new object on
+  // every call, and AppContent renders on every 1.5 s playback poll, so the
+  // bar re-rendered with it whether Stems was open or not.
+  const stemsButton = useMemo(
+    () =>
+      stemsButtonState({
+        supported: window.api.stems.supported,
+        hasInput: hasSource,
+        live: playthrough,
+        learnerActive,
+        autoDjOn,
+      }),
+    [window.api.stems.supported, hasSource, playthrough, learnerActive, autoDjOn],
+  );
   // The DJ stage hides the top bar this button lives in, and would sit under
   // the Stems screen, so it is left first.
   const handleOpenStems = useCallback((): void => {
