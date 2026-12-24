@@ -9528,9 +9528,13 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  /* The lyric line sits at bottom: 132px of .app (see .immersive-lyrics), so
-     the content stops above it instead of running underneath. */
-  padding: 18px 24px 72px;
+  /* The lyric line is anchored at bottom: 132px of .app and wraps to two
+     lines at 60ch (.immersive-lyrics: font clamp(15px, 1.5vw, 22px), line
+     height 1.4), so it grows upward. The player bar (88px, .sp-player-bar)
+     already takes the bottom of the column; the rest of the 132px, the
+     two-line height and a 12px gap are left clear so the spectrum never
+     runs under the lyric. */
+  padding: 18px 24px calc(132px - 88px + 2 * 1.4 * clamp(15px, 1.5vw, 22px) + 12px);
   position: relative;
   /* Below .settings-panel (z-index 10), as .immersive-controls is. */
   z-index: 1;

@@ -75,8 +75,6 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel }: Props
     return () => cancelAnimationFrame(rafId);
   }, [meterActive, envelopes]);
 
-  const effective = effectiveGains(mix).gains;
-
   return (
     <section className="stems-screen" aria-label="Stems">
       <header className="stems-header">
@@ -96,7 +94,6 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel }: Props
         <div className="stems-rows">
           {STEM_DISPLAY_ORDER.map((name, row) => {
             const part = mix[name];
-            const shown = Math.round(effective[STEM_ORDER.indexOf(name)] * 100);
             return (
               <div className="stems-row" key={name} style={{ ['--part' as string]: PART_COLOURS[name] }}>
                 <span className="stems-name">
@@ -138,7 +135,7 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel }: Props
                   aria-label={`${PART_LABELS[name]} level`}
                   onChange={(e) => setPart(name, { level: Number(e.target.value) / 100 })}
                 />
-                <span className="stems-percent">{shown}%</span>
+                <span className="stems-percent">{Math.round(part.level * 100)}%</span>
               </div>
             );
           })}
