@@ -278,6 +278,9 @@ async function partA() {
       eq(stemsButtonState({ ...base, autoDjOn: true }), { kind: 'disabled', reason: 'Turn off Auto DJ to use Stems' });
       eq(stemsButtonState({ ...base, hasInput: false, live: false }), { kind: 'disabled', reason: 'Choose an audio source to use Stems' });
       eq(stemsButtonState({ ...base, live: false }), { kind: 'disabled', reason: 'Turn on Live to use Stems' });
+      // A run or Auto DJ outranks a missing source or Live: choosing one would not enable the button
+      eq(stemsButtonState({ ...base, hasInput: false, live: false, learnerActive: true }), { kind: 'disabled', reason: 'Stems is off while Learn playlists runs' });
+      eq(stemsButtonState({ ...base, hasInput: false, live: false, autoDjOn: true }), { kind: 'disabled', reason: 'Turn off Auto DJ to use Stems' });
     });
 
     // stemsFrames: the wire format, byte for byte, then reassembly
