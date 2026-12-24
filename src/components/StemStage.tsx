@@ -41,8 +41,9 @@ const PAD_BOTTOM_PX = 16;
 const AXIS_FONT_PX = 10;
 // The stage draws at most this often, under any tier cap as well. Its dots
 // only reshuffle at DOT_SHUFFLE_HZ, and a drawn frame cost about 1.5 ms of
-// main thread, most of it the twelve analyser reads: at a 120 Hz display's
-// rate that was about 18% of a core spent redrawing what had barely moved.
+// main thread, about half of it the twelve analyser reads: at a 120 Hz
+// display's rate that was about 18% of a core spent redrawing what had barely
+// moved.
 // The analysers smooth per read, so at this rate their 0.7 spans a longer time.
 const STAGE_MAX_HZ = 30;
 

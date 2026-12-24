@@ -7,8 +7,10 @@
 // Measured on Electron 33.4.11: a splitter between the player's output and two
 // leaf analysers hears each channel exactly, whether it is attached before a
 // render or during one. check:stems part D asserts it per stem. If an engine
-// update ever makes the left or right analyser hear silence, every dot lands
-// dead centre and nothing errors, which is why part D compares samples.
+// update ever makes one side's analyser hear silence, every dot goes to the
+// opposite edge; if both hear silence, nothing draws; if both hear the
+// downmix, every dot lands dead centre. Nothing errors in any of them, which
+// is why part D compares samples.
 //
 // Kept apart from the component so part D wires them exactly as the screen
 // does, instead of restating the wiring in the probe.

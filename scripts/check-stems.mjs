@@ -2233,8 +2233,9 @@ window.__run = async () => {
     check('stage-taps-leave-sound-path', () => {
       // The same leaves-on-outputs-2-to-5 rule as the spectrum's, for the
       // stage's mid analyser and its splitter. The splitter is the new part:
-      // a splitter in front of leaf analysers must hear each channel exactly,
-      // not the downmix and not silence, or every dot sits dead centre.
+      // a splitter in front of leaf analysers must hear each channel exactly.
+      // A silent side sends every dot to the opposite edge, two silent sides
+      // draw nothing, and the downmix on both puts every dot dead centre.
       const opened = frameAt(WIRE_S);
       expectOutput(stage, tap('preamp'), 0, opened, live, 'preamp before Stems opens');
       expectOutput(stage, tap('preamp'), opened + D, LENGTH, stemMix, 'preamp, the stem mix D late, with the stage taps attached,');
