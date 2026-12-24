@@ -17,7 +17,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -247,8 +247,14 @@ async function partA() {
       eq(feed(stemsFrame.subarray(0, stemsFrame.length - 1), 11), []);
       eq(feed(stemsFrame.subarray(0, 3), 3), []);
     });
+    test('FrameReader accepts a 768 kHz hop', () => {
+      // 16 + 32 x 1,536,000 bytes: a legitimate frame, which a 16 MiB cap refused.
+      const header = new Uint8Array([FRAME_STEMS, 0, 0, 0, 0]);
+      new DataView(header.buffer).setUint32(1, 16 + 32 * 1536000, true);
+      eq(new FrameReader().push(header), []);
+    });
     test('FrameReader refuses an oversized length', () => {
-      const bad = new Uint8Array([FRAME_STATUS, 0x01, 0x00, 0x00, 0x01]); // 16 MiB + 1
+      const bad = new Uint8Array([FRAME_STATUS, 0x00, 0x00, 0x00, 0x05]); // 80 MiB // 64 MiB + 16 MiB: over the cap
       let threw = false;
       try {
         new FrameReader().push(bad);
@@ -683,9 +689,11 @@ const ELECTRON_TIMEOUT_MS = 90000;
 function startModelServer(zip) {
   const server = http.createServer((req, res) => {
     server.requests++;
-    res.writeHead(200, { 'Content-Length': zip.length });
+    res.writeHead(200, { 'Content-Length': server.mode === 'garbage' ? 1000 : zip.length });
     if (server.mode === 'stall') {
       res.write(zip.subarray(0, 64 * 1024)); // then nothing: the connection hangs open
+    } else if (server.mode === 'garbage') {
+      res.end(Buffer.alloc(1000, 0x78));
     } else if (server.mode === 'drop') {
       res.write(zip.subarray(0, zip.length >> 1));
       setTimeout(() => res.socket.destroy(), 50);
@@ -710,6 +718,9 @@ async function partEDownload(work) {
   const src = join(work, 'src');
   mkdirSync(join(src, 'htdemucs.mlpackage'), { recursive: true });
   writeFileSync(join(src, 'htdemucs.mlpackage/Manifest.json'), '{"fileFormatVersion":"1.0.0"}');
+  // Incompressible and well over the 64 KB the stalling server sends: a
+  // 653-byte zip went out whole, so the abort case never interrupted anything.
+  writeFileSync(join(src, 'htdemucs.mlpackage/weights.bin'), randomBytes(1024 * 1024));
   const zipPath = join(work, 'htdemucs.mlpackage.zip');
   execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', join(src, 'htdemucs.mlpackage'), zipPath]);
   const zip = readFileSync(zipPath);
@@ -744,15 +755,35 @@ async function partEDownload(work) {
       eq(rejected, true);
       eq(leftovers(bad), { dir: false, part: false, partial: false });
     });
+    await test('download-mismatch-is-never-unpacked', async () => {
+      // Not a zip, and a wrong sha256. If the code unpacked before checking,
+      // ditto would be the one to reject, with its own error.
+      const dirG = join(work, 'models/garbage');
+      server.mode = 'garbage';
+      let error = null;
+      await ensureStemsModel({ ...base, bytes: 1000, sha256: '0'.repeat(64), dir: dirG, signal: new AbortController().signal, onProgress: never }).catch((e) => {
+        error = e;
+      });
+      server.mode = 'normal';
+      if (!/checksum/.test(error?.message ?? '')) fail(`expected the checksum error, got ${error?.message ?? 'a resolved promise'}`);
+      eq(leftovers(dirG), { dir: false, part: false, partial: false });
+    });
     await test('download-abort-leaves-nothing', async () => {
       const dirA = join(work, 'models/abort');
       server.mode = 'stall';
       const controller = new AbortController();
       let error = null;
-      await ensureStemsModel({ ...base, dir: dirA, signal: controller.signal, onProgress: () => controller.abort() }).catch((e) => {
-        error = e;
-      });
+      // Raced against a timeout, so a download that ignores the signal fails
+      // here instead of hanging on the stalled connection.
+      const stalled = Symbol('stalled');
+      const outcome = await Promise.race([
+        ensureStemsModel({ ...base, dir: dirA, signal: controller.signal, onProgress: () => controller.abort() }).catch((e) => {
+          error = e;
+        }),
+        sleep(5000).then(() => stalled),
+      ]);
       server.closeAllConnections();
+      if (outcome === stalled) fail('the download was still running 5 s after abort');
       if (error?.name !== 'AbortError') fail(`expected an AbortError, got ${error?.name ?? 'a resolved promise'}`);
       eq(leftovers(dirA), { dir: false, part: false, partial: false });
       server.mode = 'normal';
@@ -801,8 +832,7 @@ async function scene(name, body) {
   supervisors.push(sup);
   const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
   try {
-    // A file, not about:blank: loadURL('about:blank') fails with ERR_FAILED here.
-    await win.loadFile(process.env.STEMS_PAGE);
+    await win.loadURL('about:blank');
     await body(sup, win);
     results.push({ name, ok: true });
   } catch (e) {
@@ -875,7 +905,7 @@ app.whenReady().then(async () => {
       webPreferences: { preload: process.env.STEMS_PRELOAD, contextIsolation: true, nodeIntegration: false, sandbox: false, offscreen: true },
     });
     try {
-      await win.loadFile(process.env.STEMS_PAGE);
+      await win.loadURL('about:blank');
       const supported = await win.webContents.executeJavaScript('window.api.stems.supported');
       if (supported !== true) throw new Error('window.api.stems.supported was ' + supported);
       await win.webContents.executeJavaScript('window.api.stems.audio(1234567, new Float32Array([0.5, -0.5, 0.25]))');
@@ -884,6 +914,31 @@ app.whenReady().then(async () => {
       if (!got.isFloat32) throw new Error('data arrived as ' + JSON.stringify(got.values) + ', not a Float32Array');
       if (JSON.stringify(got.values) !== '[0.5,-0.5,0.25]') throw new Error('values ' + JSON.stringify(got.values));
       results.push({ name, ok: true });
+
+      // The other direction: stems arriving in the page through onStems.
+      const stemsName = 'stems-ipc-keeps-float32';
+      try {
+        await win.webContents.executeJavaScript(
+          'window.__got = []; window.__unsub = window.api.stems.onStems((g, s, f, p) => window.__got.push({ g, s, f, isFloat32: p instanceof Float32Array, values: Array.from(p) })); 0',
+        );
+        const known = Array.from({ length: 16 }, (_, i) => i * 0.25 - 1);
+        win.webContents.send('stems:stems', 7, 96000, 2, new Float32Array(known));
+        await sleep(300);
+        const first = await win.webContents.executeJavaScript('window.__got');
+        if (first.length !== 1) throw new Error('expected one delivery, got ' + first.length);
+        const r = first[0];
+        if (r.g !== 7 || r.s !== 96000 || r.f !== 2) throw new Error('arguments ' + JSON.stringify([r.g, r.s, r.f]));
+        if (!r.isFloat32) throw new Error('planar arrived as ' + JSON.stringify(r.values) + ', not a Float32Array');
+        if (JSON.stringify(r.values) !== JSON.stringify(known)) throw new Error('values ' + JSON.stringify(r.values));
+        await win.webContents.executeJavaScript('window.__unsub(); 0');
+        win.webContents.send('stems:stems', 8, 0, 2, new Float32Array(16));
+        await sleep(300);
+        const after = await win.webContents.executeJavaScript('window.__got.length');
+        if (after !== 1) throw new Error('delivery continued after unsubscribe: ' + after);
+        results.push({ name: stemsName, ok: true });
+      } catch (e) {
+        results.push({ name: stemsName, ok: false, detail: String(e && e.message || e) });
+      }
     } catch (e) {
       results.push({ name, ok: false, detail: String(e && e.message || e) });
     } finally {
@@ -970,13 +1025,11 @@ async function partESupervisor(work) {
   execFileSync(ESBUILD, [join(REPO_ROOT, 'electron/preload.ts'), '--bundle', '--platform=node', '--format=cjs', '--external:electron', `--outfile=${preload}`], { stdio: 'pipe' });
   const pidsFile = join(work, 'pids.txt');
   writeFileSync(pidsFile, '');
-  const page = join(work, 'blank.html');
-  writeFileSync(page, '<!doctype html><title>owner</title>');
 
   const run = await runElectron(
     work,
     SUPERVISOR_HARNESS,
-    { STEMS_BUNDLE: bundle, STEMS_HELPER: helper, STEMS_PIDS: pidsFile, STEMS_PAGE: page, STEMS_PRELOAD: preload },
+    { STEMS_BUNDLE: bundle, STEMS_HELPER: helper, STEMS_PIDS: pidsFile, STEMS_PRELOAD: preload },
     ELECTRON_TIMEOUT_MS,
   );
   // A failed scene can leave a helper behind, and so can an Electron that
