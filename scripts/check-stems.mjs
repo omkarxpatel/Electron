@@ -1262,6 +1262,9 @@ async function partC() {
 const PLAYER_PROBE = `import {
   createStemsPlayer, delayFrames, scheduleCompensation, wireStems, createCaptureProbe,
   createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps,
+  createStageTaps, connectStageTaps, disconnectStageTaps,
+  STAGE_FFT_SIZE, STAGE_LO_HZ, STAGE_HI_HZ, STAGE_BANDS_PER_OCTAVE,
+  stageBandEdges, stageBandCentresHz, createStageBands, measureStageBands,
 } from './player.js';
 
 const RATE_HZ = 48000;
@@ -1874,6 +1877,35 @@ window.__run = async () => {
         if (t === SPECTRUM_DETACH_S) disconnectSpectrumTaps(rig.players[0].node, rig.found.analysers);
       },
     });
+    // The stage's taps, timed as the spectrum's: a mid analyser per stem, and
+    // a left and a right through a splitter. Read at 8 s, time and frequency.
+    const stage = await renderWired('stage', {
+      at: async (t, rig) => {
+        if (t === WIRE_S) await rig.wire();
+        if (t === SPECTRUM_ATTACH_S) {
+          rig.found.taps = createStageTaps(rig.ctx);
+          connectStageTaps(rig.players[0].node, rig.found.taps);
+        }
+        if (t === SPECTRUM_READ_S) {
+          const { mid, left, right } = rig.found.taps;
+          rig.found.endFrame = Math.round(rig.ctx.currentTime * RATE_HZ);
+          const time = (list) => list.map((a) => {
+            const data = new Float32Array(a.fftSize);
+            a.getFloatTimeDomainData(data);
+            return data;
+          });
+          const freq = (a) => {
+            const data = new Float32Array(a.frequencyBinCount);
+            a.getFloatFrequencyData(data);
+            return data;
+          };
+          rig.found.time = { mid: time(mid), left: time(left), right: time(right) };
+          // Drums (0) and bass (1): the noise and the sine pair.
+          rig.found.freq = [0, 1].map((i) => ({ l: freq(left[i]), r: freq(right[i]), m: freq(mid[i]) }));
+        }
+        if (t === SPECTRUM_DETACH_S) disconnectStageTaps(rig.players[0].node, rig.found.taps);
+      },
+    });
     // The capture probe goes on with the graph, as the engine builds it, and
     // Stems opens at 1 s with every part at 0. Read in the fill and with every
     // part at 0, where the sound path is exact zeros. The parts go to unity at
@@ -2172,6 +2204,81 @@ window.__run = async () => {
         if (!(worst <= TOLERANCE)) throw new Error('spectrum: analyser ' + i + ' is off its own stem by ' + worst + '; limit ' + TOLERANCE);
       });
     });
+    check('stage-taps-leave-sound-path', () => {
+      // The same leaves-on-outputs-2-to-5 rule as the spectrum's, for the
+      // stage's mid analyser and its splitter. The splitter is the new part:
+      // a splitter in front of leaf analysers must hear each channel exactly,
+      // not the downmix and not silence, or every dot sits dead centre.
+      const opened = frameAt(WIRE_S);
+      expectOutput(stage, tap('preamp'), 0, opened, live, 'preamp before Stems opens');
+      expectOutput(stage, tap('preamp'), opened + D, LENGTH, stemMix, 'preamp, the stem mix D late, with the stage taps attached,');
+      expectOutput(stage, tap('measureTap'), opened + D, LENGTH, raw, 'measureTap with the stage taps attached');
+      const { endFrame, time } = stage.found;
+      if (!time) throw new Error('stage: the probe read no analysers at ' + SPECTRUM_READ_S + ' s');
+      if (!(endFrame - STAGE_FFT_SIZE > opened + D)) throw new Error('stage: the read at ' + endFrame + ' is inside the fill');
+      const wants = {
+        left: (i, s) => stems[i][0][s],
+        right: (i, s) => stems[i][1][s],
+        mid: (i, s) => (stems[i][0][s] + stems[i][1][s]) / 2,
+      };
+      for (const side of ['left', 'right', 'mid']) {
+        if (time[side].length !== STEMS) throw new Error('stage: ' + side + ' has ' + time[side].length + ' analysers');
+        time[side].forEach((data, i) => {
+          let worst = 0;
+          let energy = 0;
+          for (let j = 0; j < data.length; j++) {
+            const s = endFrame - data.length + j - D;
+            worst = Math.max(worst, Math.abs(data[j] - wants[side](i, s)));
+            energy += data[j] * data[j];
+          }
+          if (!(energy > 0)) throw new Error('stage: ' + side + ' analyser ' + i + ' heard silence at ' + SPECTRUM_READ_S + ' s');
+          if (!(worst <= TOLERANCE)) throw new Error('stage: ' + side + ' analyser ' + i + ' is off its own stem by ' + worst + '; limit ' + TOLERANCE);
+        });
+      }
+    });
+    check('stage-reads-pan-and-width', () => {
+      const { freq } = stage.found;
+      if (!freq) throw new Error('stage: the probe read no frequency data at ' + SPECTRUM_READ_S + ' s');
+      const edges = stageBandEdges(RATE_HZ, STAGE_FFT_SIZE, STAGE_LO_HZ, STAGE_HI_HZ, STAGE_BANDS_PER_OCTAVE);
+      const centres = stageBandCentresHz(edges, RATE_HZ, STAGE_FFT_SIZE);
+      const measure = ({ l, r, m }) => {
+        const out = createStageBands(edges.length - 1);
+        measureStageBands(l, r, m, edges, out);
+        return out;
+      };
+      const bandOf = (hz) => {
+        const bin = Math.round(hz * STAGE_FFT_SIZE / RATE_HZ);
+        for (let b = 0; b < edges.length - 1; b++) if (edges[b] <= bin && bin < edges[b + 1]) return b;
+        throw new Error('stage: no band holds ' + hz + ' Hz');
+      };
+      // Bass: equal-level sines, pi/3 apart at 55 Hz (spread 0.25) and 2pi/3 at 110 Hz (0.75).
+      const bass = measure(freq[1]);
+      const line = [];
+      for (const [hz, spread] of [[55, 0.25], [110, 0.75]]) {
+        const b = bandOf(hz);
+        line.push(hz + ' Hz pan ' + bass.pan[b].toFixed(4) + ' spread ' + bass.spread[b].toFixed(4));
+        if (!(Math.abs(bass.pan[b]) <= 0.05)) throw new Error('stage: bass ' + hz + ' Hz pan ' + bass.pan[b] + ', want 0 +- 0.05');
+        if (!(Math.abs(bass.spread[b] - spread) <= 0.05)) throw new Error('stage: bass ' + hz + ' Hz spread ' + bass.spread[b] + ', want ' + spread + ' +- 0.05');
+      }
+      // Drums: independent noise per channel, so wide and centred on average.
+      const drums = measure(freq[0]);
+      let n = 0, spreadSum = 0, panSum = 0;
+      // Signed, not |pan|: for independent noise in a K-bin band, pan is 2B - 1 with
+      // B ~ Beta(K, K), so |pan| averages about 0.8 / sqrt(2K + 1), 0.22 to 0.25 at
+      // K near 6. That is scatter, not position; the signed mean says where the
+      // noise is centred.
+      for (let b = 0; b < centres.length; b++) {
+        if (centres[b] < 1000 || centres[b] > 10000) continue;
+        n++;
+        spreadSum += drums.spread[b];
+        panSum += drums.pan[b];
+      }
+      if (!(n > 0)) throw new Error('stage: no bands between 1 and 10 kHz');
+      line.push('drums 1-10 kHz over ' + n + ' bands: mean spread ' + (spreadSum / n).toFixed(4) + ' mean signed pan ' + (panSum / n).toFixed(4));
+      console.log('stage measured: ' + line.join('; '));
+      if (!(spreadSum / n >= 0.35 && spreadSum / n <= 0.65)) throw new Error(line.join('; ') + ' | stage: drums mean spread ' + spreadSum / n + ', want 0.35 to 0.65');
+      if (!(Math.abs(panSum / n) <= 0.15)) throw new Error(line.join('; ') + ' | stage: drums mean signed pan ' + panSum / n + ', want within 0.15 of 0');
+    });
     check('capture-probe-hears-the-capture', () => {
       // The stall watchdog reads this while Stems is open, for exact zeros.
       // It must hear the input at the same frames, not D later and not under
@@ -2251,7 +2358,7 @@ const PLAYER_TESTS = [
   'unity-switches-on-the-ramp-frame', 'stems-started-once', 'input-batches', 'stale-generation-ignored', 'envelope',
   'late-listener-loses-nothing', 'input-queue-capped', 'concurrent-create-ok',
   'routes-stem-mix-to-sound-path', 'pre-eq-sees-raw-through-copies', 'unwire-restores-live', 'rewire-not-doubled',
-  'spectrum-taps-leave-sound-path', 'capture-probe-hears-the-capture',
+  'spectrum-taps-leave-sound-path', 'stage-taps-leave-sound-path', 'stage-reads-pan-and-width', 'capture-probe-hears-the-capture',
   'compensation-lands-d-later', 'close-cancels-pending-compensation',
 ];
 
@@ -2281,7 +2388,9 @@ async function partD() {
       `export { createStemsPlayer } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsPlayer'))};\n`
         + `export { delayFrames } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsTiming'))};\n`
         + `export { scheduleCompensation, wireStems, createCaptureProbe } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsWiring'))};\n`
-        + `export { createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemSpectrumTaps'))};\n`,
+        + `export { createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemSpectrumTaps'))};\n`
+        + `export { createStageTaps, connectStageTaps, disconnectStageTaps } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemStageTaps'))};\n`
+        + `export { STAGE_FFT_SIZE, STAGE_LO_HZ, STAGE_HI_HZ, STAGE_BANDS_PER_OCTAVE, stageBandEdges, stageBandCentresHz, createStageBands, measureStageBands } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemStage'))};\n`,
     );
     execFileSync(ESBUILD, [join(work, 'entry.ts'), '--bundle', '--format=esm', '--platform=browser', `--outfile=${join(work, 'player.js')}`], { stdio: 'pipe' });
     // Read from the app's page, not restated here, so a policy change that

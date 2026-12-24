@@ -6,8 +6,8 @@
 export const SPECTRUM_FFT_SIZE = 4096;
 // The player's outputs 0 and 1 are the sound and the raw capture; the four
 // stems, before gain, are outputs 2 to 5 in STEM_ORDER.
-const FIRST_STEM_OUTPUT = 2;
-const STEM_COUNT = 4;
+export const FIRST_STEM_OUTPUT = 2;
+export const STEM_COUNT = 4;
 
 export function createSpectrumAnalysers(ctx: BaseAudioContext): AnalyserNode[] {
   return Array.from({ length: STEM_COUNT }, () => {
