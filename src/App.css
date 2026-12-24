@@ -9705,6 +9705,8 @@
 
 .stems-meter {
   --level: 0;
+  --peak: 0;
+  position: relative;
   height: 8px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.08);
@@ -9717,6 +9719,17 @@
   background: var(--part);
   transform: scaleX(var(--level));
   transform-origin: left center;
+}
+
+/* The tick's right edge is the peak, so at 1 it sits flush inside the meter,
+   and at 0 it is at -2..0 px and the meter's overflow clips it away. */
+.stems-meter-peak {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  left: calc(var(--peak, 0) * 100% - 2px);
+  background: #fff;
 }
 
 .stems-level {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { StemsSession } from '../state/useStemsSession';
 import type { StemsState } from '../audio/stemsMachine';
-import { laneValue } from '../audio/stemEnvelopes';
+import { holdPeak, levelFraction, meterPeak, type PeakHold } from '../audio/stemEnvelopes';
 import { MAX_WINDOW_MS, STEM_DISPLAY_ORDER, STEM_ORDER, effectiveGains } from '../audio/stemsTiming';
 import { useFrameBudget } from '../hooks/frameBudget';
 import { frameDue } from '../state/quality';
@@ -18,6 +18,10 @@ import { PART_COLOURS, PART_LABELS } from './stemColours';
  * are drawn into `.stems-lanes`, `.stems-spectrum` and `.stems-stage` by
  * StemLanes, StemSpectrum and StemStage.
  */
+
+// The newest 100 ms of points: one point flickers with the analyser's block
+// size, the max over a short window is steady.
+const METER_WINDOW_POINTS = 10;
 
 interface Props {
   session: StemsSession;
@@ -41,6 +45,8 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
   gainsRef.current = gains;
   const frameCapHzRef = useRef(frameCapHz);
   frameCapHzRef.current = frameCapHz;
+  const compensationDbRef = useRef(captureCompensationDb);
+  compensationDbRef.current = captureCompensationDb;
 
   // The player mutates the ring in place from its envelope events and nothing
   // re-renders when it does, so a meter read at render time would freeze. One
@@ -55,22 +61,49 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
     let drawnHead = -1;
     let drawnCount = -1;
     let drawnGains: readonly number[] | null = null;
+    let drawnCompensationDb = NaN;
+    // Peak-hold per row, and when the holds were last advanced. A skipped
+    // frame must not lose its time: the next one charges the whole gap.
+    const holds: PeakHold[] = STEM_DISPLAY_ORDER.map(() => ({ value: 0, heldMs: 0 }));
+    let holdsAt = 0;
+    // True while any marker sits above its meter, held or falling. Such a
+    // frame cannot be skipped: a paused track changes nothing in the ring,
+    // and its marker would hang there forever.
+    let unsettled = false;
     const tick = (now: number): void => {
       rafId = requestAnimationFrame(tick);
       if (!frameDue(now, lastTick, frameCapHzRef.current)) return;
       lastTick = now;
       const gains = gainsRef.current;
-      if (envelopes.head === drawnHead && envelopes.count === drawnCount && gains === drawnGains) return;
+      const compensationDb = compensationDbRef.current;
+      if (
+        !unsettled && envelopes.head === drawnHead && envelopes.count === drawnCount
+        && gains === drawnGains && compensationDb === drawnCompensationDb
+      ) {
+        // Every marker is at its meter, so nothing is held or falling and this
+        // time is owed to no one. Left uncharged, the first frame after a
+        // long quiet stretch would bill all of it to a fresh hold and drop
+        // the marker with no 1 s pause.
+        holdsAt = now;
+        return;
+      }
       drawnHead = envelopes.head;
       drawnCount = envelopes.count;
       drawnGains = gains;
+      drawnCompensationDb = compensationDb;
+      const dtMs = holdsAt === 0 ? 0 : now - holdsAt;
+      holdsAt = now;
+      unsettled = false;
       STEM_DISPLAY_ORDER.forEach((name, row) => {
         const el = meterRefs.current[row];
         if (!el) return;
         // The ring and the gains are in STEM_ORDER, the rows are not.
         const idx = STEM_ORDER.indexOf(name);
-        const v = Math.min(1, Math.max(0, laneValue(envelopes, idx, 0) * gains[idx]));
-        el.style.setProperty('--level', v.toFixed(3));
+        const level = levelFraction(meterPeak(envelopes, idx, METER_WINDOW_POINTS) * gains[idx], compensationDb);
+        holds[row] = holdPeak(holds[row], level, dtMs);
+        if (holds[row].value > level) unsettled = true;
+        el.style.setProperty('--level', level.toFixed(3));
+        el.style.setProperty('--peak', holds[row].value.toFixed(3));
       });
     };
     rafId = requestAnimationFrame(tick);
@@ -126,6 +159,7 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
                   aria-hidden
                 >
                   <div className="stems-meter-fill" />
+                  <div className="stems-meter-peak" />
                 </div>
                 <input
                   className="stems-level"
@@ -143,14 +177,14 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
           })}
         </div>
         <div className="stems-lanes">
-          <StemLanes envelopes={envelopes} mix={mix} active={active} />
+          <StemLanes envelopes={envelopes} mix={mix} active={active} compensationDb={captureCompensationDb} />
           <StemsOverlay state={state} />
         </div>
       </div>
 
       <div className="stems-panel">
         <div className="stems-spectrum">
-          <StemSpectrum player={session.player} mix={mix} active={active} />
+          <StemSpectrum player={session.player} mix={mix} active={active} compensationDb={captureCompensationDb} />
         </div>
         <div className="stems-stage">
           <StemStage player={session.player} mix={mix} active={active} compensationDb={captureCompensationDb} />

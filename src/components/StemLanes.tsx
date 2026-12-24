@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { laneValue, type EnvelopeRing } from '../audio/stemEnvelopes';
+import { laneValue, levelFraction, type EnvelopeRing } from '../audio/stemEnvelopes';
 import { ENVELOPE_INTERVAL_MS, STEM_DISPLAY_ORDER, STEM_ORDER, type StemMix } from '../audio/stemsTiming';
 import { useFrameBudget } from '../hooks/frameBudget';
 import { frameDue } from '../state/quality';
@@ -18,18 +18,17 @@ const POINTS = (WINDOW_S * 1000) / ENVELOPE_INTERVAL_MS;
 const AXIS_TICKS_S = [30, 25, 20, 15, 10, 5];
 // A muted or not-soloed part stays visible, so it can be un-muted by sight.
 const DIMMED_ALPHA = 0.35;
-// Envelope peaks are drawn on a dB scale this deep. Linear made a quiet part
-// a hairline beside a loud one.
-const LANE_FLOOR_DB = -48;
 
 interface Props {
   envelopes: EnvelopeRing;
   mix: StemMix;
   /** False once nobody can see the window: no frame is scheduled. */
   active: boolean;
+  /** What the macOS slider took off the capture, in dB, to add back to readings. */
+  compensationDb: number;
 }
 
-export function StemLanes({ envelopes, mix, active }: Props) {
+export function StemLanes({ envelopes, mix, active, compensationDb }: Props) {
   const { active: budgetActive, frameCapHz } = useFrameBudget();
   const drawActive = active && budgetActive;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -40,6 +39,8 @@ export function StemLanes({ envelopes, mix, active }: Props) {
   const layoutCountRef = useRef(0);
   const mixRef = useRef(mix);
   mixRef.current = mix;
+  const compensationDbRef = useRef(compensationDb);
+  compensationDbRef.current = compensationDb;
   const frameCapHzRef = useRef(frameCapHz);
   frameCapHzRef.current = frameCapHz;
 
@@ -92,6 +93,7 @@ export function StemLanes({ envelopes, mix, active }: Props) {
     let drawnMix: StemMix | null = null;
     let drawnLayout = -1;
     let drawnDpr = 0;
+    let drawnCompensationDb = NaN;
     // One column buffer for every row and frame, reallocated only when the
     // canvas changes width.
     let top = new Float32Array(0);
@@ -101,17 +103,22 @@ export function StemLanes({ envelopes, mix, active }: Props) {
       lastTick = now;
       const mix = mixRef.current;
       const dpr = window.devicePixelRatio || 1;
+      const compensationDb = compensationDbRef.current;
+      // A slider move changes no ring point, so it needs its own place in the
+      // key or the lanes would keep the old scale until the next envelope.
       if (
         envelopes.head === drawnHead && envelopes.count === drawnCount && mix === drawnMix
         && layoutCountRef.current === drawnLayout && dpr === drawnDpr
+        && compensationDb === drawnCompensationDb
       ) return;
       drawnHead = envelopes.head;
       drawnCount = envelopes.count;
       drawnMix = mix;
       drawnLayout = layoutCountRef.current;
       drawnDpr = dpr;
+      drawnCompensationDb = compensationDb;
       if (top.length !== canvas.width) top = new Float32Array(canvas.width);
-      drawLanes(g, canvas.width, canvas.height, rowsRef.current, envelopes, mix, top);
+      drawLanes(g, canvas.width, canvas.height, rowsRef.current, envelopes, mix, compensationDb, top);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
@@ -138,6 +145,7 @@ function drawLanes(
   rows: ReadonlyArray<{ top: number; height: number }>,
   envelopes: EnvelopeRing,
   mix: StemMix,
+  compensationDb: number,
   /** width long, overwritten for each row. */
   top: Float32Array,
 ): void {
@@ -173,8 +181,7 @@ function drawLanes(
       const to = Math.max(from + 1, Math.floor(((width - x) / width) * POINTS));
       let peak = 0;
       for (let age = from; age < to; age++) peak = Math.max(peak, laneValue(envelopes, stem, age));
-      const db = peak > 0 ? 20 * Math.log10(peak) : -Infinity;
-      top[x] = Math.min(1, Math.max(0, 1 - db / LANE_FLOOR_DB)) * reach;
+      top[x] = levelFraction(peak, compensationDb) * reach;
     }
     g.beginPath();
     g.moveTo(0, mid);
