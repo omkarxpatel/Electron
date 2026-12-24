@@ -75,11 +75,13 @@ Open the DJ view from the library panel and turn on **Auto DJ**. Point it at a p
   Turn crossfade off in Spotify first: the DJ does its own.
 - **It talks.** At the changeover the DJ names the next song over the end of the current one, with the music dipped under its voice: *"Next, Rendezvous by RÜFÜS DU SOL: same key, a big step, 18 BPM up."* The voice follows your Mac's volume, and a small robot in the DJ view talks along with it.
 - **It takes direction.** Type "something chill", "pick up the energy" or "keep it in this key". It says what it understood, and when it didn't.
+- **You can play along.** Between the two songs, a timeline shows what is about to happen to the sound at the changeover. Under it, **Mix now** starts the changeover straight away; **Echo** and **Filter** work while you hold them; **Low**, **Mid** and **High** take that part of the sound out until you press again, and bring it back with the next song. Leave them alone and the DJ works the same buttons at the end of the song, so you can watch what it does. Take hold of one mid-changeover and that one is yours.
 
 A few more things about how it works:
 
 - **It learns by listening.** Spotify stopped publishing key and tempo in 2024, so the app measures them itself as songs play, and every list says how many of its songs it has heard. **Learn playlists** plays a short, muted slice of each song in the playlists you choose, so the DJ knows them ahead of time. Those plays show up in your Spotify listening history.
 - **Your queue comes first.** Songs you queue go into the app's own **Up Next**, which you can reorder and edit, because Spotify's queue can only be added to. Each song reaches Spotify just before it plays, and skipping keeps to your list. Auto DJ picks again once Up Next is empty.
+- **The key wheel** places the playing song, the pick and the runners-up on the Camelot wheel, so you can see why one fits and another doesn't. Click one to choose it.
 - **Expand** the DJ view to fill the window, with the player controls inside it and the visualizer along the bottom. `Esc` brings it back.
 - **What the AI is doing** is drawn live under the two songs: AI Enhance's EQ over the music's spectrum, the stereo width and exciter, and the filter, echo and voice dip during a changeover.
 
