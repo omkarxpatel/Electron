@@ -23,6 +23,7 @@ Everything runs on your Mac: no servers, no accounts, no telemetry. You bring yo
   - [The AI DJ](#the-ai-dj)
   - [Visuals](#visuals)
   - [The notch panel](#the-notch-panel)
+  - [Stems](#stems)
   - [The rest of a music player](#the-rest-of-a-music-player)
 - [Install](#install)
 - [First-run setup](#first-run-setup)
@@ -109,6 +110,15 @@ Move the pointer to your MacBook's notch and a panel drops down with the artwork
 
 **It hides your Dock icon, and that's not a bug.** With the panel on, the app runs from the menu bar only: no Dock icon and no Cmd+Tab entry. macOS only lets a window float over another app's full-screen space if the app is a background accessory, and giving up the Dock icon is how an app becomes one. Reopen the window from the menu bar icon. Turning the panel off under **Settings → Notch HUD** brings the Dock icon and Cmd+Tab back straight away.
 
+### Stems
+
+Press **Stems** in the top bar and the song splits into drums, bass, vocals and everything else as it plays. Each part gets a level slider, solo and mute, a lane that scrolls with the music, and its own layer in one spectrum. **Esc** or **Exit stems** brings the normal sound straight back.
+
+- **It runs on your Mac.** The separation is HT-Demucs, Meta's open-source model, run through Core ML. The first time you open Stems, the app downloads the model: 287 MB, once. After that it needs about 850 MB of disk, the model plus the cache macOS builds the first time it loads it. Nothing about the music leaves your Mac.
+- **The sound runs a few seconds late.** Separating needs a few seconds of music in hand, so while Stems is open you hear everything that far behind Spotify. Lyrics, the progress bar, the artwork and the title follow what you hear. Play, pause and skip still reach Spotify straight away; you hear them a few seconds later.
+- **It needs Apple Silicon and macOS 15 or later.** The button is hidden on anything else.
+- **Auto DJ and Learn playlists** are unavailable while Stems is open.
+
 ### The rest of a music player
 
 - **Spotify:**
@@ -123,7 +133,7 @@ Move the pointer to your MacBook's notch and a panel drops down with the artwork
 - **Battery:**
   - Rendering stops when the window is covered, on another desktop or minimized. A Performance setting decides what happens while the window is still visible behind another app.
   - The visualizer runs off the main thread, and the app picks a quality tier for your Mac on first run.
-- **Privacy.** The only network calls are to Spotify and the lyrics sites (lrclib.net and lyrics.ovh). Your sign-in stays on your Mac.
+- **Privacy.** The only network calls are to Spotify, the lyrics sites (lrclib.net and lyrics.ovh), and GitHub, for updates and the one-time Stems model download. Your sign-in stays on your Mac.
 
 ---
 
@@ -263,7 +273,7 @@ Still stuck? [Open an issue](https://github.com/omkarxpatel/Electron/issues) wit
 |---|---|
 | `Space` | Play / pause |
 | `←` / `→` | Previous / next song. Back restarts the song if you're a few seconds in; press it twice to go back. |
-| `Esc` | Shrink the expanded DJ view, or clear an EQ band selection |
+| `Esc` | Leave the Stems screen, shrink the expanded DJ view, or clear an EQ band selection |
 | `Cmd+Shift+P` | Performance overlay |
 | Click a band's frequency label | Add it to a multi-band selection |
 | Drag across band labels | Range-select bands |
@@ -291,7 +301,7 @@ An app you build yourself isn't quarantined, so there's no `xattr` step.
 - Electron 33, React 19, TypeScript 5.7 (strict) and Vite 6.
 - The Web Audio API for the signal chain: biquad EQ, enhancer shelves, effects, limiter, and worklets for BS.1770 loudness and onset detection.
 - The Spotify Web API with PKCE OAuth.
-- Two small Swift helpers in `build/helpers/` for what only Core Audio and CGWindowList can do: setting the volume of a device that isn't the default, and telling whether the window is covered.
+- Four small Swift helpers in `build/helpers/` for what only Core Audio, CGWindowList and Core ML can do: setting the volume of a device that isn't the default, capturing system audio through a Core Audio process tap, telling whether the window is covered, and separating a song into stems with HT-Demucs.
 - No state library: hook-based stores under `src/state/`, persisted to `localStorage`.
 
 **There is no unit-test suite.** `npm run typecheck` must be clean. Targeted checks guard the parts where a bug is silent:
@@ -306,6 +316,7 @@ An app you build yourself isn't quarantined, so there's no `xattr` step.
 | `check:contrast` | WCAG contrast of album-derived accents |
 | `check:notch` | The notch panel's show and hide logic |
 | `check:folders` | Reading Spotify's local folder cache |
+| `check:stems` | The Stems screen: its timing maths, the `avstems` helper's protocol, separation quality on Apple Loops mixes, the stem player's timing, and the model download. Run `npm run check:stems -- --fetch-model` once first to cache the model (287 MB) |
 | `check:sink-volume` | Raising the output device's volume and putting it back. **Audible**: it holds your default output at 100% while it runs |
 
 **Releases** are tag-driven:
