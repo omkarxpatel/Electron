@@ -225,6 +225,11 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
     // song queued now can land ahead of it, and the skip, its outro built
     // for the pick, plays that one instead.
     if (session.mixNowState.kind === 'queueing') return false;
+    // A song the app queued earlier plays next (upNextFrom), and Spotify
+    // cannot take it back. With Auto DJ on, Pick set a pick the deck was not
+    // showing and the seam was built for; off, Queue put a second song behind
+    // it to be mixed into while the first one came in.
+    if (session.upNextFrom === 'queued') return false;
     if (auto.on) return !committed;
     return session.queued[pick.track.id] !== 'pending' && !inSpotifyQueue(pick.track.id);
   };
