@@ -209,10 +209,8 @@ export const VOCAL_SCAN_S = 0.06;
 /**
  * Finds a vocal onset among the newest `fresh` points of a level envelope.
  * `level(age)` is the linear peak of the point `age` steps back, newest at 0.
- * `offsetDb` is added to every level before it is compared with the floor:
- * the Stems player is fed ahead of the capture compensation, so its levels
- * drop with the Mac's volume slider and a fixed floor would go deaf at normal
- * listening levels (32 dB down at 50%).
+ * The stems arrive at full level whatever the Mac's volume, so a fixed floor
+ * holds at any listening level: see stemsWiring.ts.
  *
  * Returns the age of the first point that crosses the threshold, or -1. Only
  * a crossing counts, and only among fresh points, so one rise is reported
@@ -222,12 +220,11 @@ export function findVocalOnset(
   level: (age: number) => number,
   intervalMs: number,
   fresh: number,
-  offsetDb = 0,
 ): number {
   const scan = Math.min(Math.max(0, fresh), Math.max(1, Math.round((VOCAL_SCAN_S * 1000) / intervalMs)));
   if (scan === 0) return -1;
   const lookback = Math.max(1, Math.round((VOCAL_LOOKBACK_S * 1000) / intervalMs));
-  const db = (age: number) => toDb(level(age)) + offsetDb;
+  const db = (age: number) => toDb(level(age));
   let base = Infinity;
   for (let a = scan; a < scan + lookback; a++) base = Math.min(base, db(a));
   const threshold = Math.max(VOCAL_FLOOR_DB, base + VOCAL_RISE_DB);

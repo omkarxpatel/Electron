@@ -1011,9 +1011,10 @@ ipcMain.on('stems:audio', (event, startFrame: unknown, data: unknown) => {
 
 /**
  * How far the slider has turned down the input we record — see
- * electron/captureVolume.ts. The renderer adds it back on its measuring side
- * only; the sound still follows the slider. Takes the enumerateDevices()
- * label, like sink-volume:pin, or null to stop.
+ * electron/captureVolume.ts. The renderer adds it back on its measuring side,
+ * and around the Stems player, where it nets out; the sound still follows the
+ * slider. Takes the enumerateDevices() label, like sink-volume:pin, or null
+ * to stop.
  */
 ipcMain.handle('capture-volume:watch', (_event, deviceLabel: unknown) => {
   watchCaptureVolume(typeof deviceLabel === 'string' && deviceLabel ? deviceLabel : null);

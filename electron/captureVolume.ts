@@ -13,7 +13,9 @@
  * slider is the user's volume control, and cancelling it would connect it to
  * nothing. This is the other half. The measuring side does compensate, so what
  * the app shows and measures is the music, at any volume. The renderer applies
- * it on branches with no path to the destination.
+ * it on branches with no path to the destination, and around the Stems
+ * player, which adds it on the way in and takes it off on the way out so the
+ * slider is heard without the player's delay (src/audio/stemsWiring.ts).
  *
  * `avvolume watch` streams one JSON line per change. Closing its stdin stops
  * it, and so does this process dying, however it dies.

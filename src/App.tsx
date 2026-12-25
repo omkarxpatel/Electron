@@ -31,7 +31,7 @@ import {
   stemsReducer,
 } from './audio/stemsMachine';
 import { StemsScreen } from './components/StemsScreen';
-import { HeardPlaybackContext, useHeardPlaybackState, useHeardValue } from './state/useHeardPlayback';
+import { HeardPlaybackContext, useHeardPlaybackState } from './state/useHeardPlayback';
 import { useStemsSession } from './state/useStemsSession';
 import { useAudioOutput } from './audio/useAudioOutput';
 import { useAudioSource } from './audio/useAudioSource';
@@ -215,20 +215,13 @@ function AppContent() {
   const [liveMeasurement, setLiveMeasurement] = useState<LiveMeasurement | null>(null);
 
   // What the macOS slider took off BlackHole before we captured it, added
-  // back for the visuals and the measurements only. See the hook.
+  // back for the visuals and the measurements, and around the Stems player,
+  // where it nets out. See the hook.
   const captureCompensationDb = useCaptureCompensation(
     audioSource.mode,
     audioSource.deviceId,
     !!audioSource.stream,
   );
-  // The same, for what is being heard. The Stems visuals and the lyric line's
-  // vocal onsets read stems captured D ago, under the slider as it was then.
-  // Given the live value, every volume move rescaled them D before it was
-  // heard: from 100% to 50% put 32 dB on stems captured at full level, and
-  // they read that far high until the change arrived. The engine keeps the
-  // live value and delays its own taps in scheduleCompensation. With Stems
-  // closed D is 0 and this is the live value.
-  const heardCompensationDb = useHeardValue(captureCompensationDb, stemsDelayMs(stems));
 
   const {
     analyser, analyserL, analyserR, visualAnalyserL, visualAnalyserR, preEqAnalyserL, preEqAnalyserR,
@@ -742,7 +735,6 @@ function AppContent() {
             active={isActive}
             panelOpen={panelOpen}
             onTogglePanel={handleTogglePanel}
-            captureCompensationDb={heardCompensationDb}
             lyricsShown={settings.showLyrics}
           />
         </SectionBoundary>
@@ -775,7 +767,6 @@ function AppContent() {
           kinetic={settings.kineticLyrics}
           loudnessTapRef={loudnessTapRef}
           stemEnvelopes={stemsOpen ? stemsSession.envelopes : null}
-          vocalOffsetDb={heardCompensationDb}
         />
       )}
 

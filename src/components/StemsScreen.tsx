@@ -31,15 +31,11 @@ interface Props {
   active: boolean;
   panelOpen: boolean;
   onTogglePanel: () => void;
-  /** What the macOS slider took off the capture, in dB, for the visuals to add
-   *  back: the value for what is heard, not the slider now. The stems drawn here
-   *  were captured D ago, under the slider as it was then (useHeardValue). */
-  captureCompensationDb: number;
   /** Whether App is drawing the lyric line over this screen (settings.showLyrics). */
   lyricsShown: boolean;
 }
 
-export function StemsScreen({ session, active, panelOpen, onTogglePanel, captureCompensationDb, lyricsShown }: Props) {
+export function StemsScreen({ session, active, panelOpen, onTogglePanel, lyricsShown }: Props) {
   const { state, mix, setPart, envelopes, close } = session;
   const { active: budgetActive, frameCapHz } = useFrameBudget();
   const meterActive = active && budgetActive;
@@ -65,8 +61,6 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
   gainsRef.current = gains;
   const frameCapHzRef = useRef(frameCapHz);
   frameCapHzRef.current = frameCapHz;
-  const compensationDbRef = useRef(captureCompensationDb);
-  compensationDbRef.current = captureCompensationDb;
 
   // The player mutates the ring in place from its envelope events and nothing
   // re-renders when it does, so a meter read at render time would freeze. One
@@ -81,7 +75,6 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
     let drawnHead = -1;
     let drawnCount = -1;
     let drawnGains: readonly number[] | null = null;
-    let drawnCompensationDb = NaN;
     // Peak-hold per row, and when the holds were last advanced. A skipped
     // frame must not lose its time: the next one charges the whole gap.
     const holds: PeakHold[] = STEM_DISPLAY_ORDER.map(() => ({ value: 0, heldMs: 0 }));
@@ -95,10 +88,9 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
       if (!frameDue(now, lastTick, frameCapHzRef.current)) return;
       lastTick = now;
       const gains = gainsRef.current;
-      const compensationDb = compensationDbRef.current;
       if (
         !unsettled && envelopes.head === drawnHead && envelopes.count === drawnCount
-        && gains === drawnGains && compensationDb === drawnCompensationDb
+        && gains === drawnGains
       ) {
         // Every marker is at its meter, so nothing is held or falling and this
         // time is owed to no one. Left uncharged, the first frame after a
@@ -110,7 +102,6 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
       drawnHead = envelopes.head;
       drawnCount = envelopes.count;
       drawnGains = gains;
-      drawnCompensationDb = compensationDb;
       const dtMs = holdsAt === 0 ? 0 : now - holdsAt;
       holdsAt = now;
       unsettled = false;
@@ -119,7 +110,7 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
         if (!el) return;
         // The ring and the gains are in STEM_ORDER, the rows are not.
         const idx = STEM_ORDER.indexOf(name);
-        const level = levelFraction(meterPeak(envelopes, idx, METER_WINDOW_POINTS) * gains[idx], compensationDb);
+        const level = levelFraction(meterPeak(envelopes, idx, METER_WINDOW_POINTS) * gains[idx]);
         holds[row] = holdPeak(holds[row], level, dtMs);
         if (holds[row].value > level) unsettled = true;
         el.style.setProperty('--level', level.toFixed(3));
@@ -197,17 +188,17 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, capture
           })}
         </div>
         <div className="stems-lanes">
-          <StemLanes envelopes={envelopes} mix={mix} active={active} compensationDb={captureCompensationDb} />
+          <StemLanes envelopes={envelopes} mix={mix} active={active} />
           <StemsOverlay state={state} />
         </div>
       </div>
 
       <div className="stems-panel">
         <div className="stems-spectrum">
-          <StemSpectrum player={session.player} mix={mix} active={active} compensationDb={captureCompensationDb} />
+          <StemSpectrum player={session.player} mix={mix} active={active} />
         </div>
         <div className="stems-stage">
-          <StemStage player={session.player} mix={mix} active={active} compensationDb={captureCompensationDb} />
+          <StemStage player={session.player} mix={mix} active={active} />
         </div>
       </div>
     </section>

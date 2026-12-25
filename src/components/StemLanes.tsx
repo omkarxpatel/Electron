@@ -24,11 +24,9 @@ interface Props {
   mix: StemMix;
   /** False once nobody can see the window: no frame is scheduled. */
   active: boolean;
-  /** What the macOS slider took off the capture, in dB, to add back to readings. */
-  compensationDb: number;
 }
 
-export function StemLanes({ envelopes, mix, active, compensationDb }: Props) {
+export function StemLanes({ envelopes, mix, active }: Props) {
   const { active: budgetActive, frameCapHz } = useFrameBudget();
   const drawActive = active && budgetActive;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -39,8 +37,6 @@ export function StemLanes({ envelopes, mix, active, compensationDb }: Props) {
   const layoutCountRef = useRef(0);
   const mixRef = useRef(mix);
   mixRef.current = mix;
-  const compensationDbRef = useRef(compensationDb);
-  compensationDbRef.current = compensationDb;
   const frameCapHzRef = useRef(frameCapHz);
   frameCapHzRef.current = frameCapHz;
 
@@ -93,7 +89,6 @@ export function StemLanes({ envelopes, mix, active, compensationDb }: Props) {
     let drawnMix: StemMix | null = null;
     let drawnLayout = -1;
     let drawnDpr = 0;
-    let drawnCompensationDb = NaN;
     // One column buffer for every row and frame, reallocated only when the
     // canvas changes width.
     let top = new Float32Array(0);
@@ -103,22 +98,17 @@ export function StemLanes({ envelopes, mix, active, compensationDb }: Props) {
       lastTick = now;
       const mix = mixRef.current;
       const dpr = window.devicePixelRatio || 1;
-      const compensationDb = compensationDbRef.current;
-      // A slider move changes no ring point, so it needs its own place in the
-      // key or the lanes would keep the old scale until the next envelope.
       if (
         envelopes.head === drawnHead && envelopes.count === drawnCount && mix === drawnMix
         && layoutCountRef.current === drawnLayout && dpr === drawnDpr
-        && compensationDb === drawnCompensationDb
       ) return;
       drawnHead = envelopes.head;
       drawnCount = envelopes.count;
       drawnMix = mix;
       drawnLayout = layoutCountRef.current;
       drawnDpr = dpr;
-      drawnCompensationDb = compensationDb;
       if (top.length !== canvas.width) top = new Float32Array(canvas.width);
-      drawLanes(g, canvas.width, canvas.height, rowsRef.current, envelopes, mix, compensationDb, top);
+      drawLanes(g, canvas.width, canvas.height, rowsRef.current, envelopes, mix, top);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
@@ -145,7 +135,6 @@ function drawLanes(
   rows: ReadonlyArray<{ top: number; height: number }>,
   envelopes: EnvelopeRing,
   mix: StemMix,
-  compensationDb: number,
   /** width long, overwritten for each row. */
   top: Float32Array,
 ): void {
@@ -181,7 +170,7 @@ function drawLanes(
       const to = Math.max(from + 1, Math.floor(((width - x) / width) * POINTS));
       let peak = 0;
       for (let age = from; age < to; age++) peak = Math.max(peak, laneValue(envelopes, stem, age));
-      top[x] = levelFraction(peak, compensationDb) * reach;
+      top[x] = levelFraction(peak) * reach;
     }
     g.beginPath();
     g.moveTo(0, mid);

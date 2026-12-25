@@ -31,8 +31,6 @@ interface Props {
   mix: StemMix;
   /** False once nobody can see the window: no frame is scheduled. */
   active: boolean;
-  /** What the macOS slider took off the capture, in dB, to add back to readings. */
-  compensationDb: number;
 }
 
 interface Taps {
@@ -41,7 +39,7 @@ interface Taps {
   bins: Array<Float32Array<ArrayBuffer>>;
 }
 
-export function StemSpectrum({ player, mix, active, compensationDb }: Props) {
+export function StemSpectrum({ player, mix, active }: Props) {
   const { active: budgetActive, frameCapHz } = useFrameBudget();
   const drawActive = active && budgetActive;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -52,8 +50,6 @@ export function StemSpectrum({ player, mix, active, compensationDb }: Props) {
   gainsRef.current = effectiveGains(mix).gains;
   const frameCapHzRef = useRef(frameCapHz);
   frameCapHzRef.current = frameCapHz;
-  const compensationDbRef = useRef(compensationDb);
-  compensationDbRef.current = compensationDb;
 
   // A graph rebuild makes a new player, and the old node goes with its
   // analysers still hanging off it. Take them off the old one, guarded as it
@@ -111,7 +107,7 @@ export function StemSpectrum({ player, mix, active, compensationDb }: Props) {
       lastTick = now;
       if (ys.length !== canvas.width) ys = new Float32Array(canvas.width);
       const taps = connectedRef.current ? tapsRef.current : null;
-      drawSpectrum(g, canvas.width, canvas.height, taps, gainsRef.current, compensationDbRef.current, ys);
+      drawSpectrum(g, canvas.width, canvas.height, taps, gainsRef.current, ys);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
@@ -134,7 +130,6 @@ function drawSpectrum(
   height: number,
   taps: Taps | null,
   gains: readonly number[],
-  compensationDb: number,
   /** width long, overwritten for each layer. */
   ys: Float32Array,
 ): void {
@@ -185,9 +180,7 @@ function drawSpectrum(
       let db = -Infinity;
       for (let b = lo; b <= hi; b++) if (bins[b] > db) db = bins[b];
       // The analyser sits before the gain, so what is heard is its reading plus it.
-      // The capture was turned down by the Mac's slider before it got here:
-      // without the offset every layer sits that far low.
-      db += gainDb + compensationDb;
+      db += gainDb;
       if (db > peak) peak = db;
       ys[x] = db;
     }

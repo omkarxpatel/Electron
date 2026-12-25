@@ -9,7 +9,8 @@ const MAX_CAPTURE_COMPENSATION_DB = 64;
 
 /**
  * How many dB the macOS volume slider has taken off the input we record, to
- * be added back on the measuring side. 0 when there is nothing honest to add.
+ * be added back on the measuring side, and around the Stems player
+ * (stemsWiring.ts). 0 when there is nothing honest to add.
  *
  * Why: system output runs through BlackHole so we can capture it, and the
  * slider attenuates BlackHole before we hear a sample. At 50% that is 32 dB,

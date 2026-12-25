@@ -45,12 +45,12 @@ export function laneValue(ring: EnvelopeRing, stem: number, age: number): number
  *  -20 dBFS, so a quiet part read as empty while it was clearly audible. */
 export const LEVEL_FLOOR_DB = -48;
 
-/** Linear level to a 0..1 meter fill on a dB scale. `offsetDb` is the capture
- *  compensation: below full Mac volume the tap sees the music turned down,
- *  and without it every bar would sit low by the same amount. */
-export function levelFraction(linear: number, offsetDb: number): number {
+/** Linear level to a 0..1 meter fill on a dB scale. The stems arrive at full
+ *  level whatever the Mac's volume, so nothing is added back: see
+ *  stemsWiring.ts. */
+export function levelFraction(linear: number): number {
   if (!(linear > 0)) return 0;
-  const f = 1 - (20 * Math.log10(linear) + offsetDb) / LEVEL_FLOOR_DB;
+  const f = 1 - (20 * Math.log10(linear)) / LEVEL_FLOOR_DB;
   return Math.min(1, Math.max(0, f));
 }
 

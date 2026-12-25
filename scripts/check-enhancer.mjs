@@ -2491,12 +2491,6 @@ console.log('\nThe changeover line');
   check('vocal onset: a jump that stays under the floor is breath, not a word',
     findVocalOnset(env((a) => (a <= 3 ? db(-45) : db(-70))), 10, 6) === -1);
 
-  // The Stems player is fed ahead of the capture compensation, so at 50% on
-  // the Mac's slider a vocal peaking at -12 dBFS arrives at -44, under the
-  // floor, and only counts once the 32 dB is added back.
-  check('vocal onset: found at half volume once the slider is added back',
-    findVocalOnset(env((a) => (a <= 3 ? db(-12 - 32) : db(-64))), 10, 6, 32) === 3 &&
-      findVocalOnset(env((a) => (a <= 3 ? db(-12 - 32) : db(-64))), 10, 6, 0) === -1);
   // One rise, seen in three batches of 5 points as the envelope arrives. The
   // caller hands over only the new points each time.
   {

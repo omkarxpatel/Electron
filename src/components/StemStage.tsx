@@ -53,9 +53,9 @@ const STAGE_MAX_HZ = 30;
 const DRAW_ORDER = ['other', 'bass', 'drums', 'vocals'] as const;
 
 // ── Dots ──────────────────────────────────────────────────────────────────
-// A band's level as heard (after its part's gain, with the capture
-// compensation added back), from where it starts to draw to where it draws
-// every dot at full brightness.
+// A band's level as heard (after its part's gain), from where it starts to
+// draw to where it draws every dot at full brightness. The stems arrive at
+// full level whatever the Mac's volume: see stemsWiring.ts.
 const STAGE_FLOOR_DB = -72;
 const STAGE_TOP_DB = -32;
 const STAGE_MAX_DOTS_PER_BAND = 5;
@@ -92,8 +92,6 @@ interface Props {
   mix: StemMix;
   /** False once nobody can see the window: no frame is scheduled. */
   active: boolean;
-  /** What the macOS slider took off the capture, in dB, added back to every reading. */
-  compensationDb: number;
 }
 
 /** The band layout a sample rate gives, and a set of readings for each stem. */
@@ -140,7 +138,7 @@ function createLayout(sampleRate: number): Layout {
   };
 }
 
-export function StemStage({ player, mix, active, compensationDb }: Props) {
+export function StemStage({ player, mix, active }: Props) {
   const { active: budgetActive, frameCapHz } = useFrameBudget();
   const drawActive = active && budgetActive;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -149,8 +147,6 @@ export function StemStage({ player, mix, active, compensationDb }: Props) {
   const connectedRef = useRef<StemsPlayer | null>(null);
   const gainsRef = useRef(effectiveGains(mix).gains);
   gainsRef.current = effectiveGains(mix).gains;
-  const compensationDbRef = useRef(compensationDb);
-  compensationDbRef.current = compensationDb;
   const frameCapHzRef = useRef(frameCapHz);
   frameCapHzRef.current = frameCapHz;
   // Bumped by every layout, as in StemLanes. Setting canvas.width clears the
@@ -221,7 +217,7 @@ export function StemStage({ player, mix, active, compensationDb }: Props) {
       lastTick = now;
       drawnLayout = layoutCountRef.current;
       const taps = connectedRef.current ? tapsRef.current : null;
-      drawStage(g, canvas.width, canvas.height, taps, gainsRef.current, compensationDbRef.current, now);
+      drawStage(g, canvas.width, canvas.height, taps, gainsRef.current, now);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
@@ -252,7 +248,6 @@ function drawStage(
   height: number,
   taps: Taps | null,
   gains: readonly number[],
-  compensationDb: number,
   nowMs: number,
 ): void {
   g.clearRect(0, 0, width, height);
@@ -300,9 +295,8 @@ function drawStage(
     const gain = gains[stem];
     // Muted, or not soloed while another part is: gone, as from the spectrum.
     if (!(gain > 0)) continue;
-    // The analysers sit before the gain and after the macOS slider, so what
-    // is heard is their reading plus the gain, with the slider's cut put back.
-    const offsetDb = 20 * Math.log10(gain) + compensationDb;
+    // The analysers sit before the gain, so what is heard is their reading plus it.
+    const offsetDb = 20 * Math.log10(gain);
     stage.left[stem].getFloatFrequencyData(taps.left[stem]);
     stage.right[stem].getFloatFrequencyData(taps.right[stem]);
     stage.mid[stem].getFloatFrequencyData(taps.mid[stem]);

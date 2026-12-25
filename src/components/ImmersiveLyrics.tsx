@@ -46,10 +46,6 @@ interface Props {
   /** The Stems screen's per-stem levels while it is open, else null. Its
    *  vocal lane times the words to the singer. */
   stemEnvelopes: EnvelopeRing | null;
-  /** The capture compensation in dB. The Stems player is fed ahead of it,
-   *  so the vocal lane reads low by the Mac's volume slider. The value for
-   *  what is heard: the lane's audio was captured D ago (useHeardValue). */
-  vocalOffsetDb: number;
 }
 
 const VOCALS = STEM_ORDER.indexOf('vocals');
@@ -88,7 +84,7 @@ function timedFor(lines: LyricLine[], idx: number) {
   return line ? timeLine(line, lines[idx + 1]?.time ?? null) : null;
 }
 
-export function ImmersiveLyrics({ active, kinetic, loudnessTapRef, stemEnvelopes, vocalOffsetDb }: Props) {
+export function ImmersiveLyrics({ active, kinetic, loudnessTapRef, stemEnvelopes }: Props) {
   const { playback } = useHeardPlayback();
   const track = playback?.item ?? null;
   const lyrics = useLyrics(
@@ -119,8 +115,6 @@ export function ImmersiveLyrics({ active, kinetic, loudnessTapRef, stemEnvelopes
   // Read by the frame loop, which must not restart on every prop change.
   const envelopesRef = useRef(stemEnvelopes);
   envelopesRef.current = stemEnvelopes;
-  const vocalOffsetDbRef = useRef(vocalOffsetDb);
-  vocalOffsetDbRef.current = vocalOffsetDb;
 
   // The DOM the frame loop writes to. `wordsLineRef` says which line the
   // word elements currently belong to: the loop can move to a new line a
@@ -197,7 +191,6 @@ export function ImmersiveLyrics({ active, kinetic, loudnessTapRef, stemEnvelopes
           (a) => laneValue(ring, VOCALS, a),
           ENVELOPE_INTERVAL_MS,
           fresh,
-          vocalOffsetDbRef.current,
         );
         // A seek back puts the last onset in the future.
         if (lastOnset > t + 1) lastOnset = -Infinity;

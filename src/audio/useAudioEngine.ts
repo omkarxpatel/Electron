@@ -13,7 +13,7 @@ import { useDeviceReturn } from './useDeviceReturn';
 import { createTransitionStage, type TransitionNodes, type TransitionStage } from '../dj/seam';
 import { createStemsPlayer, type StemsPlayer } from './stemsPlayer';
 import { delayFrames } from './stemsTiming';
-import { createCaptureProbe, scheduleCompensation, wireStems, type StemsWiring } from './stemsWiring';
+import { applyCaptureCompensation, createCaptureProbe, wireStems, type StemsWiring } from './stemsWiring';
 
 /** The Stems screen's player as the engine holds it: wired in and ready, or
  *  what the screen should say instead. See `stemsDelayS`. */
@@ -152,7 +152,10 @@ export function useAudioEngine(
    *  visual analysers, the loudness and onset taps, and the AI enhancer's
    *  pre-EQ and chroma analysers. The sound never gets
    *  it, because that slider is the user's volume control. See
-   *  electron/captureVolume.ts. */
+   *  electron/captureVolume.ts. While Stems is open the player gets it on
+   *  the way in and gives it back on the way out, which nets to nothing and
+   *  makes the slider heard at once instead of D later when it goes down:
+   *  see stemsWiring.ts. */
   captureCompensationDb = 0,
   /** D in seconds while the Stems screen is open, null while it is closed.
    *  Non-null puts the stems player between the capture and the graph: see
@@ -803,7 +806,10 @@ export function useAudioEngine(
 
   // Follow the slider as it moves. A ramp rather than a jump: a volume key
   // sends a burst of small steps, and the visuals should glide through them.
-  // While Stems is open the glide starts D later: see scheduleCompensation.
+  // While Stems is open the wiring takes all three taps instead: the
+  // measurement taps hear the player's raw output, already at full level,
+  // and visualTap has to follow the volume as the sound plays it, which can
+  // be D behind the slider. See applyCaptureCompensation.
   //
   // The DJ's voice gets the opposite. The music reaches us already turned
   // down by the slider; the voice is made in here at full scale, so the
@@ -811,8 +817,7 @@ export function useAudioEngine(
   // voice drowned the song. Measured on the first real recording: speech at
   // -20 dB RMS over music at -53. Taking the same attenuation off the voice
   // keeps the two where they belong relative to each other, and the slider
-  // turns both down, as a volume control should. It is never delayed:
-  // Auto DJ cannot run while Stems is open.
+  // turns both down, as a volume control should.
   useEffect(() => {
     const ctx = ctxRef.current;
     const measureTap = measureTapRef.current;
@@ -820,13 +825,7 @@ export function useAudioEngine(
     const preEqTap = preEqTapRef.current;
     if (!ctx || !measureTap || !visualTap || !preEqTap) return;
     const linear = Math.pow(10, captureCompensationDb / 20);
-    scheduleCompensation(
-      [measureTap.gain, visualTap.gain, preEqTap.gain],
-      linear,
-      ctx,
-      stemsPlayerState.kind === 'ready' ? stemsPlayerState.player.delayFrames / ctx.sampleRate : null,
-      PARAM_RAMP,
-    );
+    applyCaptureCompensation({ ctx, measureTap, preEqTap, visualTap }, stemsWiringRef.current, linear, PARAM_RAMP);
     voiceGainRef.current?.gain.setTargetAtTime(1 / linear, ctx.currentTime, PARAM_RAMP);
   }, [captureCompensationDb, analyser, stemsPlayerState]);
 
@@ -967,7 +966,8 @@ export function useAudioEngine(
     const measureTap = measureTapRef.current;
     const preEqTap = preEqTapRef.current;
     const preamp = preampRef.current;
-    if (!ctx || !inputGain || !autoLevel || !abRaw || !measureTap || !preEqTap || !preamp) return;
+    const visualTap = visualTapRef.current;
+    if (!ctx || !inputGain || !autoLevel || !abRaw || !measureTap || !preEqTap || !preamp || !visualTap) return;
 
     // Set by the cleanup. A player that resolves after it, from a rebuild, a
     // close or a new D, would otherwise wire itself into a graph nobody tracks
@@ -995,7 +995,11 @@ export function useAudioEngine(
         player = p;
         p.node.addEventListener('processorerror', onCrash);
         wiring = wireStems(
-          { ctx, inputGain, autoLevel, abRaw, measureTap, preEqTap, preamp, preEqAttached: preEqAttachedRef.current },
+          {
+            ctx, inputGain, autoLevel, abRaw, measureTap, preEqTap, preamp, visualTap,
+            preEqAttached: preEqAttachedRef.current,
+            captureCompensation: Math.pow(10, captureCompensationDbRef.current / 20),
+          },
           p,
         );
         stemsWiringRef.current = wiring;

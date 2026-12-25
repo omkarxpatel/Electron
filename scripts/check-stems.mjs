@@ -130,7 +130,7 @@ async function partA() {
     execFileSync('node', ['-e', `require('fs').writeFileSync(${JSON.stringify(join(out, 'package.json'))}, '{"type":"module"}')`]);
     const load = (p) => import(pathToFileURL(join(out, p)).href);
     const { computeStemsDelay, delayFrames, effectiveGains, UNITY_MIX } = await load('src/audio/stemsTiming.js');
-    const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending, heardAt, heardValueAt } = await load('src/state/heardPlayback.js');
+    const { entryAt, pruneBefore, progressAt, nextChangeMs, seekPending, heardAt } = await load('src/state/heardPlayback.js');
     const { createEnvelopeRing, pushEnvelope, laneValue, levelFraction, meterPeak, holdPeak, PEAK_HOLD_MS } = await load('src/audio/stemEnvelopes.js');
     const { stageBandEdges, stageBandEdgeHz, stageBandCentresHz, createStageBands, measureStageBands, summarizeStagePart } = await load('src/audio/stemStage.js');
     const { encodeAudio, encodeReset, FrameReader, FRAME_STEMS, FRAME_STATUS } = await load('electron/stemsFrames.js');
@@ -214,25 +214,6 @@ async function partA() {
       const unknown = { ...at(0), progress_ms: null };
       eq(heardAt(heardAt(null, unknown, 0, 0), unknown, 3500, 100).out.playback === unknown, true);
     });
-    test('heardValueAt', () => {
-      // The capture compensation with D = 3500 ms: the Mac's volume goes from 100% to 50% at 10000 ms.
-      let m = heardValueAt([], 0, 3500, 5000);
-      m = heardValueAt(m.history, 32, 3500, 10000);
-      eq(m.value, 0); // the stems on screen were captured at full volume
-      eq(heardValueAt(m.history, 32, 3500, 13499).value, 0);
-      eq(heardValueAt(m.history, 32, 3500, 13500).value, 32); // heard D after the move
-      eq(nextChangeMs(m.history, 3500, 10000), 13500); // when the hook wakes to show it
-      // StrictMode's second render passes the same value: not stamped again
-      eq(heardValueAt(m.history, 32, 3500, 12000).history === m.history, true);
-      // Stems closed: the live value itself, in the call it arrives
-      const live = { db: 6 };
-      eq(heardValueAt(m.history, live, 0, 13000).value === live, true);
-      eq(heardValueAt(m.history, 32, 0, 9000).value, 32); // even with the wall clock set back past the move
-      // A NaN equals itself here, so it is not appended on every render
-      const nan = heardValueAt([], NaN, 3500, 0);
-      eq(heardValueAt(nan.history, NaN, 3500, 1).history === nan.history, true);
-    });
-
     test('stemEnvelopes', () => {
       const ring = createEnvelopeRing(30, 10);
       eq(ring.capacity, 3000);
@@ -245,11 +226,10 @@ async function partA() {
     });
 
     test('levelFraction', () => {
-      eq(levelFraction(1, 0), 1);
-      near(levelFraction(10 ** (-24 / 20), 0), 0.5, 1e-9);
-      eq(levelFraction(10 ** (-24 / 20), 24), 1); // capture compensation lifts a part that the Mac volume turned down
-      eq(levelFraction(0, 64), 0); // silence stays empty whatever the offset
-      eq(levelFraction(10 ** (-60 / 20), 0), 0);
+      eq(levelFraction(1), 1);
+      near(levelFraction(10 ** (-24 / 20)), 0.5, 1e-9);
+      eq(levelFraction(0), 0);
+      eq(levelFraction(10 ** (-60 / 20)), 0);
     });
     test('meterPeak', () => {
       const ring = createEnvelopeRing(1, 10);
@@ -1282,11 +1262,11 @@ async function partC() {
 //
 // Then the wiring, on the engine's graph in miniature: the player wired in as
 // the Stems screen opens and out as it closes, each tap it moves on its own
-// pair of channels, and the capture compensation it delays.
+// pair of channels, and the Mac's volume on either side of the player.
 
 /** The page's script. It returns the results; it never decides pass or fail. */
 const PLAYER_PROBE = `import {
-  createStemsPlayer, delayFrames, scheduleCompensation, wireStems, createCaptureProbe,
+  createStemsPlayer, delayFrames, wireStems, createCaptureProbe, applyCaptureCompensation, RISE_GUARD_S,
   createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps,
   createStageTaps, connectStageTaps, disconnectStageTaps,
   STAGE_FFT_SIZE, STAGE_LO_HZ, STAGE_HI_HZ, STAGE_BANDS_PER_OCTAVE,
@@ -1326,7 +1306,7 @@ const NEAREST_BELOW_UNITY = [1, 1, 1, 1 - 2 ** -24];
 // The most batches the player holds for a listener not yet registered: D + 1 s.
 const INPUT_QUEUE_BATCHES = Math.ceil((D + RATE_HZ) / BATCH_FRAMES);
 // The wiring runs' taps, each on its own pair of destination channels.
-const TAPS = ['preamp', 'abRaw', 'measureTap', 'preEqTap'];
+const TAPS = ['preamp', 'abRaw', 'measureTap', 'preEqTap', 'visualTap'];
 // When a wiring run opens Stems, closes it, opens it again, turns the pre-EQ
 // feed off or on, and closes it with the feed off, in seconds.
 const WIRE_S = 1;
@@ -1355,6 +1335,36 @@ const PREAMP_GAIN = 0.8;
 // The capture compensation glide's time constant, as the engine passes it:
 // its PARAM_RAMP.
 const COMPENSATION_TAU_S = 0.02;
+// The Mac's volume runs. Turned down: BlackHole at 50% (the capture at 0.5,
+// compensation 2) when Stems opens, down to 25% (0.25, compensation 4) at
+// VOLUME_S, back up to 50% at VOLUME_BACK_S, and the screen closed at
+// CLOSE_S, with that rise still waiting. Turned up: 25% to 50%, with
+// BlackHole stepping READING_LATE_S before the compensation reaches the
+// wiring at VOLUME_UP_S. Tracking lost: BlackHole held at 50% while the
+// compensation falls to 1 at TRACKING_LOST_S. The last two close at
+// CLOSE_AFTER_RISE_S, after their rise at D and RISE_GUARD_S. Turned down
+// with the reading early: 50% to 25%, the compensation at VOLUME_S and
+// BlackHole READING_LATE_S after it, closed at EARLY_CLOSE_S, then back up
+// to 50% at CLOSED_MOVE_S with the screen closed. Powers of two, so lifting
+// the capture back is exact in float32 and the comparisons can stay exact.
+const MAC_HALF = 0.5;
+const MAC_QUARTER = 0.25;
+const VOLUME_S = 6;
+const VOLUME_BACK_S = 8;
+const CLOSE_S = 9;
+const VOLUME_UP_S = 5;
+const READING_LATE_S = 1024 / RATE_HZ;
+const TRACKING_LOST_S = 5;
+const CLOSE_AFTER_RISE_S = 11;
+const EARLY_CLOSE_S = 10;
+const CLOSED_MOVE_S = 11;
+// The closed taps glide, and 25 time constants on are within float32 of
+// where they are going: e^-25 is 1.4e-11.
+const GLIDE_SETTLED_S = 25 * COMPENSATION_TAU_S;
+// What RISE_GUARD_S has to cover, as measured: the separator's smear of a
+// burst, 77 ms, and the render skew, 11 ms. See RISE_GUARD_S. The runs
+// import the guard, so their windows alone would pass with a guard of 0.
+const RISE_GUARD_FLOOR_S = 0.077 + 0.011;
 
 /** mulberry32: seeded, so every run renders the same stems. */
 function noise(seed, amplitude) {
@@ -1640,8 +1650,9 @@ async function createTwoAtOnce() {
 /**
  * One render of the engine's graph in miniature, built as useAudioEngine
  * builds it: source, inputGain, autoLevel, preamp, with abRaw and measureTap
- * off inputGain and preEqTap off preamp when attached. Every gain is 1 unless
- * named. Each of TAPS lands on its own pair of destination channels.
+ * off inputGain, preEqTap off preamp when attached, and visualTap off preamp,
+ * where the rest of the sound path would be. Every gain is 1 unless named.
+ * Each of TAPS lands on its own pair of destination channels.
  *
  * At each 1 s boundary t it suspends, runs at(t, rig), where rig.wire(gains)
  * makes a player at gains, CUT unless named, and wires it in, then pushes the
@@ -1653,29 +1664,51 @@ async function createTwoAtOnce() {
  * unwire leaves connected is heard. Each player's input batches are kept in
  * run.batches, in the order the players were made. A suspend that throws
  * still resumes, so the render ends and says why instead of timing out.
+ *
+ * With macVolume, a gain stands between the source and inputGain for the
+ * Mac's volume, which BlackHole applies before the app sees a sample, as
+ * rig.blackhole. The three compensation taps start at its compensation,
+ * 1 / macVolume, where the engine holds them with the screen closed, and the
+ * wiring is told the same. Only the volume runs have one: the capture probe's
+ * run unplugs the source from inputGain itself.
+ *
+ * pushStems false pushes nothing, so with every part at unity output 0 plays
+ * the raw input, late, as the player does when stems run late. That is the
+ * stem mix at whatever level the player was fed, as the helper's stems
+ * would be, where pushed stems are at full level whatever it was fed.
  */
-async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached = false, at }) {
+async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached = false, macVolume = 1, pushStems = true, at }) {
   const ctx = new OfflineAudioContext({ numberOfChannels: TAPS.length * CHANNELS, length: LENGTH, sampleRate: RATE_HZ });
   ctx.destination.channelInterpretation = 'discrete';
   const merger = ctx.createChannelMerger(TAPS.length * CHANNELS);
   merger.connect(ctx.destination);
   const source = new AudioBufferSourceNode(ctx, { buffer: inputBuffer });
+  const blackhole = macVolume === 1 ? null : new GainNode(ctx, { gain: macVolume });
+  const compensation = 1 / macVolume;
   const nodes = {
     ctx,
     inputGain: new GainNode(ctx),
     autoLevel: new GainNode(ctx, { gain: autoLevelGain }),
     abRaw: new GainNode(ctx),
-    measureTap: new GainNode(ctx),
-    preEqTap: new GainNode(ctx),
+    measureTap: new GainNode(ctx, { gain: compensation }),
+    preEqTap: new GainNode(ctx, { gain: compensation }),
     preamp: new GainNode(ctx, { gain: preampGain }),
+    visualTap: new GainNode(ctx, { gain: compensation }),
     preEqAttached: attached,
+    captureCompensation: compensation,
   };
-  source.connect(nodes.inputGain);
+  if (blackhole) {
+    source.connect(blackhole);
+    blackhole.connect(nodes.inputGain);
+  } else {
+    source.connect(nodes.inputGain);
+  }
   nodes.inputGain.connect(nodes.autoLevel);
   nodes.autoLevel.connect(nodes.preamp);
   nodes.inputGain.connect(nodes.abRaw);
   nodes.inputGain.connect(nodes.measureTap);
   if (attached) nodes.preamp.connect(nodes.preEqTap);
+  nodes.preamp.connect(nodes.visualTap);
   TAPS.forEach((tap, k) => {
     const split = ctx.createChannelSplitter(CHANNELS);
     nodes[tap].connect(split);
@@ -1689,6 +1722,7 @@ async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached =
     ctx,
     nodes,
     source,
+    blackhole,
     players,
     // What a case records in its at callback, handed back on the run.
     found: {},
@@ -1711,7 +1745,7 @@ async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached =
     ctx.suspend(t).then(async () => {
       try {
         await at(t, rig);
-        for (const player of players) player.pushStems(GENERATION, frameAt(t), frameAt(1), planar(frameAt(t), frameAt(1), 1));
+        if (pushStems) for (const player of players) player.pushStems(GENERATION, frameAt(t), frameAt(1), planar(frameAt(t), frameAt(1), 1));
       } catch (e) {
         errors.push('the suspend at ' + t + ' s failed: ' + e);
       }
@@ -1725,80 +1759,6 @@ async function renderWired(name, { autoLevelGain = 1, preampGain = 1, attached =
   for (let ch = 0; ch < TAPS.length * CHANNELS; ch++) run.out.push(rendered.getChannelData(ch));
   return run;
 }
-
-/**
- * scheduleCompensation on its own. Each param is the gain on a constant 1
- * into its own channel, so the render reads its value back frame by frame.
- * At 1 s the first two get 2 with the D of the probe's player, 3.53 s; at 2 s
- * a close sends the second to 3. The third has the screen closed throughout:
- * 2 at 1 s, then 3 at 1.008 s, while the glide to 2 is still under way.
- *
- * Returns each param and the context's time at each call. A suspend lands on
- * a render quantum boundary, which need not be the second asked for, so the
- * checks measure from these and not from the round numbers.
- */
-async function renderCompensation() {
-  const ctx = new OfflineAudioContext({ numberOfChannels: 3, length: LENGTH, sampleRate: RATE_HZ });
-  ctx.destination.channelInterpretation = 'discrete';
-  const merger = ctx.createChannelMerger(3);
-  merger.connect(ctx.destination);
-  const one = new ConstantSourceNode(ctx, { offset: 1 });
-  const [landed, cancelled, burst] = [0, 1, 2].map((ch) => {
-    const gain = new GainNode(ctx);
-    one.connect(gain);
-    gain.connect(merger, 0, ch);
-    return gain.gain;
-  });
-  one.start(0);
-  const errors = [];
-  const at = (t, fn) => ctx.suspend(t).then(() => {
-    try {
-      fn();
-    } catch (e) {
-      errors.push('the suspend at ' + t + ' s failed: ' + e);
-    }
-    return ctx.resume();
-  }).catch((e) => errors.push('the suspend at ' + t + ' s failed: ' + e));
-  const times = {};
-  at(1, () => {
-    times.scheduledS = ctx.currentTime;
-    scheduleCompensation([landed], 2, ctx, 3.53, COMPENSATION_TAU_S);
-    scheduleCompensation([cancelled], 2, ctx, 3.53, COMPENSATION_TAU_S);
-    scheduleCompensation([burst], 2, ctx, null, COMPENSATION_TAU_S);
-  });
-  at(1.008, () => {
-    times.burstS = ctx.currentTime;
-    scheduleCompensation([burst], 3, ctx, null, COMPENSATION_TAU_S);
-  });
-  at(2, () => {
-    times.closedS = ctx.currentTime;
-    scheduleCompensation([cancelled], 3, ctx, null, COMPENSATION_TAU_S);
-  });
-  const rendered = await ctx.startRendering();
-  if (errors.length > 0) throw new Error('compensation: ' + errors.join('; '));
-  return { landed: rendered.getChannelData(0), cancelled: rendered.getChannelData(1), burst: rendered.getChannelData(2), ...times };
-}
-
-/** Every frame in [from, to) of a param read back is within tolerance of
- *  want, a number or a function of the frame. With no tolerance, exactly. */
-function expectParam(values, what, from, to, want, tolerance = 0) {
-  for (let n = from; n < to; n++) {
-    const expected = typeof want === 'function' ? want(n) : want;
-    if (!(Math.abs(values[n] - expected) <= tolerance)) {
-      throw new Error('compensation: ' + what + ' reads ' + values[n] + ' at frame ' + n + ' (' + n / RATE_HZ + ' s), expected '
-        + expected + (tolerance > 0 ? ' within ' + tolerance : ''));
-    }
-  }
-}
-
-/** The same at single instants, in seconds. */
-function expectParamAt(values, what, seconds, want, tolerance) {
-  for (const s of seconds) expectParam(values, what, frameAt(s), frameAt(s) + 1, want, tolerance);
-}
-
-/** setTargetAtTime's glide from a value toward a target, started at startS,
- *  as a function of the frame. */
-const glide = (from, target, startS) => (n) => target + (from - target) * Math.exp(-(n / RATE_HZ - startS) / COMPENSATION_TAU_S);
 
 window.__run = async () => {
   const results = [];
@@ -1956,7 +1916,102 @@ window.__run = async () => {
         }
       },
     });
-    const compensation = await renderCompensation();
+    // The Mac's volume while Stems is open: 50% at the open, 25% from 6 s,
+    // 50% again from 8 s, closed at 9 s before that rise is heard. A real
+    // slider move lands on BlackHole and, a moment later, on the engine's
+    // compensation; here both land in one quantum, so the lift on the way in
+    // cancels BlackHole exactly. The pre-EQ feed is on and autoLevel and
+    // preamp are at 1, so preEqTap reads like measureTap. Every compensation
+    // goes through the engine's own branch.
+    const volDown = await renderWired('volume-down', {
+      attached: true,
+      macVolume: MAC_HALF,
+      at: async (t, rig) => {
+        if (t === WIRE_S) await rig.wire();
+        if (t === VOLUME_S) {
+          rig.found.movedS = rig.ctx.currentTime;
+          rig.blackhole.gain.setValueAtTime(MAC_QUARTER, rig.ctx.currentTime);
+          applyCaptureCompensation(rig.nodes, rig.wiring, 1 / MAC_QUARTER, COMPENSATION_TAU_S);
+        }
+        if (t === VOLUME_BACK_S) {
+          rig.blackhole.gain.setValueAtTime(MAC_HALF, rig.ctx.currentTime);
+          applyCaptureCompensation(rig.nodes, rig.wiring, 1 / MAC_HALF, COMPENSATION_TAU_S);
+        }
+        if (t === CLOSE_S) {
+          rig.found.closedS = rig.ctx.currentTime;
+          rig.wiring.unwire();
+        }
+      },
+    });
+    // Turned up, 25% to 50%, with the reading late as a real one is:
+    // BlackHole steps READING_LATE_S before the compensation arrives, so what
+    // was captured in between is the louder capture under the old, larger
+    // lift. This run and the next play the raw input as the stem mix, at the
+    // level the player was fed: see renderWired.
+    const volUp = await renderWired('volume-up', {
+      macVolume: MAC_QUARTER,
+      pushStems: false,
+      at: async (t, rig) => {
+        if (t === WIRE_S) await rig.wire(UNITY);
+        if (t === VOLUME_UP_S - 1) {
+          rig.found.steppedS = VOLUME_UP_S - READING_LATE_S;
+          rig.blackhole.gain.setValueAtTime(MAC_HALF, rig.found.steppedS);
+        }
+        if (t === VOLUME_UP_S) {
+          rig.found.movedS = rig.ctx.currentTime;
+          applyCaptureCompensation(rig.nodes, rig.wiring, 1 / MAC_HALF, COMPENSATION_TAU_S);
+        }
+        if (t === CLOSE_AFTER_RISE_S) {
+          rig.found.closedS = rig.ctx.currentTime;
+          rig.wiring.unwire();
+        }
+      },
+    });
+    // The compensation falls to 1 with BlackHole still at 50%, as it does
+    // when the volume watcher stops and the reading goes untracked.
+    const lost = await renderWired('tracking-lost', {
+      macVolume: MAC_HALF,
+      pushStems: false,
+      at: async (t, rig) => {
+        if (t === WIRE_S) await rig.wire(UNITY);
+        if (t === TRACKING_LOST_S) {
+          rig.found.lostS = rig.ctx.currentTime;
+          applyCaptureCompensation(rig.nodes, rig.wiring, 1, COMPENSATION_TAU_S);
+        }
+        if (t === CLOSE_AFTER_RISE_S) {
+          rig.found.closedS = rig.ctx.currentTime;
+          rig.wiring.unwire();
+        }
+      },
+    });
+    // Turned down, 50% to 25%, with the reading early, as it can be when the
+    // capture's path is the slower one: the compensation reaches the wiring
+    // READING_LATE_S before BlackHole steps, so what is captured in between
+    // is the louder capture under the new, larger lift. Closed, the volume
+    // goes back to 50% through the engine's other branch, the taps' glide.
+    const volEarly = await renderWired('volume-down-early', {
+      attached: true,
+      macVolume: MAC_HALF,
+      pushStems: false,
+      at: async (t, rig) => {
+        if (t === WIRE_S) await rig.wire(UNITY);
+        if (t === VOLUME_S) {
+          rig.found.movedS = rig.ctx.currentTime;
+          applyCaptureCompensation(rig.nodes, rig.wiring, 1 / MAC_QUARTER, COMPENSATION_TAU_S);
+          rig.found.steppedS = VOLUME_S + READING_LATE_S;
+          rig.blackhole.gain.setValueAtTime(MAC_QUARTER, rig.found.steppedS);
+        }
+        if (t === EARLY_CLOSE_S) {
+          rig.found.closedS = rig.ctx.currentTime;
+          rig.wiring.unwire();
+        }
+        if (t === CLOSED_MOVE_S) {
+          rig.found.closedMoveS = rig.ctx.currentTime;
+          rig.blackhole.gain.setValueAtTime(MAC_HALF, rig.ctx.currentTime);
+          applyCaptureCompensation(rig.nodes, null, 1 / MAC_HALF, COMPENSATION_TAU_S);
+        }
+      },
+    });
     const runs = [unity, solo, lateUnity, lateCut, stale, midStart, unplugged, lateListener, pastCap, straddle, nearUnity, toUnity, fromUnity];
 
     check('fill-is-silent', () => {
@@ -2343,32 +2398,178 @@ window.__run = async () => {
         if (!(worst <= TOLERANCE)) throw new Error('capture-probe: off the input at the same frames by ' + worst + ' at ' + t + ' s; limit ' + TOLERANCE);
       }
     });
-    check('compensation-lands-d-later', () => {
-      // Scheduled for audio captured 3.53 s before: untouched until 3.53 s
-      // after the call, then the same glide as with the screen closed.
-      const { landed, scheduledS } = compensation;
-      const landS = scheduledS + 3.53;
-      const what = 'a change scheduled at ' + scheduledS + ' s';
-      expectParam(landed, what, 0, frameAt(landS), 1);
-      expectParamAt(landed, what, [landS + 0.01, landS + 0.03, landS + 0.07], glide(1, 2, landS), 1e-4);
-      expectParam(landed, what, frameAt(landS + 0.15), LENGTH, 2, 1e-3);
+    check('stems-hears-full-level', () => {
+      // What the helper separates, so what every Stems visual and the lyric
+      // line read: the capture lifted back to full level, on both sides of
+      // the change. Without the lift it is the music turned down by the Mac's
+      // volume, and everything drawn from it moves when the volume does.
+      const closed = frameAt(volDown.found.closedS);
+      const open = volDown.batches[0].filter((b) => b.startFrame + BATCH_FRAMES <= closed);
+      if (open.length === 0) throw new Error(volDown.name + ': the player posted no batches while Stems was open');
+      for (const b of open) {
+        for (let f = 0; f < BATCH_FRAMES; f++) {
+          for (let c = 0; c < CHANNELS; c++) {
+            const got = b.interleaved[f * CHANNELS + c];
+            const want = input[c][b.startFrame + f];
+            if (!(Math.abs(got - want) <= TOLERANCE)) {
+              throw new Error(volDown.name + ': the player was fed ' + got + ' for frame ' + (b.startFrame + f) + ', channel ' + c
+                + ', where the music at full level is ' + want);
+            }
+          }
+        }
+      }
     });
-    check('close-cancels-pending-compensation', () => {
-      // From the close the glide to 3, and 3 from then on: leaving it is the
-      // cancelled change landing. Settled by 0.16 s, not 0.15 as the change
-      // scheduled for later is: this glide starts 2 away, not 1, and is still
-      // 2e^-7.5 = 1.1e-3 off at 0.15 s.
-      const { cancelled, closedS } = compensation;
-      const what = 'a change closed at ' + closedS + ' s';
-      expectParam(cancelled, what, 0, frameAt(closedS), 1);
-      expectParamAt(cancelled, what, [closedS + 0.01, closedS + 0.03, closedS + 0.07], glide(1, 3, closedS), 1e-4);
-      expectParam(cancelled, what, frameAt(closedS + 0.16), LENGTH, 3, 1e-3);
-      // Only what is pending goes. A glide under way carries on from where it
-      // has got to: cancelling from 0 would drop it, and the next glide would
-      // start from the frame before the change.
-      const { burst, scheduledS, burstS } = compensation;
-      const reached = glide(1, 2, scheduledS)(frameAt(burstS));
-      expectParamAt(burst, 'a second change at ' + burstS + ' s, while closed,', [burstS, burstS + 0.002, burstS + 0.01], glide(reached, 3, burstS), 1e-4);
+    check('volume-down-heard-at-once', () => {
+      // The stem mix under the Mac's volume as it is NOW: at 50% from the end
+      // of the fill, and at 25% from the frame the change arrived, not D after
+      // it, as it was when the capture carried the volume through the player.
+      // The turn back up waits, so 25% holds to the close.
+      const opened = frameAt(WIRE_S);
+      const moved = frameAt(volDown.found.movedS);
+      const closed = frameAt(volDown.found.closedS);
+      for (const name of ['preamp', 'abRaw']) {
+        expectOutput(volDown, tap(name), opened + D, moved, times(MAC_HALF, stemMix), name + ', the stem mix at 50%,');
+        expectOutput(volDown, tap(name), moved, closed, times(MAC_QUARTER, stemMix), name + ', the stem mix once the volume went to 25%,');
+        // Closed: the live capture, which BlackHole turns down itself.
+        expectOutput(volDown, tap(name), closed, LENGTH, times(MAC_HALF, live), name + ' once Stems closed');
+      }
+    });
+    check('volume-up-heard-d-later', () => {
+      // Never louder than the volume allows. What BlackHole stepped up before
+      // the reading arrived is over full level by the whole move; it plays D
+      // later under the old volume, so at the new level and no higher. The
+      // volume goes up once the last of the old lift has played, D and
+      // RISE_GUARD_S after the reading. Raised at once, it would play that
+      // audio at twice the new level.
+      if (!(RISE_GUARD_S >= RISE_GUARD_FLOOR_S)) {
+        throw new Error('RISE_GUARD_S is ' + RISE_GUARD_S + ' s, under the ' + RISE_GUARD_FLOOR_S
+          + ' s the separator smear and the render skew were measured to need');
+      }
+      const opened = frameAt(WIRE_S);
+      const stepped = frameAt(volUp.found.steppedS);
+      const moved = frameAt(volUp.found.movedS);
+      // Where the rise lands, give or take the frame a float time rounds to.
+      const rose = moved + D + frameAt(RISE_GUARD_S);
+      const closed = frameAt(volUp.found.closedS);
+      for (const name of ['preamp', 'abRaw']) {
+        expectOutput(volUp, tap(name), opened + D, stepped + D, times(MAC_QUARTER, raw), name + ', the music at 25%,');
+        expectOutput(volUp, tap(name), stepped + D, moved + D, times(MAC_HALF, raw), name + ', what BlackHole stepped up before the reading came,');
+        expectOutput(volUp, tap(name), moved + D, rose - 1, times(MAC_QUARTER, raw), name + ', the music at 25% until the old lift has played,');
+        expectOutput(volUp, tap(name), rose + 1, closed, times(MAC_HALF, raw), name + ', the music once the volume went to 50%,');
+        expectOutput(volUp, tap(name), closed, LENGTH, times(MAC_HALF, live), name + ' once Stems closed');
+      }
+    });
+    check('lost-tracking-never-louder', () => {
+      // The compensation falls with no volume move, as when the watcher
+      // stops. D of audio lifted for 50% is still in the player, and raising
+      // the volume at once would play it at full level. It plays out at 50%,
+      // and then the capture at the Mac's volume, unlifted, at unity. Between
+      // them the guard is a dip, never a peak.
+      const opened = frameAt(WIRE_S);
+      const lostAt = frameAt(lost.found.lostS);
+      const rose = lostAt + D + frameAt(RISE_GUARD_S);
+      const closed = frameAt(lost.found.closedS);
+      for (const name of ['preamp', 'abRaw']) {
+        expectOutput(lost, tap(name), opened + D, lostAt + D, times(MAC_HALF, raw), name + ', the music at 50%,');
+        expectOutput(lost, tap(name), lostAt + D, rose - 1, times(MAC_HALF * MAC_HALF, raw), name + ', the guard after the lift fell,');
+        expectOutput(lost, tap(name), rose + 1, closed, times(MAC_HALF, raw), name + ', the capture with nothing lifted,');
+        expectOutput(lost, tap(name), closed, LENGTH, times(MAC_HALF, live), name + ' once Stems closed');
+      }
+    });
+    check('early-reading-never-louder', () => {
+      // The reading ahead of the capture, the other order from volume-up. A
+      // turn-down is still heard at once. What BlackHole had not yet turned
+      // down is over full level by the whole move under the new lift, and it
+      // plays D later at the old volume: a blip back up to what the delayed
+      // capture itself was, and no higher.
+      const opened = frameAt(WIRE_S);
+      const moved = frameAt(volEarly.found.movedS);
+      const stepped = frameAt(volEarly.found.steppedS);
+      const closed = frameAt(volEarly.found.closedS);
+      const closedMove = frameAt(volEarly.found.closedMoveS);
+      for (const name of ['preamp', 'abRaw']) {
+        expectOutput(volEarly, tap(name), opened + D, moved, times(MAC_HALF, raw), name + ', the music at 50%,');
+        expectOutput(volEarly, tap(name), moved, moved + D, times(MAC_QUARTER, raw), name + ', the music once the volume went to 25%,');
+        expectOutput(volEarly, tap(name), moved + D, stepped + D, times(MAC_HALF, raw), name + ', what BlackHole had not yet turned down,');
+        expectOutput(volEarly, tap(name), stepped + D, closed, times(MAC_QUARTER, raw), name + ', the music at 25%,');
+        // Closed: the live capture, which BlackHole turns down itself.
+        expectOutput(volEarly, tap(name), closed, closedMove, times(MAC_QUARTER, live), name + ' once Stems closed');
+        expectOutput(volEarly, tap(name), closedMove, LENGTH, times(MAC_HALF, live), name + ' closed, once the volume went back to 50%,');
+      }
+    });
+    check('visual-tap-holds-still', () => {
+      // The visualizer sees the music at full level on both sides of a volume
+      // move, and through the wait for a turned-up one: visualTap is
+      // macVolume inverted, step for step. Closed, it carries the
+      // compensation in force at the close at once, not after a rise that
+      // was still waiting. What BlackHole stepped up before the reading came
+      // is skipped: it is louder than full level, and the visuals show what
+      // plays.
+      const opened = frameAt(WIRE_S);
+      const k = tap('visualTap');
+      const downClosed = frameAt(volDown.found.closedS);
+      expectOutput(volDown, k, 0, opened, live, 'visualTap before Stems opens');
+      expectSilent(volDown, k, opened, opened + D, 'visualTap in the fill');
+      expectOutput(volDown, k, opened + D, downClosed, stemMix, 'visualTap, the stem mix through a volume turned down,');
+      expectOutput(volDown, k, downClosed, LENGTH, live, 'visualTap once Stems closed with a rise waiting');
+      const stepped = frameAt(volUp.found.steppedS);
+      const moved = frameAt(volUp.found.movedS);
+      const upClosed = frameAt(volUp.found.closedS);
+      expectOutput(volUp, k, opened + D, stepped + D, raw, 'visualTap, the music before a volume turned up,');
+      expectOutput(volUp, k, moved + D, upClosed, raw, 'visualTap, the music through the wait and the rise,');
+      expectOutput(volUp, k, upClosed, LENGTH, live, 'visualTap once Stems closed at 50%');
+      // The reading early: what BlackHole had not yet turned down is skipped
+      // the same way. Closed, the volume moves through the engine's other
+      // branch, and visualTap glides to it.
+      const earlyMoved = frameAt(volEarly.found.movedS);
+      const earlyStepped = frameAt(volEarly.found.steppedS);
+      const earlyClosed = frameAt(volEarly.found.closedS);
+      const closedMove = frameAt(volEarly.found.closedMoveS);
+      expectOutput(volEarly, k, opened + D, earlyMoved + D, raw, 'visualTap, the music through a volume turned down with the reading early,');
+      expectOutput(volEarly, k, earlyStepped + D, earlyClosed, raw, 'visualTap, the music once BlackHole turned down,');
+      expectOutput(volEarly, k, earlyClosed, closedMove, live, 'visualTap once Stems closed at 25%');
+      expectOutput(volEarly, k, closedMove + frameAt(GLIDE_SETTLED_S), LENGTH, live, 'visualTap closed, once the volume went back to 50%,');
+    });
+    check('measure-taps-hear-full-level', () => {
+      // The loudness, onset and AI Enhance taps read the music at full level
+      // throughout: through the compensation before the open, from the
+      // lifted raw output while open, with nothing added on top, and through
+      // the compensation in force at the close from its first frame, not the
+      // one in force at the open. volume-down opens and closes at 50%, so it
+      // cannot tell those two apart; volume-up opens at 25% and closes at
+      // 50%, and tracking-lost closes with nothing to add back. What
+      // BlackHole stepped before the reading came is skipped, as on visualTap.
+      const opened = frameAt(WIRE_S);
+      const closed = frameAt(volDown.found.closedS);
+      for (const name of ['measureTap', 'preEqTap']) {
+        expectOutput(volDown, tap(name), 0, opened, live, name + ' before Stems opens');
+        expectSilent(volDown, tap(name), opened, opened + D, name + ' in the fill');
+        expectOutput(volDown, tap(name), opened + D, closed, raw, name + ', the raw input D late,');
+        expectOutput(volDown, tap(name), closed, LENGTH, live, name + ' once Stems closed');
+      }
+      const upStepped = frameAt(volUp.found.steppedS);
+      const upMoved = frameAt(volUp.found.movedS);
+      const upClosed = frameAt(volUp.found.closedS);
+      const m = tap('measureTap');
+      expectOutput(volUp, m, 0, opened, live, 'measureTap before Stems opens at 25%');
+      expectSilent(volUp, m, opened, opened + D, 'measureTap in the fill');
+      expectOutput(volUp, m, opened + D, upStepped + D, raw, 'measureTap, the raw input D late,');
+      expectOutput(volUp, m, upMoved + D, upClosed, raw, 'measureTap, the raw input D late once the reading came,');
+      expectOutput(volUp, m, upClosed, LENGTH, live, 'measureTap once Stems closed at 50%');
+      expectOutput(lost, m, frameAt(lost.found.closedS), LENGTH, times(MAC_HALF, live), 'measureTap once Stems closed untracked');
+      // The reading early, and the closed glide back to 50%.
+      const earlyMoved = frameAt(volEarly.found.movedS);
+      const earlyStepped = frameAt(volEarly.found.steppedS);
+      const earlyClosed = frameAt(volEarly.found.closedS);
+      const closedMove = frameAt(volEarly.found.closedMoveS);
+      for (const name of ['measureTap', 'preEqTap']) {
+        expectOutput(volEarly, tap(name), 0, opened, live, name + ' before Stems opens');
+        expectSilent(volEarly, tap(name), opened, opened + D, name + ' in the fill');
+        expectOutput(volEarly, tap(name), opened + D, earlyMoved + D, raw, name + ', the raw input D late,');
+        expectOutput(volEarly, tap(name), earlyStepped + D, earlyClosed, raw, name + ', the raw input D late once BlackHole turned down,');
+        expectOutput(volEarly, tap(name), earlyClosed, closedMove, live, name + ' once Stems closed at 25%');
+        expectOutput(volEarly, tap(name), closedMove + frameAt(GLIDE_SETTLED_S), LENGTH, live, name + ' closed, once the volume went back to 50%,');
+      }
     });
   } catch (e) {
     results.push({ name: 'probe', ok: false, detail: String((e && e.stack) || e) });
@@ -2386,7 +2587,8 @@ const PLAYER_TESTS = [
   'late-listener-loses-nothing', 'input-queue-capped', 'concurrent-create-ok',
   'routes-stem-mix-to-sound-path', 'pre-eq-sees-raw-through-copies', 'unwire-restores-live', 'rewire-not-doubled',
   'spectrum-taps-leave-sound-path', 'stage-taps-leave-sound-path', 'stage-reads-pan-and-width', 'capture-probe-hears-the-capture',
-  'compensation-lands-d-later', 'close-cancels-pending-compensation',
+  'stems-hears-full-level', 'volume-down-heard-at-once', 'volume-up-heard-d-later', 'lost-tracking-never-louder',
+  'early-reading-never-louder', 'visual-tap-holds-still', 'measure-taps-hear-full-level',
 ];
 
 /** Electron main for part D: one hidden window, the probe, the results. */
@@ -2414,7 +2616,7 @@ async function partD() {
       join(work, 'entry.ts'),
       `export { createStemsPlayer } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsPlayer'))};\n`
         + `export { delayFrames } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsTiming'))};\n`
-        + `export { scheduleCompensation, wireStems, createCaptureProbe } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsWiring'))};\n`
+        + `export { wireStems, createCaptureProbe, applyCaptureCompensation, RISE_GUARD_S } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemsWiring'))};\n`
         + `export { createSpectrumAnalysers, connectSpectrumTaps, disconnectSpectrumTaps } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemSpectrumTaps'))};\n`
         + `export { createStageTaps, connectStageTaps, disconnectStageTaps } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemStageTaps'))};\n`
         + `export { STAGE_FFT_SIZE, STAGE_LO_HZ, STAGE_HI_HZ, STAGE_BANDS_PER_OCTAVE, stageBandEdges, stageBandCentresHz, createStageBands, measureStageBands } from ${JSON.stringify(join(REPO_ROOT, 'src/audio/stemStage'))};\n`,
