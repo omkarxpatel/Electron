@@ -91,3 +91,46 @@ export interface Features {
   vocals: number;
   level: number;
 }
+
+// ── Lanes and cues ─────────
+export type LaneId = 'screens' | 'lasers' | 'beams' | 'tubes' | 'strobes' | 'co2' | 'flame' | 'spark';
+export type SectionId = 'intro' | 'groove' | 'build' | 'drop' | 'break';
+
+/** A rule that lights one lane for a span of beats. `e` may be Infinity: a live section has no known end. */
+export interface Cue {
+  id: string;
+  lane: LaneId;
+  s: number;
+  e: number;
+  lvl: number;
+  pat: string;
+  pal: 'song' | 'songAlt' | 'fixture' | PaletteId;
+  content: string;
+  rate: 'hit' | 'beat' | '8th' | '16th' | 'ramp';
+  fire: 'once' | 'bar' | 'beat';
+}
+
+/** What one lane is doing right now, after the cues are resolved. */
+export interface LaneLook {
+  on: boolean;
+  lvl: number;
+  pat: string;
+  pal: Cue['pal'] | null;
+  content: string;
+  /** Seconds since the lane's cue began. */
+  age: number;
+  /** Seconds since each shot fired in the last 2.2 s (hit lanes only). */
+  fires: number[];
+  /** Seconds since the last strobe flash began (9 when the lane is not flashing). */
+  flashAge: number;
+}
+export type Lanes = Record<LaneId, LaneLook>;
+
+export interface Toggles {
+  freeze: boolean;
+  blinder: boolean;
+  blackout: boolean;
+  safety: boolean;
+  haze: number;
+  fullStrobe: boolean;
+}

@@ -1,0 +1,249 @@
+// Turns the section into what each lane of lights is doing. The cue rules are
+// the mockup's `autoCues`, so a later per-song timeline can reuse
+// `sectionCues` and `resolveLanes` unchanged.
+// Import-free (bar `import type`) so check:stage can run it under plain node.
+import type { Cue, ItemKind, LaneId, LaneLook, Lanes, SectionId } from './types';
+
+// ── Constants ─────────
+export const CO2_COOLDOWN_BEATS = 32;
+/** A hit lane keeps showing its last shot for this long after the cue ends. */
+const HIT_TAIL_S = 2.5;
+/** Shots older than this are not reported. */
+const FIRE_WINDOW_S = 2.2;
+/** WCAG 2.3.1: at most 3 flashes a second, so the interval is at least 1/3 s. */
+const MAX_FLASHES_PER_S = 3;
+/** A live ramp has no end to measure progress against, so it ramps over this. */
+const RAMP_BEATS = 16;
+/** How long before a build's (unknown) end the mockup starts its strobe ramp. */
+const BUILD_STROBE_LEAD_BEATS = 16;
+/** Old cues are kept this long after they end, for the tail of a hit lane. */
+const KEEP_ENDED_CUES_BEATS = 16;
+const NOT_FLASHING_S = 9;
+const IDLE_BEAMS_LVL = 0.15;
+
+// ── Lanes ─────────
+export interface LaneInfo {
+  id: LaneId;
+  name: string;
+  short: string;
+  kinds: ItemKind[];
+  hit?: boolean;
+}
+
+export const LANES: readonly LaneInfo[] = [
+  { id: 'screens', name: 'Screens', short: 'Screens', kinds: ['screen'] },
+  { id: 'lasers', name: 'Lasers', short: 'Lasers', kinds: ['laser'] },
+  { id: 'beams', name: 'Moving heads', short: 'Heads', kinds: ['heads'] },
+  { id: 'tubes', name: 'Light tubes', short: 'Tubes', kinds: ['tubes'] },
+  { id: 'strobes', name: 'Strobes', short: 'Strobes', kinds: ['strobe', 'blinder'] },
+  { id: 'co2', name: 'CO2 jets', short: 'CO2', kinds: ['co2'], hit: true },
+  { id: 'flame', name: 'Flames', short: 'Flames', kinds: ['flame'], hit: true },
+  { id: 'spark', name: 'Cold sparks', short: 'Sparks', kinds: ['spark'] },
+];
+const HIT_LANES: ReadonlySet<LaneId> = new Set(LANES.filter((l) => l.hit).map((l) => l.id));
+
+export const CUE_DEFAULTS = {
+  lvl: 1, pat: 'fixture', pal: 'song', content: 'fixture', rate: 'beat', fire: 'once',
+} as const satisfies Partial<Cue>;
+
+// ── Section cues ─────────
+/**
+ * The mockup's `autoCues` for one section. `e` may be Infinity (live: the end
+ * is unknown). The mockup's one end-relative cue is the build's strobe ramp,
+ * which here runs from `s + 16` instead of `e - 16`. The last-drop extras
+ * (16th strobes and a flame burst against `e`) are skipped: they need the end.
+ */
+export function sectionCues(type: SectionId, s: number, e: number, dropIndex: number, lastDrop: boolean): Cue[] {
+  const out: Cue[] = [];
+  const counts: Record<string, number> = {};
+  const add = (lane: LaneId, cs: number, ce: number, o: Partial<Cue>): void => {
+    if (!(ce > cs)) return;
+    const n = counts[lane] ?? 0;
+    counts[lane] = n + 1;
+    out.push({ ...CUE_DEFAULTS, ...o, id: `${lane}:${type}:${s}:${n}`, lane, s: cs, e: ce });
+  };
+  switch (type) {
+    case 'intro':
+      add('screens', s, e, { content: 'title', lvl: 0.7 });
+      add('beams', s, e, { pat: 'sweep', lvl: 0.45 });
+      add('tubes', s, e, { pat: 'still', lvl: 0.35 });
+      break;
+    case 'build':
+      add('screens', s, e, { content: 'tunnel', lvl: 0.85 });
+      add('lasers', s, e, { pat: 'scan', lvl: 0.6 });
+      add('beams', s, e, { pat: 'fan', lvl: 0.7 });
+      add('tubes', s, e, { pat: 'chase', lvl: 0.7 });
+      add('strobes', Number.isFinite(e) ? Math.max(s, e - BUILD_STROBE_LEAD_BEATS) : s + BUILD_STROBE_LEAD_BEATS, e, { rate: 'ramp', lvl: 0.9 });
+      break;
+    case 'drop': {
+      const pal = dropIndex > 0 ? 'songAlt' : 'song';
+      add('screens', s, e, { content: dropIndex > 0 ? 'particles' : 'spectrum', pal });
+      add('lasers', s, Math.min(e, s + 32), { pat: 'fixture', pal });
+      if (e - s > 32) add('lasers', s + 32, e, { pat: 'chaos', pal });
+      add('beams', s, e, { pat: 'ballyhoo', pal });
+      add('tubes', s, e, { pat: 'chase', pal });
+      add('strobes', s, s + 4, { rate: 'hit' });
+      add('co2', s, s + 2, { fire: 'once' });
+      if (dropIndex === 0) add('flame', s, Math.min(e, s + 32), { fire: 'bar' });
+      else add('spark', s, Math.min(e, s + 32), {});
+      // lastDrop extras (16th strobes over the final 8 beats, a flame per beat
+      // over the final 16) are placed against `e`, so a live section skips them.
+      void lastDrop;
+      break;
+    }
+    case 'break':
+      add('screens', s, e, { content: 'wave', lvl: 0.6 });
+      add('lasers', s, e, { pat: 'sheet', lvl: 0.35 });
+      add('beams', s, e, { pat: 'still', pal: 'fixture', lvl: 0.3 });
+      add('tubes', s, e, { pat: 'still', lvl: 0.25 });
+      break;
+    default: // groove
+      add('screens', s, e, { content: 'spectrum', lvl: 0.8 });
+      add('lasers', s, e, { pat: 'fixture', lvl: 0.6 });
+      add('beams', s, e, { pat: 'sweep', lvl: 0.6 });
+      add('tubes', s, e, { pat: 'chase', lvl: 0.6 });
+  }
+  return out;
+}
+
+// ── Strobe cap ─────────
+/**
+ * Beats between flashes for a rate, doubled until the flashes come no faster
+ * than 3 a second (D8) unless `fullStrobe`. `hit` is a single flash, so it has
+ * no interval. Without the doubling, 16ths at 174 BPM flash 11.6 times a second.
+ */
+export function strobeIntervalBeats(
+  rate: Cue['rate'], relBeat: number, lenBeats: number, bpm: number, fullStrobe: boolean,
+): number {
+  let iv: number;
+  switch (rate) {
+    case 'hit': return Infinity;
+    case '8th': iv = 0.5; break;
+    case '16th': iv = 0.25; break;
+    case 'ramp': {
+      const f = relBeat / (Number.isFinite(lenBeats) ? lenBeats : RAMP_BEATS);
+      iv = f < 0.5 ? 1 : f < 0.75 ? 0.5 : 0.25;
+      break;
+    }
+    default: iv = 1;
+  }
+  if (fullStrobe) return iv;
+  const min = bpm / (60 * MAX_FLASHES_PER_S);
+  while (iv < min - 1e-9) iv *= 2;
+  return iv;
+}
+
+function flashAge(c: Cue, beat: number, bpm: number, fullStrobe: boolean): number {
+  const rel = beat - c.s;
+  if (c.rate === 'hit') return rel * 60 / bpm;
+  const len = c.e - c.s;
+  const iv = strobeIntervalBeats(c.rate, rel, len, bpm, fullStrobe);
+  return (rel - Math.floor(rel / iv + 1e-9) * iv) * 60 / bpm;
+}
+
+// ── Resolve ─────────
+function offLook(): LaneLook {
+  return { on: false, lvl: 0, pat: 'fixture', pal: null, content: 'fixture', age: 0, fires: [], flashAge: NOT_FLASHING_S };
+}
+
+function offLanes(): Lanes {
+  return Object.fromEntries(LANES.map((l) => [l.id, offLook()])) as Lanes;
+}
+
+/**
+ * What every lane does at `beat`, given the cues. Among overlapping cues on a
+ * lane the later start wins. The mockup also lets a hand-tuned cue beat any
+ * auto cue (`(c.tuned ? 1e6 : 0) + c.s`); that priority goes in `rank` below
+ * when per-song timelines exist.
+ */
+export function resolveLanes(cues: readonly Cue[], beat: number, bpm: number, fullStrobe: boolean): Lanes {
+  const lanes = offLanes();
+  const spb = 60 / bpm;
+  const tailBeats = HIT_TAIL_S / spb;
+  const best: Partial<Record<LaneId, { rank: number; c: Cue }>> = {};
+  for (const c of cues) {
+    const look = lanes[c.lane];
+    if (HIT_LANES.has(c.lane)) {
+      if (beat < c.s || beat >= c.e + tailBeats) continue;
+      const iv = c.fire === 'bar' ? 4 : c.fire === 'beat' ? 1 : 1e9;
+      for (let k = Math.floor((Math.min(beat, c.e - 1e-6) - c.s) / iv); k >= 0; k--) {
+        const age = (beat - (c.s + k * iv)) * spb;
+        if (age > FIRE_WINDOW_S) break;
+        look.fires.push(age);
+      }
+      if (look.fires.length) {
+        look.on = true;
+        look.lvl = c.lvl;
+        look.pat = c.pat; look.pal = c.pal; look.content = c.content;
+        look.age = (beat - c.s) * spb;
+      }
+      continue;
+    }
+    if (beat < c.s || beat >= c.e) continue;
+    const rank = c.s; // tuned cues would add 1e6 here
+    const cur = best[c.lane];
+    if (!cur || rank > cur.rank) best[c.lane] = { rank, c };
+  }
+  for (const id of Object.keys(best) as LaneId[]) {
+    const c = best[id]!.c;
+    const look = lanes[id];
+    look.on = true;
+    look.lvl = c.lvl;
+    look.pat = c.pat;
+    look.pal = c.pal;
+    look.content = c.content;
+    look.age = (beat - c.s) * spb;
+  }
+  if (lanes.strobes.on && best.strobes) lanes.strobes.flashAge = flashAge(best.strobes.c, beat, bpm, fullStrobe);
+  return lanes;
+}
+
+// ── Director ─────────
+export interface DirectorState {
+  cues: Cue[];
+  key: string;
+  /** Start beat of the last CO2 cue that was let through; null before the first. */
+  lastCo2Beat: number | null;
+}
+
+export function createDirector(): DirectorState {
+  return { cues: [], key: '', lastCo2Beat: null };
+}
+
+export function stepDirector(
+  s: DirectorState,
+  i: { beat: number; bpm: number; section: SectionId | 'idle'; startBeat: number; dropIndex: number; fullStrobe: boolean },
+): Lanes {
+  const bpm = i.bpm > 0 ? i.bpm : 120;
+  if (i.section === 'idle') {
+    // Drop the cues so coming back from silence regenerates them.
+    s.cues = [];
+    s.key = '';
+    const lanes = offLanes();
+    const b = lanes.beams;
+    b.on = true; b.lvl = IDLE_BEAMS_LVL; b.pat = 'sweep'; b.pal = 'song'; b.age = i.beat * 60 / bpm;
+    return lanes;
+  }
+  const key = `${i.section}:${i.startBeat}:${i.dropIndex}`;
+  if (key !== s.key) {
+    s.key = key;
+    // The old section ends where the new one starts, or its open-ended cues
+    // would overlap the new ones forever. Hit lanes keep their tail past that.
+    const kept: Cue[] = [];
+    for (const c of s.cues) {
+      if (c.e + KEEP_ENDED_CUES_BEATS <= i.startBeat) continue;
+      kept.push(c.e > i.startBeat && c.s < i.startBeat ? { ...c, e: i.startBeat } : c);
+    }
+    for (const c of sectionCues(i.section, i.startBeat, Infinity, i.dropIndex, false)) {
+      if (c.lane === 'co2') {
+        const last = s.lastCo2Beat;
+        // A beat that went backwards (new track) must not block a fire.
+        if (last !== null && c.s >= last && c.s - last < CO2_COOLDOWN_BEATS) continue;
+        s.lastCo2Beat = c.s;
+      }
+      kept.push(c);
+    }
+    s.cues = kept;
+  }
+  return resolveLanes(s.cues, i.beat, bpm, i.fullStrobe);
+}

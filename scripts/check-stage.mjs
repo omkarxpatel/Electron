@@ -50,6 +50,8 @@ async function loadModules() {
       'src/stage/palette.ts',
       'src/stage/features.ts',
       'src/stage/beatClock.ts',
+      'src/stage/sections.ts',
+      'src/stage/director.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -63,7 +65,9 @@ async function loadModules() {
   const palette = await import(pathToFileURL(join(out, 'stage/palette.js')).href);
   const features = await import(pathToFileURL(join(out, 'stage/features.js')).href);
   const beatClock = await import(pathToFileURL(join(out, 'stage/beatClock.js')).href);
-  return { model, palette, features, beatClock, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const sections = await import(pathToFileURL(join(out, 'stage/sections.js')).href);
+  const director = await import(pathToFileURL(join(out, 'stage/director.js')).href);
+  return { model, palette, features, beatClock, sections, director, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -73,7 +77,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -406,6 +410,179 @@ check('a syncopated 124 BPM pattern locks within 16 beats with phase error < 0.0
 }
 const quietClock = stepBeatClock(createBeatClock(), 0, 0, 124);
 check('a fresh clock is not locked and reports no onset', quietClock.locked === false && quietClock.onset === false);
+
+// ── Live sections and the director ─────────
+console.log('Sections and director');
+const { createSectionState, stepSections } = sections;
+const { LANES, sectionCues, resolveLanes, strobeIntervalBeats, createDirector, stepDirector } = director;
+const SEC_BPM = 124;
+const SEC_SPB = 60 / SEC_BPM;
+const mkF = (kick, bass, hats, level) => ({ kick, bass, hats, vocals: 0.2, level });
+const kickPulse = (beat) => Math.exp(-5 * (beat - Math.floor(beat)));
+
+/**
+ * Drives stepSections over a script of [bars, frame(beat, barInBlock)]. Beats
+ * come from a fixed 124 BPM grid, not the clock, so only the section rules are
+ * under test.
+ */
+function runSections(blocks, st = createSectionState(), t0 = 0) {
+  const trace = [];
+  let t = t0;
+  for (const [bars, frame] of blocks) {
+    const endT = t + bars * 4 * SEC_SPB;
+    const startBeat = t / SEC_SPB;
+    for (; t < endT - 1e-9; t += 1 / FPS) {
+      const beat = t / SEC_SPB;
+      const r = stepSections(st, t, beat, frame(beat, (beat - startBeat) / 4, bars));
+      trace.push({ t, beat, section: r.section, startBeat: r.startBeat, dropIndex: r.dropIndex });
+    }
+  }
+  return { st, trace, t };
+}
+const groove = (beat) => mkF(kickPulse(beat), 0.6, 0.4, 0.6);
+const breakF = () => mkF(0, 0.2, 0.2, 0.3);
+const buildF = (beat, bar, bars) => mkF(kickPulse(beat), 0.2, 0.4 + 0.4 * bar / bars, 0.3 + 0.4 * bar / bars);
+const dropF = (beat) => mkF(kickPulse(beat), 0.9, 0.4, 0.85);
+const firstAt = (trace, name, from = 0) => trace.find((x) => x.beat >= from && x.section === name);
+
+const introRun = runSections([[8, groove]]);
+check('bars 0 to 7 are intro', introRun.trace.every((x) => x.section === 'intro'));
+const grooveRun = runSections([[40, groove]]);
+check('steady groove for 32 bars after the intro never reports drop, break or build',
+  grooveRun.trace.every((x) => x.section === 'intro' || x.section === 'groove'),
+  [...new Set(grooveRun.trace.map((x) => x.section))].join(','));
+check('and settles on groove once the intro is over', grooveRun.trace.at(-1).section === 'groove');
+
+const breakRun = runSections([[24, groove], [8, breakF]]);
+const brk = firstAt(breakRun.trace, 'break');
+check('kick 0 and low level for 8 bars after a groove reports break', brk !== undefined);
+check('and it lands on a bar boundary within one frame', brk && brk.beat % 4 < 1 / FPS / SEC_SPB + 1e-9,
+  brk && (brk.beat % 4).toFixed(4));
+
+const buildRun = runSections([[24, groove], [8, buildF]]);
+const bld = firstAt(buildRun.trace, 'build', 96);
+check('rising level with hats up and bass down reports build', bld !== undefined);
+check('and not before the build began', bld && bld.beat >= 96);
+
+const dropRun = runSections([[24, groove], [8, breakF], [2, dropF]]);
+const dr = firstAt(dropRun.trace, 'drop', 128);
+check('kick and bass returning after a break reports drop within 1 bar', dr !== undefined && dr.beat - 128 <= 4 + 0.1,
+  dr && (dr.beat - 128).toFixed(2));
+check('the first drop is dropIndex 0', dr && dr.dropIndex === 0);
+const drop2Run = runSections([[24, groove], [8, breakF], [8, dropF], [6, breakF], [4, dropF]]);
+const dr2 = drop2Run.trace.filter((x) => x.section === 'drop').at(-1);
+check('a second drop reports dropIndex 1', dr2 && dr2.dropIndex === 1, dr2 && String(dr2.dropIndex));
+
+// Every change of section lands on a bar line, within one frame, on a full song.
+const songRun = runSections([[24, groove], [8, breakF], [8, dropF], [8, groove], [8, buildF], [8, dropF], [6, breakF], [4, dropF]]);
+const frameBeats = 1 / FPS / SEC_SPB;
+let offBar = 0, shortRuns = [];
+{
+  let runStart = 0;
+  songRun.trace.forEach((x, i) => {
+    if (i === 0) return;
+    const p = songRun.trace[i - 1];
+    if (x.section !== p.section || x.startBeat !== p.startBeat) {
+      const into = x.beat % 4;
+      if (!(into < frameBeats + 1e-9)) offBar++;
+      const len = (x.startBeat - songRun.trace[runStart].startBeat) / 4;
+      if (len < 4 && x.section !== 'drop') shortRuns.push(`${p.section} ${len} bars`);
+      runStart = i;
+    }
+  });
+}
+check('every change of section lands on beat % 4 === 0, within one frame', offBar === 0, `${offBar} off-bar changes`);
+check('no section that is not cut short by a drop lasts under 4 bars', shortRuns.length === 0, shortRuns.join('; '));
+check('the whole song reports intro, groove, break, build and drop',
+  ['intro', 'groove', 'break', 'build', 'drop'].every((n) => songRun.trace.some((x) => x.section === n)),
+  [...new Set(songRun.trace.map((x) => x.section))].join(','));
+
+// Strobe cap
+const capErrors = [];
+for (let bpm = 60; bpm <= 200; bpm += 2) {
+  for (const rate of ['16th', '8th', 'beat', 'ramp']) {
+    const sec = strobeIntervalBeats(rate, rate === 'ramp' ? 14.4 : 0, 16, bpm, false) * 60 / bpm;
+    if (!(sec >= 1 / 3 - 1e-9)) capErrors.push(`${rate}@${bpm}=${sec.toFixed(3)}`);
+  }
+}
+check('strobe interval is never under 1/3 s at 60 to 200 BPM, all rates, fullStrobe off', capErrors.length === 0, capErrors.slice(0, 4).join(' '));
+check('with fullStrobe on, 16th is 0.25 beat', strobeIntervalBeats('16th', 0, 16, 174, true) === 0.25);
+
+// Resolved over time at 174 BPM: measure the gap between flashes (flashAge resets).
+function flashGaps(cues, fromBeat, seconds, bpm, fullStrobe = false) {
+  const spb = 60 / bpm;
+  let prev = null, lastFlashT = null, minGap = Infinity, flashes = 0;
+  for (let t = 0; t < seconds; t += 1 / FPS) {
+    const lanes = resolveLanes(cues, fromBeat + t / spb, bpm, fullStrobe);
+    const fa = lanes.strobes.flashAge;
+    if (lanes.strobes.on && prev !== null && fa < prev) {
+      flashes++;
+      if (lastFlashT !== null) minGap = Math.min(minGap, t - lastFlashT);
+      lastFlashT = t;
+    }
+    prev = lanes.strobes.on ? fa : null;
+  }
+  return { flashes, minGap };
+}
+const dropCues174 = sectionCues('drop', 0, 128, 0, false).filter((c) => c.lane === 'strobes');
+const g1 = flashGaps(dropCues174, 0, 4, 174);
+check('a drop strobe at 174 BPM over 4 s never flashes twice within 1/3 s', g1.minGap >= 1 / 3 - 1 / FPS, `min gap ${g1.minGap}`);
+const rampCues174 = sectionCues('build', 0, Infinity, 0, false).filter((c) => c.lane === 'strobes');
+const g2 = flashGaps(rampCues174, 16, 8, 174);
+check('a build ramp at 174 BPM flashes, and never twice within 1/3 s', g2.flashes > 2 && g2.minGap >= 1 / 3 - 1 / FPS, `${g2.flashes} flashes, min gap ${g2.minGap}`);
+const g3 = flashGaps(sectionCues('drop', 0, 128, 0, true).filter((c) => c.lane === 'strobes'), 120, 1, 174);
+check('the cap holds on the last drop of a track too (extras skipped, so no 16th strobes)', g3.flashes === 0 || g3.minGap >= 1 / 3 - 1 / FPS);
+
+// Idle
+const idleLanes = stepDirector(createDirector(), { beat: 10, bpm: 124, section: 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false });
+check('idle: strobes, co2, flame and spark are off', ['strobes', 'co2', 'flame', 'spark'].every((k) => idleLanes[k].on === false));
+check('idle: beams sweep at 0.15 and the rest of the lanes are off',
+  idleLanes.beams.on && idleLanes.beams.pat === 'sweep' && idleLanes.beams.lvl === 0.15 &&
+  ['screens', 'lasers', 'tubes'].every((k) => idleLanes[k].on === false));
+
+// CO2 cooldown and effects
+function runDirector(script, bpm = 124) {
+  const d = createDirector();
+  const starts = { co2: new Set(), flame: new Set(), spark: new Set() };
+  let sparkOn = false, flameOn = false, last;
+  for (const [from, to, section, startBeat, dropIndex] of script) {
+    for (let beat = from; beat < to; beat += 1 / 16) {
+      last = stepDirector(d, { beat, bpm, section, startBeat, dropIndex, fullStrobe: false });
+      for (const k of ['co2', 'flame', 'spark']) for (const age of last[k].fires) starts[k].add(Math.round((beat - age * bpm / 60) * 4) / 4);
+      sparkOn ||= last.spark.on; flameOn ||= last.flame.on;
+    }
+  }
+  return { starts, sparkOn, flameOn };
+}
+const c16 = runDirector([[0, 16, 'drop', 0, 0], [16, 30, 'drop', 16, 1]]);
+check('two drop entries 16 beats apart produce one CO2 fire', c16.starts.co2.size === 1, `${c16.starts.co2.size}`);
+const c40 = runDirector([[0, 40, 'drop', 0, 0], [40, 50, 'drop', 40, 1]]);
+check('two drop entries 40 beats apart produce two CO2 fires', c40.starts.co2.size === 2, `${c40.starts.co2.size}`);
+const first = runDirector([[0, 40, 'drop', 0, 0]]);
+check('first drop: flame fires on bars 0 to 7, 8 fires over 32 beats, and no spark',
+  first.starts.flame.size === 8 && !first.sparkOn, `${first.starts.flame.size} fires, spark ${first.sparkOn}`);
+const second = runDirector([[0, 40, 'drop', 0, 1]]);
+check('second drop: spark on and no flame', second.sparkOn && !second.flameOn);
+
+// sectionCues against the mockup's autoCues for a 32-bar first drop.
+const dropList = sectionCues('drop', 0, 128, 0, false).map(({ id, ...c }) => c);
+const dropBase = { lvl: 1, pat: 'fixture', pal: 'song', content: 'fixture', rate: 'beat', fire: 'once' };
+const expectDrop = [
+  { lane: 'screens', s: 0, e: 128, content: 'spectrum' },
+  { lane: 'lasers', s: 0, e: 32, pat: 'fixture' },
+  { lane: 'lasers', s: 32, e: 128, pat: 'chaos' },
+  { lane: 'beams', s: 0, e: 128, pat: 'ballyhoo' },
+  { lane: 'tubes', s: 0, e: 128, pat: 'chase' },
+  { lane: 'strobes', s: 0, e: 4, rate: 'hit' },
+  { lane: 'co2', s: 0, e: 2, fire: 'once' },
+  { lane: 'flame', s: 0, e: 32, fire: 'bar' },
+].map((o) => ({ ...dropBase, ...o }));
+check("sectionCues('drop', 0, 128, 0, false) matches the mockup's cue list", isDeepStrictEqual(dropList, expectDrop), JSON.stringify(dropList.map((c) => c.lane + c.s)));
+const openDrop = sectionCues('build', 8, Infinity, 0, false).find((c) => c.lane === 'strobes');
+check('open-ended build: strobes run from s+16 as a ramp', openDrop && openDrop.s === 24 && openDrop.e === Infinity && openDrop.rate === 'ramp');
+check('LANES lists the eight lanes in mockup order, co2 and flame as hit lanes',
+  LANES.map((l) => l.id).join() === 'screens,lasers,beams,tubes,strobes,co2,flame,spark' &&
+  LANES.filter((l) => l.hit).map((l) => l.id).join() === 'co2,flame');
 
 cleanup();
 
