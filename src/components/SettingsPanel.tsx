@@ -6,11 +6,9 @@ import type {
   StageKey,
   SystemCapture,
   VisualProfile,
-  WaveformStyle,
 } from '../state/settings';
 import { resolveSystemCapture } from '../state/settings';
 import { setQueueMode, useQueueMode, type QueueMode } from '../state/queueMode';
-import { PALETTES } from '../visualizers/palettes';
 import { TIER_KNOBS, TIER_LABELS, type UseQuality } from '../state/quality';
 import type { UseTrackMemoryReturn } from '../state/trackMemory';
 import type { QualityTier } from '../types/api';
@@ -38,6 +36,7 @@ import {
   SettingRow,
   Switch,
 } from './settings/controls';
+import { VisualsPage } from './settings/VisualsPage';
 
 // ── Rows shared by several pages ──────────────────────────────────────────
 
@@ -208,7 +207,11 @@ const QUEUE_MODE_HINTS: Record<QueueMode, string> = {
 };
 
 /** Reads and writes its own store rather than `settings`: the track menu and
- *  Auto DJ read the mode outside React (src/state/queueMode.ts). */
+ *  Auto DJ read the mode outside React (src/state/queueMode.ts).
+ *
+ *  The description is the picked option's hint alone, by design: the spec
+ *  keeps the existing hints word for word and gives a lead line only to
+ *  System audio capture. The catalogue's general line serves search. */
 function QueueModeRow() {
   const mode = useQueueMode();
   return (
@@ -229,20 +232,6 @@ function QueueModeRow() {
     />
   );
 }
-
-const BAR_STYLES = new Set<WaveformStyle>(['bars', 'mirror', 'dots', 'spectrum']);
-/** The four styles that share scopeDensity and scopeAmbience: the two radial
- *  ones and the two full-stage copies of them. */
-const RADIAL_STYLES = new Set<WaveformStyle>(['lissajous', 'crystal', 'expanse', 'nova']);
-/** The two whose figure is a closed curve, where the density slider reads as
- *  resolution rather than as how much of the trace is plotted. */
-const CURVE_STYLES = new Set<WaveformStyle>(['crystal', 'nova']);
-const RADIAL_LABELS: Partial<Record<WaveformStyle, string>> = {
-  lissajous: 'Scope',
-  crystal: 'Crystal',
-  expanse: 'Expanse',
-  nova: 'Nova',
-};
 
 // ── Sheet ─────────────────────────────────────────────────────────────────
 
@@ -320,6 +309,17 @@ export function SettingsPanel(props: Props) {
   const { open, onClose, category, onCategory, highlight } = props;
   const pageRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+
+  // Which look the Visuals page edits. Held here, not in the page: the page
+  // remounts on every category switch and would drop back to the look on
+  // screen. Reset on every open, because the sheet stays mounted while closed
+  // and a look picked last time would otherwise outlive the mode switch made
+  // since, leaving the controls editing the look nobody is looking at.
+  const { activeStage } = props;
+  const [visualStage, setVisualStage] = useState<StageKey>(activeStage);
+  useEffect(() => {
+    if (open) setVisualStage(activeStage);
+  }, [open, activeStage]);
 
   // Found in the DOM rather than assumed: whether a row is rendered depends on
   // state the search never sees (the picked style, the palette, whether track
@@ -404,7 +404,7 @@ export function SettingsPanel(props: Props) {
         {/* Keyed so every page opens at its top: one scroll position shared
             across pages opened General halfway down, wherever About was left. */}
         <div className="settings-page" ref={pageRef} key={category}>
-          <SettingsPage {...props} />
+          <SettingsPage {...props} visualStage={visualStage} onVisualStage={setVisualStage} />
         </div>
       </div>
     </aside>
@@ -413,7 +413,7 @@ export function SettingsPanel(props: Props) {
 
 /** Exhaustive with no default, so a new category fails the build until it
  *  has a page. */
-function SettingsPage(props: Props) {
+function SettingsPage(props: Props & { visualStage: StageKey; onVisualStage: (s: StageKey) => void }) {
   const { settings, update } = props;
   switch (props.category) {
     case 'general':
@@ -426,10 +426,14 @@ function SettingsPage(props: Props) {
       return <AudioPage settings={settings} update={update} trackMemory={props.trackMemory} />;
     case 'visuals':
       return (
-        <LegacyVisualsPage
-          settings={settings}
-          update={update}
+        <VisualsPage
+          stage={props.visualStage}
+          onStage={props.onVisualStage}
+          resolveFor={props.resolveFor}
           updateVisual={props.updateVisual}
+          update={update}
+          resetActiveProfile={props.resetActiveProfile}
+          shared={settings}
         />
       );
     case 'display':
@@ -622,226 +626,6 @@ function LauncherPage({
         />
       )}
     </SettingGroup>
-  );
-}
-
-/** Today's visual controls, as they were, until the Visuals page is rebuilt
- *  from the new controls. Each old section sits in a group card so the page
- *  matches its neighbours' layout. */
-function LegacyGroup({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <SettingGroup title={title}>
-      <div className="settings-legacy">{children}</div>
-    </SettingGroup>
-  );
-}
-
-function LegacyVisualsPage({
-  settings,
-  update,
-  updateVisual,
-}: Pick<Props, 'settings' | 'update' | 'updateVisual'>) {
-  return (
-    <>
-      <LegacyGroup title="Style">
-        <Segmented
-          value={settings.waveformStyle}
-          options={[
-            { id: 'spectrum', label: 'Spectrum' },
-            { id: 'ribbon', label: 'Ribbon' },
-            { id: 'radial', label: 'Radial' },
-            { id: 'mirror', label: 'Mirror' },
-            { id: 'bars', label: 'Bars' },
-            { id: 'line', label: 'Line' },
-            { id: 'filled', label: 'Filled' },
-            { id: 'particles', label: 'Particles' },
-            { id: 'silk', label: 'Silk' },
-            { id: 'lissajous', label: 'Scope' },
-            { id: 'crystal', label: 'Bloom' },
-            { id: 'ripples', label: 'Ripples' },
-            { id: 'expanse', label: 'Expanse' },
-            { id: 'nova', label: 'Nova' },
-          ]}
-          onChange={(v) => updateVisual('waveformStyle', v as VisualProfile['waveformStyle'])}
-        />
-      </LegacyGroup>
-
-      {settings.waveformStyle === 'particles' && (
-        <LegacyGroup title="Particles">
-          <Slider
-            label="Density"
-            value={settings.particleDensity}
-            min={0.15}
-            max={2}
-            step={0.05}
-            onChange={(v) => updateVisual('particleDensity', v)}
-            format={(v) => `${Math.round(v * 100)}%`}
-          />
-          <Slider
-            label="Size"
-            value={settings.particleSize}
-            min={0.3}
-            max={2.5}
-            step={0.05}
-            onChange={(v) => updateVisual('particleSize', v)}
-            format={(v) => `${Math.round(v * 100)}%`}
-          />
-        </LegacyGroup>
-      )}
-
-      {RADIAL_STYLES.has(settings.waveformStyle) && (
-        <LegacyGroup title={RADIAL_LABELS[settings.waveformStyle] ?? 'Scope'}>
-          {/* One stored value, two meanings — see scopeDensity in settings.ts. */}
-          <Slider
-            label={CURVE_STYLES.has(settings.waveformStyle) ? 'Resolution' : 'Density'}
-            value={settings.scopeDensity}
-            min={0.05}
-            max={1}
-            step={0.01}
-            onChange={(v) => updateVisual('scopeDensity', v)}
-            format={(v) => `${Math.round(v * 100)}%`}
-          />
-          {/* Immersive only, because the effect is: four corner glows have
-              nowhere to go across a 110px strip, so the banner profile
-              never draws them and a slider here would be inert. */}
-          {settings.immersive && (
-            <Slider
-              label="Ambience"
-              value={settings.scopeAmbience}
-              min={0}
-              max={2}
-              step={0.05}
-              onChange={(v) => updateVisual('scopeAmbience', v)}
-              format={(v) => (v === 0 ? 'off' : `${Math.round(v * 100)}%`)}
-            />
-          )}
-        </LegacyGroup>
-      )}
-
-      {BAR_STYLES.has(settings.waveformStyle) && (
-        <LegacyGroup title="Bar shape">
-          <Slider
-            label="Width"
-            value={settings.barWidth}
-            min={1}
-            max={12}
-            step={1}
-            onChange={(v) => updateVisual('barWidth', v)}
-            format={(v) => `${v.toFixed(0)} px`}
-          />
-          <Slider
-            label="Gap"
-            value={settings.barGap}
-            min={0}
-            max={6}
-            step={1}
-            onChange={(v) => updateVisual('barGap', v)}
-            format={(v) => `${v.toFixed(0)} px`}
-          />
-        </LegacyGroup>
-      )}
-
-      <LegacyGroup title="Motion">
-        <Slider
-          label="Glow"
-          value={settings.glow}
-          min={0}
-          max={1}
-          step={0.01}
-          onChange={(v) => updateVisual('glow', v)}
-        />
-        <Slider
-          label="Motion trail"
-          value={settings.trail}
-          min={0}
-          max={0.6}
-          step={0.01}
-          onChange={(v) => updateVisual('trail', v)}
-        />
-        <Slider
-          label={settings.autoGain ? 'Sensitivity (trim)' : 'Sensitivity'}
-          value={settings.sensitivity}
-          min={0.5}
-          max={10}
-          step={0.05}
-          onChange={(v) => updateVisual('sensitivity', v)}
-          format={(v) => `${v.toFixed(2)}×`}
-          trailing={
-            <button
-              type="button"
-              className={`segmented-button ${settings.autoGain ? 'is-active' : ''}`}
-              onClick={() => updateVisual('autoGain', !settings.autoGain)}
-              title="Auto level: normalizes loudness across songs so quiet tracks don't disappear and loud ones don't clip"
-            >
-              Auto
-            </button>
-          }
-        />
-        <Slider
-          label="Smoothing"
-          value={settings.smoothing}
-          min={0}
-          max={.95}
-          step={0.01}
-          onChange={(v) => updateVisual('smoothing', v)}
-        />
-        <ToggleRow
-          title="Spatial spectrum"
-          hint="Lows drive the left, highs drive the right"
-          value={settings.spectralPosition}
-          onToggle={() => updateVisual('spectralPosition', !settings.spectralPosition)}
-          tooltip="Low frequencies drive the left side, highs drive the right — each part of the visual reacts to the audio at its position."
-        />
-      </LegacyGroup>
-
-      <LegacyGroup title="Palette">
-        <div className="palette-grid">
-          {Object.values(PALETTES).map((p) => (
-            <button
-              key={p.id}
-              className={`palette-swatch ${settings.palette === p.id ? 'is-active' : ''}`}
-              onClick={() => update('palette', p.id as SharedSettings['palette'])}
-              aria-label={p.label}
-              style={{
-                background: `linear-gradient(135deg, ${(p.id === 'custom'
-                  ? settings.customColors.map((c, i) => ({ color: c, pos: i / 2 }))
-                  : p.stops
-                )
-                  .map((s) => `${s.color} ${s.pos * 100}%`)
-                  .join(', ')})`,
-              }}
-            >
-              <span className="palette-label">{p.label}</span>
-            </button>
-          ))}
-        </div>
-        <ToggleRow
-          title="Auto-tint from album art"
-          hint="Overrides the palette above with colors from the current track"
-          value={settings.autoTintFromAlbumArt}
-          onToggle={() => update('autoTintFromAlbumArt', !settings.autoTintFromAlbumArt)}
-          tooltip={"When on, colors are extracted from the currently-playing Spotify track's album art and override the palette above. When off, the palette above is used literally."}
-        />
-        {settings.palette === 'custom' && (
-          <div className="custom-palette-row">
-            {(['Low', 'Mid', 'High'] as const).map((label, i) => (
-              <label className="custom-swatch" key={label}>
-                <input
-                  type="color"
-                  value={settings.customColors[i]}
-                  onChange={(e) => {
-                    const next = [...settings.customColors] as [string, string, string];
-                    next[i] = e.target.value;
-                    update('customColors', next);
-                  }}
-                />
-                <span>{label}</span>
-              </label>
-            ))}
-          </div>
-        )}
-      </LegacyGroup>
-    </>
   );
 }
 
@@ -1039,6 +823,9 @@ function AboutSection() {
         }
       />
       <UpdateNotice state={state} onRetry={handleCheck} />
+      {/* The description is the per-option hint alone, by design: the spec
+          keeps existing hints word for word and gives a lead line only to
+          System audio capture. The catalogue's general line serves search. */}
       <SwitchRow
         id="autoInstall"
         checked={autoInstall ?? false}
@@ -1206,97 +993,4 @@ function formatBytes(n: number): string {
 
 function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
-}
-
-interface SliderProps {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  onChange: (v: number) => void;
-  format?: (v: number) => string;
-  trailing?: React.ReactNode;
-}
-
-/** Standalone on/off setting. Own layout rather than borrowing `.slider-row`,
- *  which is shaped for a range input and left toggles cramped against their
- *  label. Renders a <div>, not a <label> — a <label> wrapping a <button> is
- *  invalid and made the whole row a confusing double click target. */
-function ToggleRow({
-  title,
-  hint,
-  value,
-  onToggle,
-  tooltip,
-}: {
-  title: string;
-  hint?: string;
-  value: boolean;
-  onToggle: () => void;
-  tooltip?: string;
-}) {
-  return (
-    <div className="setting-toggle-row">
-      <span className="setting-toggle-label">
-        <span className="setting-toggle-title">{title}</span>
-        {hint && <span className="setting-toggle-hint">{hint}</span>}
-      </span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={value}
-        className={`segmented-button ${value ? 'is-active' : ''}`}
-        onClick={onToggle}
-        title={tooltip}
-      >
-        {value ? 'On' : 'Off'}
-      </button>
-    </div>
-  );
-}
-
-function Slider({ label, value, min, max, step, onChange, format, trailing }: SliderProps) {
-  const display = format ? format(value) : value.toFixed(2);
-  return (
-    <label className="slider-row">
-      <div className="slider-labels">
-        <span>{label}</span>
-        <span className="slider-value">
-          {trailing}
-          {display}
-        </span>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-      />
-    </label>
-  );
-}
-
-interface SegmentedProps<T extends string> {
-  value: T;
-  options: ReadonlyArray<{ id: T; label: string }>;
-  onChange: (v: T) => void;
-}
-
-function Segmented<T extends string>({ value, options, onChange }: SegmentedProps<T>) {
-  return (
-    <div className="segmented">
-      {options.map((o) => (
-        <button
-          key={o.id}
-          className={`segmented-button ${value === o.id ? 'is-active' : ''}`}
-          onClick={() => onChange(o.id)}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
 }
