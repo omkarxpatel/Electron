@@ -68,9 +68,31 @@ export function ToolsLauncher({
   );
 
   // ── Position ──
+  // Re-measured on resize: the top bar can wrap or move while the popover is
+  // open, and a top measured once would leave it detached from its button.
   useLayoutEffect(() => {
-    if (!open || !buttonRef.current) return;
-    setTop(buttonRef.current.getBoundingClientRect().bottom + POPOVER_GAP_PX);
+    if (!open) return;
+    const measure = () => {
+      if (buttonRef.current) setTop(buttonRef.current.getBoundingClientRect().bottom + POPOVER_GAP_PX);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [open]);
+
+  // ── Focus return ──
+  // Every close path (pick, Esc, outside click, the button, the parent closing
+  // it) unmounts the popover and drops focus to <body>. Put it back on the
+  // button only then: focus that already moved somewhere real (the settings
+  // sheet after a setting pick, another control after an outside click) is
+  // not ours to take.
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (wasOpen.current && !open) {
+      const a = document.activeElement;
+      if (!a || a === document.body) buttonRef.current?.focus();
+    }
+    wasOpen.current = open;
   }, [open]);
 
   // ── Open: reset the query, then focus the field or the asked-for card ──
@@ -102,10 +124,7 @@ export function ToolsLauncher({
   }, [open, onOpenChange]);
 
   // ── Keys ──
-  const close = () => {
-    onOpenChange(false);
-    buttonRef.current?.focus();
-  };
+  const close = () => onOpenChange(false);
 
   const navItems = (): HTMLElement[] =>
     Array.from(popRef.current?.querySelectorAll<HTMLElement>('[data-nav]') ?? []);
@@ -137,6 +156,9 @@ export function ToolsLauncher({
     if (e.key === 'Enter') {
       if (inField) {
         e.preventDefault();
+        // Deliberate: the first READY card, not the best match. Enter in the
+        // field means "go somewhere", and a disabled best match cannot go
+        // anywhere. With no ready card and no setting result, Enter does nothing.
         const c = shownCards.find((x) => x.availability.kind === 'ready');
         if (c) pickCard(c);
         else if (shownSettings[0]) pickSetting(shownSettings[0]);

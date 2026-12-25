@@ -31,9 +31,26 @@ export function RoutingPill({ open, onOpenChange, inert, children, face }: Props
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [top, setTop] = useState(0);
 
+  // Re-measured on resize so the popover stays under the pill.
   useLayoutEffect(() => {
-    if (!open || !buttonRef.current) return;
-    setTop(buttonRef.current.getBoundingClientRect().bottom + POPOVER_GAP_PX);
+    if (!open) return;
+    const measure = () => {
+      if (buttonRef.current) setTop(buttonRef.current.getBoundingClientRect().bottom + POPOVER_GAP_PX);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [open]);
+
+  // Closing hides the popover and drops focus to <body>; put it back on the
+  // pill, but never take focus that already moved somewhere real.
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (wasOpen.current && !open) {
+      const a = document.activeElement;
+      if (!a || a === document.body) buttonRef.current?.focus();
+    }
+    wasOpen.current = open;
   }, [open]);
 
   // Entering Stems dims the pill; a popover left open would keep the pickers
@@ -56,7 +73,18 @@ export function RoutingPill({ open, onOpenChange, inert, children, face }: Props
   const label = `Audio routing: ${face.input} to ${face.output}${note ? `. ${note}` : ''}`;
 
   return (
-    <div className="rp-root" ref={rootRef}>
+    <div
+      className="rp-root"
+      ref={rootRef}
+      onKeyDown={(e) => {
+        // One Esc, one layer: preventDefault tells App's Esc handler this one
+        // is spent. A picker that already used the Esc for its own list wins.
+        if (e.key !== 'Escape' || !open || e.defaultPrevented) return;
+        e.preventDefault();
+        onOpenChange(false);
+        buttonRef.current?.focus();
+      }}
+    >
       <button
         ref={buttonRef}
         type="button"
