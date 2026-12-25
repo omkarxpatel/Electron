@@ -29,14 +29,12 @@ interface Props {
   session: StemsSession;
   /** False once nobody can see the window: the meters stop scheduling frames. */
   active: boolean;
-  panelOpen: boolean;
-  onTogglePanel: () => void;
   /** Whether App is drawing the lyric line over this screen (settings.showLyrics). */
   lyricsShown: boolean;
 }
 
-export function StemsScreen({ session, active, panelOpen, onTogglePanel, lyricsShown }: Props) {
-  const { state, mix, setPart, envelopes, close } = session;
+export function StemsScreen({ session, active, lyricsShown }: Props) {
+  const { state, mix, setPart, envelopes } = session;
   const { active: budgetActive, frameCapHz } = useFrameBudget();
   const meterActive = active && budgetActive;
 
@@ -123,17 +121,11 @@ export function StemsScreen({ session, active, panelOpen, onTogglePanel, lyricsS
 
   return (
     <section className="stems-screen" data-lyric-space={lyricSpace} aria-label="Stems">
+      {/* The top bar is above this screen now, and Tools, the gear and Esc
+          do what the title and the two chips here did. The delay pill has no
+          other home. */}
       <header className="stems-header">
-        <span className="stems-title">STEMS</span>
         <StemsPill state={state} />
-        <div className="stems-controls">
-          <button className="immersive-chip" onClick={onTogglePanel} aria-pressed={panelOpen} title="Visual settings">
-            Settings
-          </button>
-          <button className="immersive-chip" onClick={close} title="Exit Stems (Esc)">
-            Exit stems
-          </button>
-        </div>
       </header>
 
       <div className="stems-body">

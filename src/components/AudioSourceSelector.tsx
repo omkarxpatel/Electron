@@ -20,6 +20,10 @@ interface Props {
    *  offered but not selectable — see deviceConflict.ts. `'default'` stands
    *  for the OS default output, which is what "System default" routes to. */
   outputDeviceId: string;
+  /** Hands the routing pill this picker's name for the input. The pill shows
+   *  it while its popover (and so this picker) is closed, and reading it from
+   *  here rather than from a listing of its own keeps the two from disagreeing. */
+  onFace?: (label: string) => void;
 }
 
 export const AudioSourceSelector = memo(AudioSourceSelectorImpl);
@@ -33,6 +37,7 @@ function AudioSourceSelectorImpl({
   onUseDevice,
   onDisconnect,
   outputDeviceId,
+  onFace,
 }: Props) {
   const [allDevices, setAllDevices] = useState<MediaDeviceInfo[]>([]);
   const [showDevices, setShowDevices] = useState(false);
@@ -85,6 +90,10 @@ function AudioSourceSelectorImpl({
       : mode === 'device'
       ? devices.find((d) => d.deviceId === deviceId)?.label ?? 'Audio input'
       : 'No source';
+
+  useEffect(() => {
+    onFace?.(activeLabel);
+  }, [activeLabel, onFace]);
 
   return (
     <div className="audio-source-selector" ref={rootRef}>

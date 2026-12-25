@@ -108,7 +108,11 @@ export function ContextMenu({ x, y, items, onClose, anchor }: Props): ReactNode 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      // Spent: App's Esc handler would otherwise also leave the space the
+      // menu was opened in.
+      e.preventDefault();
+      onClose();
     };
     const insideMenu = (target: EventTarget | null): boolean => {
       const el = target as HTMLElement | null;

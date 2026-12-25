@@ -151,7 +151,11 @@ function EffectsPanelImpl({ effects, aiEffects, analyserL, analyserR, limiter, a
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') closeNow();
+      if (e.key !== 'Escape') return;
+      // Spent: App's Esc handler would otherwise also close the settings
+      // sheet beside it.
+      e.preventDefault();
+      closeNow();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

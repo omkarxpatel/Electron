@@ -1,4 +1,4 @@
-import { memo, useEffect, type ReactNode } from 'react';
+import { memo, useEffect, useRef, type ReactNode } from 'react';
 import { useRenderCount } from '../perf';
 
 interface Props {
@@ -34,11 +34,18 @@ function HoverOverlayPanelImpl({
   wide = false,
 }: Props) {
   useRenderCount('HoverOverlayPanel');
-  // Esc closes the panel when it's open.
+  const panelRef = useRef<HTMLElement>(null);
+  // Esc closes the panel when it's open. One Esc closes one layer, and App's
+  // Esc handler reads preventDefault to leave the layer under this one (the
+  // settings sheet) alone. Only while the panel can be seen, though: hidden
+  // with the rest of the main area in another space or visuals-only, it is
+  // not a layer anyone can see, and taking the key would make Esc look dead.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      if (panelRef.current?.getClientRects().length) e.preventDefault();
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -46,6 +53,7 @@ function HoverOverlayPanelImpl({
 
   return (
     <aside
+      ref={panelRef}
       className="hover-overlay-panel"
       data-open={open ? 'true' : 'false'}
       data-wide={wide ? 'true' : 'false'}

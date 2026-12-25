@@ -46,7 +46,8 @@ import { BACKGROUND_FRAME_CAP_HZ, FrameBudgetContext } from './hooks/frameBudget
 import { PerfOverlay, useRenderCount } from './perf';
 import { resolveSystemCapture, useSettings } from './state/settings';
 import { useQuality } from './state/quality';
-import type { CategoryId } from './settings/catalog';
+import type { CategoryId, SettingEntry } from './settings/catalog';
+import { cardForShortcut, escTarget, toolCards, type SpaceId, type ToolId } from './spaces/model';
 import { SpotifyProvider, useLibrary, usePlayback } from './spotify/SpotifyProvider';
 import { useEQ } from './state/eq';
 import { useEnhancer } from './state/enhancer';
@@ -70,6 +71,36 @@ const AUTO_LEVEL_MAX_DB = 6;
 const PLAYTHROUGH_KEY = 'av.eq.playthrough';
 const RIGHT_COLLAPSED_KEY = 'av.rightPanel.collapsed';
 
+// ── Spaces ────────────────────────────────────────────────────────────────
+
+/** Which screen is under the top bar. Visuals only is not one of these: it is
+ *  the immersive overlay, drawn over Listen. */
+type Space = { kind: 'listen' } | { kind: 'dj' } | { kind: 'stems' };
+
+type Launcher =
+  | { kind: 'closed' }
+  | { kind: 'open'; focusSearch: boolean; focusTool: ToolId | null };
+
+// One object, so closing an already-closed launcher is a no-op for React
+// rather than a fresh state that re-renders the app.
+const LAUNCHER_CLOSED: Launcher = { kind: 'closed' };
+
+/** Input types with no use for Esc. A focused slider still counts as being on
+ *  the page, or touching a part's level in Stems would leave Esc unable to
+ *  close Stems. */
+const NON_TEXT_INPUT_TYPES = new Set([
+  'range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image',
+]);
+
+/** Esc in a text field belongs to the field: it clears a query or cancels a
+ *  rename, and must not also close the screen the field is on. */
+function isTextEntry(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  return target instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(target.type);
+}
+
 export function App() {
   return (
     <SpotifyProvider>
@@ -85,6 +116,13 @@ function AppContent() {
   // lands where it was left for the rest of the session; Visuals the first
   // time, because the visuals are what people open Settings to tune.
   const [settingsCategory, setSettingsCategory] = useState<CategoryId>('visuals');
+  // A catalogue id the sheet scrolls to and lights, from search. Cleared on
+  // every close, whichever way it closes: left set, the sheet would light the
+  // same row again on every reopen, long after the search that asked for it.
+  const [settingsHighlight, setSettingsHighlight] = useState<string | null>(null);
+  useEffect(() => {
+    if (!panelOpen) setSettingsHighlight(null);
+  }, [panelOpen]);
   const [playthrough, setPlaythrough] = useState<boolean>(
     () => localStorage.getItem(PLAYTHROUGH_KEY) === 'true',
   );
@@ -472,12 +510,101 @@ function AppContent() {
       }),
     [window.api.stems.supported, hasSource, playthrough, learnerActive, autoDjOn, djMixing],
   );
-  // The DJ stage hides the top bar this button lives in, and would sit under
-  // the Stems screen, so it is left first.
-  const handleOpenStems = useCallback((): void => {
-    setDjStage(false);
-    stemsSession.open();
-  }, [stemsSession.open]);
+
+  // ── Spaces ──
+  // Only Listen or DJ is stored. Stems is open exactly while the Stems machine
+  // is, and the machine closes itself when separation can't keep up or the
+  // model fails to load: a stored copy would go on saying Stems over a screen
+  // that has already gone. DJ needs a Spotify session, so signed out it reads
+  // as Listen.
+  const [baseSpace, setBaseSpace] = useState<'listen' | 'dj'>('listen');
+  const space = useMemo<Space>(
+    () =>
+      stemsOpen
+        ? { kind: 'stems' }
+        : baseSpace === 'dj' && library.authed
+          ? { kind: 'dj' }
+          : { kind: 'listen' },
+    [stemsOpen, baseSpace, library.authed],
+  );
+  const openStems = stemsSession.open;
+  const closeStems = stemsSession.close;
+  const enterSpace = useCallback(
+    (id: SpaceId): void => {
+      if (id === 'dj' && !library.authed) return;
+      // The overlay's DJ stage tucks the top bar out of sight, and every
+      // other space draws under that bar.
+      if (id !== 'listen') setDjStage(false);
+      if (id === 'stems') {
+        setBaseSpace('listen');
+        openStems();
+        return;
+      }
+      if (stemsOpen) closeStems();
+      setBaseSpace(id);
+    },
+    [library.authed, stemsOpen, openStems, closeStems],
+  );
+  // Forgotten on sign-out rather than only masked, so signing back in lands
+  // on Listen and not on a DJ screen nobody asked for.
+  useEffect(() => {
+    if (!library.authed) setBaseSpace('listen');
+  }, [library.authed]);
+  // Hiding a tool in Settings says you don't use it. Hiding the one you are
+  // in (the gear stays live in every space) leaves it, rather than keeping a
+  // screen up that no card names any more.
+  useEffect(() => {
+    if (space.kind !== 'listen' && settings.hiddenSpaces.includes(space.kind)) enterSpace('listen');
+  }, [space.kind, settings.hiddenSpaces, enterSpace]);
+  // Where the DJ screen is drawn: the `.dj-space` element, rendered only while
+  // DJ is the space, so null everywhere else. State rather than a ref because
+  // its owner portals into it and has to re-render when it comes and goes.
+  // Nothing reads it yet: the DJ screen still lives in the library overlay.
+  const [, setDjHost] = useState<HTMLElement | null>(null);
+
+  // ── Tools launcher and routing pill ──
+  const [launcher, setLauncher] = useState<Launcher>(LAUNCHER_CLOSED);
+  const [routingOpen, setRoutingOpen] = useState(false);
+  // The two popovers close each other: they hang from the same bar, and the
+  // second would open over the first.
+  const handleLauncherChange = useCallback((open: boolean, focusSearch = false): void => {
+    setLauncher(open ? { kind: 'open', focusSearch, focusTool: null } : LAUNCHER_CLOSED);
+    if (open) setRoutingOpen(false);
+  }, []);
+  const handleRoutingChange = useCallback((open: boolean): void => {
+    setRoutingOpen(open);
+    if (open) setLauncher(LAUNCHER_CLOSED);
+  }, []);
+  const cards = useMemo(
+    () =>
+      toolCards({
+        space: space.kind,
+        signedIn: library.authed,
+        stems: stemsButton.kind === 'enabled' ? { kind: 'ready' } : stemsButton,
+        autoDjOn,
+        hidden: settings.hiddenSpaces,
+      }),
+    [space.kind, library.authed, stemsButton, autoDjOn, settings.hiddenSpaces],
+  );
+  const handlePickTool = useCallback(
+    (id: ToolId): void => {
+      if (id !== 'visuals') {
+        enterSpace(id);
+        return;
+      }
+      // Visuals only draws over Listen's screen, so from DJ it goes home
+      // first. Its card is disabled in Stems.
+      enterSpace('listen');
+      update('immersive', true);
+    },
+    [enterSpace, update],
+  );
+  const handlePickSetting = useCallback((entry: SettingEntry): void => {
+    setLauncher(LAUNCHER_CLOSED);
+    setSettingsCategory(entry.category);
+    setSettingsHighlight(entry.id);
+    setPanelOpen(true);
+  }, []);
   /** The visualizer strip above the player bar. One value drives both the
    *  render and `data-viz-strip`, because the Spotify overlay is positioned
    *  to clear the strip and has to know when it isn't there. */
@@ -531,24 +658,100 @@ function AppContent() {
     return { accent: accentColor, themeStyle: style };
   }, [effectivePalette]);
 
-  // Esc leaves visuals-only mode or the Stems screen. Registered only while
-  // one is up so we don't add a global key listener for a mode that is
-  // usually off, and so Esc keeps its normal meaning (closing the settings
-  // panel) otherwise.
-  const closeStems = stemsSession.close;
+  // ── Keys ──
+  // ⌘K, ⌘1–n and Esc, in one window listener. It reads what it acts on from a
+  // ref, so it is registered once rather than torn down and re-added on every
+  // state change it depends on.
+  const keys = {
+    launcherOpen: launcher.kind === 'open',
+    routingOpen,
+    settingsOpen: panelOpen,
+    immersive: settings.immersive,
+    space: space.kind,
+    cards,
+    enterSpace,
+    pickTool: handlePickTool,
+    update,
+  };
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
   useEffect(() => {
-    if (!settings.immersive && !stemsOpen) return;
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return;
-      // One Esc should undo one thing. With the drawer open, Esc closes it
-      // and stays put; then Stems exits; then visuals-only mode.
-      if (panelOpen) setPanelOpen(false);
-      else if (stemsOpen) closeStems();
-      else update('immersive', false);
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented || isTextEntry(e.target)) return;
+        // One Esc closes one layer, and a layer that took the key says so with
+        // preventDefault. The launcher and the pill do it from React, before
+        // this runs. A track menu, the library panel and the effects popover
+        // do it from window listeners of their own, added when they open and
+        // so called after this one: deciding now would miss their mark and
+        // close a second layer with the same press. So decide once the event
+        // has finished dispatching.
+        window.setTimeout(() => {
+          if (e.defaultPrevented) return;
+          const k = keysRef.current;
+          switch (escTarget(k)) {
+            case 'launcher':
+              setLauncher(LAUNCHER_CLOSED);
+              break;
+            case 'routing':
+              setRoutingOpen(false);
+              break;
+            case 'settings':
+              setPanelOpen(false);
+              break;
+            case 'visuals':
+              k.update('immersive', false);
+              break;
+            case 'space':
+              k.enterSpace('listen');
+              break;
+            case 'none':
+              break;
+          }
+        }, 0);
+        return;
+      }
+
+      // ⌘ alone. ⌘⇧ and ⌥⌘ combinations belong to other handlers (⌘⇧P is
+      // the perf overlay), and Ctrl is not ⌘ here: Ctrl+K deletes to the end
+      // of the line in a Mac text field. These do work from inside a text
+      // field, though: no text means anything by ⌘K or ⌘1.
+      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const k = keysRef.current;
+      // The top bar is hidden in visuals-only. A launcher opened there would
+      // be invisible and still take the next Esc.
+      if (k.immersive) return;
+
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (k.launcherOpen) {
+          setLauncher(LAUNCHER_CLOSED);
+        } else {
+          setLauncher({ kind: 'open', focusSearch: true, focusTool: null });
+          setRoutingOpen(false);
+        }
+        return;
+      }
+
+      // By physical key: a layout that puts the digits on the shifted row
+      // (AZERTY) reports e.key '&' for ⌘1.
+      const digit = /^Digit([1-9])$/.exec(e.code);
+      const card = digit ? cardForShortcut(k.cards, Number(digit[1])) : null;
+      if (!card) return;
+      e.preventDefault();
+      setRoutingOpen(false);
+      if (card.availability.kind === 'ready') {
+        setLauncher(LAUNCHER_CLOSED);
+        k.pickTool(card.id);
+      } else {
+        // Picking it would do nothing, and silently. Show the card instead,
+        // focused, so its reason can be read.
+        setLauncher({ kind: 'open', focusSearch: false, focusTool: card.id });
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [settings.immersive, stemsOpen, panelOpen, update, closeStems]);
+  }, []);
 
   /* Whether the pointer has sat still over the visuals long enough to hide.
    * VisualizerBanner owns when this flips — it owns the pointer events — but
@@ -557,9 +760,6 @@ function AppContent() {
    * immersive Settings/Exit chips. See .app[data-cursor-idle] in App.css. */
   const [cursorIdle, setCursorIdle] = useState(false);
 
-  const handleEnterImmersive = useCallback((): void => {
-    update('immersive', true);
-  }, [update]);
   const handleTogglePanel = useCallback((): void => {
     setPanelOpen((v) => !v);
   }, []);
@@ -623,6 +823,7 @@ function AppContent() {
       className="app"
       data-immersive={settings.immersive ? 'true' : 'false'}
       data-stems={stemsOpen ? 'true' : 'false'}
+      data-space={space.kind}
       data-right-collapsed={rightCollapsed ? 'true' : 'false'}
       data-viz-strip={showVizStrip ? 'true' : 'false'}
       data-dj-stage={djStage ? 'true' : 'false'}
@@ -652,9 +853,19 @@ function AppContent() {
         onToggleRawBypass={handleToggleRawBypass}
         panelOpen={panelOpen}
         onTogglePanel={handleTogglePanel}
-        onEnterImmersive={handleEnterImmersive}
-        stems={stemsButton}
-        onOpenStems={handleOpenStems}
+        launcherOpen={launcher.kind === 'open'}
+        launcherFocusSearch={launcher.kind === 'open' && launcher.focusSearch}
+        launcherFocusTool={launcher.kind === 'open' ? launcher.focusTool : null}
+        onLauncherChange={handleLauncherChange}
+        cards={cards}
+        // Auto DJ keeps running when you leave its screen; the dot is what
+        // keeps it from running unseen.
+        toolsDot={autoDjOn && space.kind !== 'dj'}
+        onPickTool={handlePickTool}
+        onPickSetting={handlePickSetting}
+        routingOpen={routingOpen}
+        onRoutingChange={handleRoutingChange}
+        stemsInert={stemsOpen}
       />
 
       <main className={`main-area ${showPlayerBar ? 'has-player-bar' : ''}`}>
@@ -701,7 +912,7 @@ function AppContent() {
               baselineRef={baselineRef}
               // Visual only (curve halo, activity bars, meters); AI Enhance
               // does not read it, so the sound is the same either way.
-              active={isActive && !reducedInBackground && !stemsOpen}
+              active={isActive && !reducedInBackground && space.kind === 'listen'}
               playthrough={playthrough}
               togglePlaythrough={handleTogglePlaythrough}
               hasSource={hasSource}
@@ -726,6 +937,10 @@ function AppContent() {
         )}
       </main>
 
+      {/* Before the strip in the column: the DJ screen fills the main area's
+          place and the visualizer strip stays below it. */}
+      {space.kind === 'dj' && <div className="dj-space" ref={setDjHost} />}
+
       {showVizStrip && (
         <SectionBoundary label="visualizer">
         <VisualizerBanner
@@ -746,8 +961,6 @@ function AppContent() {
           <StemsScreen
             session={stemsSession}
             active={isActive}
-            panelOpen={panelOpen}
-            onTogglePanel={handleTogglePanel}
             lyricsShown={settings.showLyrics}
           />
         </SectionBoundary>
@@ -765,7 +978,7 @@ function AppContent() {
         onClose={() => setPanelOpen(false)}
         category={settingsCategory}
         onCategory={setSettingsCategory}
-        highlight={null}
+        highlight={settingsHighlight}
         autoDjOn={autoDjOn}
         learnerActive={learnerActive}
         settings={resolved}

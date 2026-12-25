@@ -28,6 +28,10 @@ interface Props {
    *  the same physical device are offered but not selectable — see
    *  deviceConflict.ts. */
   inputDeviceId: string | null;
+  /** Hands the routing pill this picker's button label and whether the saved
+   *  device is gone. The lastSeen and permission rules behind "— disconnected"
+   *  live here, and a second listing in the pill would drift from them. */
+  onFace?: (face: { label: string; missing: boolean }) => void;
 }
 
 /** What we did to this device's volume, or couldn't. `null` when there is
@@ -66,6 +70,7 @@ function OutputDeviceSelectorImpl({
   onSelect,
   sinkVolume,
   inputDeviceId,
+  onFace,
 }: Props) {
   const [allDevices, setAllDevices] = useState<MediaDeviceInfo[]>([]);
   /** Whether a listing has landed yet. `allDevices` starts empty, and until
@@ -164,6 +169,10 @@ function OutputDeviceSelectorImpl({
         ? missingLabel
         : // Chosen, but not listed yet. Neutral rather than a claim either way.
           (lastSeenLabel ?? 'Output');
+
+  useEffect(() => {
+    onFace?.({ label: buttonLabel, missing });
+  }, [buttonLabel, missing, onFace]);
 
   return (
     <div className="audio-source-selector" ref={rootRef}>

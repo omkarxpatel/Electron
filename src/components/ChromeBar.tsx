@@ -1,17 +1,24 @@
 import { memo, useCallback, useState } from 'react';
 import { AudioSourceSelector } from './AudioSourceSelector';
 import { OutputDeviceSelector } from './OutputDeviceSelector';
+import { ToolsLauncher } from './ToolsLauncher';
+import { RoutingPill, type RoutingFace } from './RoutingPill';
 import type { SourceMode } from '../audio/useAudioSource';
 import type { SinkVolumeState } from '../types/api';
-import type { StemsButton } from '../audio/stemsMachine';
+import type { ToolCard, ToolId } from '../spaces/model';
+import type { SettingEntry } from '../settings/catalog';
 
 /**
- * Top app bar: brand + audio source + audio output + settings gear.
+ * Top app bar: logo, wordmark, then Tools, the routing pill and the gear.
  *
- * All state lives in the parent — this component is a pure layout slot so
- * memoization is straightforward and the wider app doesn't re-render when
- * (e.g.) the playback poll dispatches new state.
+ * Open/closed state lives in the parent, which needs it for Esc and the
+ * shortcuts. The one thing held here is the pill's face: the names the two
+ * pickers report, which change rarely and which nothing above the bar reads,
+ * so App does not re-render when a device is renamed or disconnects.
  */
+
+/** Shown on the controls Stems takes away while it is open. */
+const STEMS_INERT_TITLE = 'Leave Stems to change this';
 
 interface Props {
   // Audio source
@@ -32,11 +39,22 @@ interface Props {
   // Settings drawer
   panelOpen: boolean;
   onTogglePanel: () => void;
-  // Visuals-only mode
-  onEnterImmersive: () => void;
-  // Stems screen
-  stems: StemsButton;
-  onOpenStems: () => void;
+  // Tools launcher
+  launcherOpen: boolean;
+  launcherFocusSearch: boolean;
+  launcherFocusTool: ToolId | null;
+  onLauncherChange: (open: boolean, focusSearch?: boolean) => void;
+  cards: ToolCard[];
+  toolsDot: boolean;
+  onPickTool: (id: ToolId) => void;
+  onPickSetting: (entry: SettingEntry) => void;
+  // Routing pill
+  routingOpen: boolean;
+  onRoutingChange: (open: boolean) => void;
+  /** Stems is open. Separation is running on what is captured now, so the
+   *  devices, the bypass and a reload are out of reach until it is left, as
+   *  they were when Stems covered the bar. Tools and the gear stay live. */
+  stemsInert: boolean;
 }
 
 export const ChromeBar = memo(ChromeBarImpl);
@@ -56,14 +74,37 @@ function ChromeBarImpl({
   onToggleRawBypass,
   panelOpen,
   onTogglePanel,
-  onEnterImmersive,
-  stems,
-  onOpenStems,
+  launcherOpen,
+  launcherFocusSearch,
+  launcherFocusTool,
+  onLauncherChange,
+  cards,
+  toolsDot,
+  onPickTool,
+  onPickSetting,
+  routingOpen,
+  onRoutingChange,
+  stemsInert,
 }: Props) {
+  // Empty until the pickers' first report, from their mount effects: one
+  // frame at launch.
+  const [inputName, setInputName] = useState('');
+  const [output, setOutput] = useState<{ label: string; missing: boolean }>({ label: '', missing: false });
+  const face: RoutingFace = {
+    input: inputName,
+    output: output.label,
+    // mode is set only once a capture has started, so anything but 'none'
+    // is sound arriving.
+    state: sourceError ? 'error' : sourceMode !== 'none' ? 'live' : 'idle',
+    error: sourceError,
+    busy: sourceBusy,
+    outputMissing: output.missing,
+  };
+
   return (
     <header className="topbar">
       <div className="brand">
-        <ReloadLogo />
+        <ReloadLogo inert={stemsInert} />
         {/* The wordmark takes the whole chain out of circuit.
             Answering "what does this actually sound like?" by hand meant
             three controls in three places -- Live in the EQ header, the
@@ -77,10 +118,13 @@ function ChromeBarImpl({
           className="title brand-bypass"
           onClick={onToggleRawBypass}
           aria-pressed={rawBypass}
+          disabled={stemsInert}
           title={
-            rawBypass
-              ? 'Hearing the input untouched. Click to put the EQ, enhancer and effects back in circuit.'
-              : 'Play the input untouched -- EQ, enhancer and effects out of circuit'
+            stemsInert
+              ? STEMS_INERT_TITLE
+              : rawBypass
+                ? 'Hearing the input untouched. Click to put the EQ, enhancer and effects back in circuit.'
+                : 'Play the input untouched -- EQ, enhancer and effects out of circuit'
           }
         >
           Electron
@@ -88,50 +132,43 @@ function ChromeBarImpl({
         </button>
       </div>
       <div className="topbar-right">
-        <AudioSourceSelector
-          mode={sourceMode}
-          deviceId={sourceDeviceId}
-          busy={sourceBusy}
-          error={sourceError}
-          onUseSystemAudio={onUseSystemAudio}
-          onUseDevice={onUseDevice}
-          onDisconnect={onDisconnect}
-          // null here means "System default", which is not a non-choice — it
-          // routes to the OS default output, the device enumerateDevices()
-          // lists under the id `default`.
-          outputDeviceId={outputDeviceId ?? 'default'}
+        <ToolsLauncher
+          open={launcherOpen}
+          onOpenChange={onLauncherChange}
+          focusSearch={launcherFocusSearch}
+          focusTool={launcherFocusTool}
+          cards={cards}
+          dot={toolsDot}
+          onPickTool={onPickTool}
+          onPickSetting={onPickSetting}
         />
-        <OutputDeviceSelector
-          outputDeviceId={outputDeviceId}
-          onSelect={onSelectOutput}
-          sinkVolume={sinkVolume}
-          // Only 'device' mode captures a device. System-audio capture takes
-          // whatever the OS plays, so there is no one device to collide with.
-          inputDeviceId={sourceMode === 'device' ? sourceDeviceId : null}
-        />
-        {stems.kind !== 'hidden' && (
-          <button
-            className="icon-button"
-            onClick={onOpenStems}
-            aria-label="Stems"
-            disabled={stems.kind === 'disabled'}
-            title={
-              stems.kind === 'disabled'
-                ? stems.reason
-                : "Stems: split what's playing into vocals, drums, bass and other (Esc to exit)"
-            }
-          >
-            <StemsIcon />
-          </button>
-        )}
-        <button
-          className="icon-button"
-          onClick={onEnterImmersive}
-          aria-label="Visuals only"
-          title="Visuals-only mode — hides the EQ and panels (Esc to exit)"
-        >
-          <ExpandIcon />
-        </button>
+        <RoutingPill open={routingOpen} onOpenChange={onRoutingChange} inert={stemsInert} face={face}>
+          <span className="rp-section">Input</span>
+          <AudioSourceSelector
+            mode={sourceMode}
+            deviceId={sourceDeviceId}
+            busy={sourceBusy}
+            error={sourceError}
+            onUseSystemAudio={onUseSystemAudio}
+            onUseDevice={onUseDevice}
+            onDisconnect={onDisconnect}
+            // null here means "System default", which is not a non-choice — it
+            // routes to the OS default output, the device enumerateDevices()
+            // lists under the id `default`.
+            outputDeviceId={outputDeviceId ?? 'default'}
+            onFace={setInputName}
+          />
+          <span className="rp-section">Output</span>
+          <OutputDeviceSelector
+            outputDeviceId={outputDeviceId}
+            onSelect={onSelectOutput}
+            sinkVolume={sinkVolume}
+            // Only 'device' mode captures a device. System-audio capture takes
+            // whatever the OS plays, so there is no one device to collide with.
+            inputDeviceId={sourceMode === 'device' ? sourceDeviceId : null}
+            onFace={setOutput}
+          />
+        </RoutingPill>
         <button
           className="icon-button gear-button"
           onClick={onTogglePanel}
@@ -142,28 +179,6 @@ function ChromeBarImpl({
         </button>
       </div>
     </header>
-  );
-}
-
-function StemsIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-      <path d="M3 3v10M6.5 5v6M10 2.5v11M13.5 5.5v5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function ExpandIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-      <path
-        d="M6 1.5H1.5V6M10 1.5H14.5V6M10 14.5H14.5V10M6 14.5H1.5V10"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
   );
 }
 
@@ -181,7 +196,7 @@ function ExpandIcon() {
  * drop back and turn away as the arrow turns in — which at this size reads
  * as one mark changing its mind.
  */
-function ReloadLogo() {
+function ReloadLogo({ inert }: { inert: boolean }) {
   const [reloading, setReloading] = useState(false);
 
   const reload = useCallback((): void => {
@@ -201,8 +216,9 @@ function ReloadLogo() {
       className="brand-reload"
       data-reloading={reloading ? 'true' : 'false'}
       onClick={reload}
+      disabled={inert}
       aria-label="Reload the app"
-      title="Reload the app"
+      title={inert ? STEMS_INERT_TITLE : 'Reload the app'}
     >
       <LogoIcon />
       <RefreshIcon />

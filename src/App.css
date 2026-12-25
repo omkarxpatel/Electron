@@ -282,7 +282,11 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 10px 16px 10px 70px; /* clear the macOS traffic lights with a small gap */
+  /* Left: clear the macOS traffic lights with a small gap. Top and bottom: 7,
+     not 10, so the 36 px Tools button, pill and gear keep the bar at the
+     51 px it had with 30 px controls: the library panel's top: 50px is
+     measured from it. */
+  padding: 7px 16px 7px 70px;
   background: rgba(0, 0, 0, 0.4);
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   flex-shrink: 0;
@@ -403,6 +407,10 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  /* Without this the group refuses to be narrower than the pill's full
+     names, and at the window's 640 px minimum the gear went off the edge.
+     The pill is the one thing in it that gives way (see topbar.css). */
+  min-width: 0;
   -webkit-app-region: no-drag;
 }
 
@@ -463,6 +471,35 @@
   color: #ffb020;
 }
 
+/* Inert while Stems is open (ChromeBar's stemsInert): dimmed, and with no
+   hover response, since the reload's arrow turning in and the wordmark
+   lifting both say a click would do something. A RAW wordmark keeps its
+   amber, dimmed, so the bypass still reads as on. */
+.brand-reload:disabled,
+.brand-bypass:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.brand-reload:disabled:hover {
+  background: transparent;
+}
+
+.brand-reload:disabled:hover .brand-logo {
+  opacity: 1;
+  transform: none;
+}
+
+.brand-reload:disabled:hover .brand-refresh {
+  opacity: 0;
+  transform: scale(0.55) rotate(90deg);
+}
+
+.brand-bypass:disabled:hover:not([aria-pressed='true']) {
+  background: transparent;
+  color: rgba(255, 255, 255, 0.5);
+}
+
 .stage {
   flex: 1;
   display: flex;
@@ -497,6 +534,35 @@
   text-align: center;
 }
 
+/* ── The pickers inside the routing pill's popover ──
+   Laid out for the bar they used to sit in: pushed right by margin-left:auto,
+   as wide as their buttons, and with the capture error floating below them
+   over whatever was there. In a column they read as a list instead. */
+
+.rp-section {
+  font-size: 11px;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #a9b1bb;
+}
+
+/* Full width, so a menu anchored to the picker's right edge stays inside the
+   popover rather than hanging off its left at 640 px. */
+.rp-popover .audio-source-selector {
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: 0;
+}
+
+/* In the flow, under the buttons it belongs to. Absolute, it sat over the
+   output picker below. The pill's face already shows it while closed. */
+.rp-popover .source-error {
+  position: static;
+  flex-basis: 100%;
+  max-width: none;
+  box-shadow: none;
+}
+
 /* ============================================================
    Gear / icon button
    ============================================================ */
@@ -525,6 +591,16 @@
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
   transform: rotate(45deg);
+}
+
+/* The same size as Tools and the pill beside it, and never squeezed: a flex
+   item shrinks to its content, which for a 16 px icon left the gear about
+   12 px wide once the pill's names had taken the room. */
+.topbar .gear-button {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
 }
 
 /* ============================================================
@@ -9223,13 +9299,33 @@
   color: var(--accent-bright);
 }
 
+/* ── DJ space ─────────────────────────────────────────────────────────── */
+
+/* Same arrangement as the Stems screen below: the DJ screen takes the main
+   area's place in the column, under the top bar and above the visualizer
+   strip, and the workspace leaves the flow so nothing lays it out unseen. */
+.app[data-space='dj'] .main-area {
+  display: none;
+}
+
+.dj-space {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  /* Below .settings-panel (z-index 10), as .stems-screen is. */
+  z-index: 1;
+  -webkit-app-region: no-drag;
+}
+
 /* ── Stems screen ─────────────────────────────────────────────────────── */
 
-/* The screen replaces the chrome rather than covering it: leaving the top
-   bar, workspace and visualizer strip in the flow would put a full-height
+/* The screen replaces the workspace rather than covering it: leaving the
+   workspace and visualizer strip in the flow would put a full-height
    workspace under a position:absolute screen, and the EQ and Spotify poll
-   would keep laying it out for nobody. The player bar stays. */
-.app[data-stems='true'] .topbar,
+   would keep laying it out for nobody. The top bar and the player bar stay:
+   Tools, the gear and Esc are how you leave. */
 .app[data-stems='true'] .main-area,
 .app[data-stems='true'] .viz-banner {
   display: none;
@@ -9266,14 +9362,11 @@
   display: flex;
   align-items: center;
   gap: 14px;
+  /* Held at the delay pill's height (23 px, plus the 6 px padding) while
+     there is no pill, preparing or downloading, so the rows don't jump down
+     when separation starts. The two chips used to hold it open. */
+  min-height: 29px;
   padding-top: 6px;
-}
-
-.stems-title {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-  color: rgba(255, 255, 255, 0.8);
 }
 
 .stems-pill {
@@ -9292,12 +9385,6 @@
   color: #fbbf24;
   background: rgba(251, 191, 36, 0.12);
   border-color: rgba(251, 191, 36, 0.5);
-}
-
-.stems-controls {
-  margin-left: auto;
-  display: flex;
-  gap: 8px;
 }
 
 .stems-body {
