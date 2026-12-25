@@ -77,10 +77,15 @@ export function RoutingPill({ open, onOpenChange, inert, children, face }: Props
       className="rp-root"
       ref={rootRef}
       onKeyDown={(e) => {
-        // One Esc, one layer: preventDefault tells App's Esc handler this one
-        // is spent. A picker that already used the Esc for its own list wins.
+        // One Esc, one layer. A picker that already used the Esc for its own
+        // list wins. preventDefault alone let the ⌘F filter, the library
+        // overlay, the effects popover and a track menu close too: they listen
+        // on window and never check it. stopPropagation keeps the native event
+        // from leaving React's root, so no window listener (App's included)
+        // sees an Esc the pill already spent.
         if (e.key !== 'Escape' || !open || e.defaultPrevented) return;
         e.preventDefault();
+        e.stopPropagation();
         onOpenChange(false);
         buttonRef.current?.focus();
       }}

@@ -144,7 +144,11 @@ function SpotifyTrackListImpl({
         filterInputRef.current?.select();
         return;
       }
-      if (e.key === 'Escape' && filterOpen) closeFilter();
+      // A spent Esc is not ours: a track menu, the library overlay or the
+      // effects popover that already closed on it marks it with
+      // preventDefault, and without this check one Esc closed that layer and
+      // the filter under it together.
+      if (e.key === 'Escape' && filterOpen && !e.defaultPrevented) closeFilter();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

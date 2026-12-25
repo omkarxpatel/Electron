@@ -111,6 +111,17 @@ export function ToolsLauncher({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // ── Already open: a shortcut to a disabled card still focuses it ──
+  // The effect above runs only on open, so ⌘n for a disabled tool with the
+  // launcher already up changed focusTool and moved nothing: focus stayed in
+  // the field and the card's reason went unread. Keyed on focusTool alone so
+  // typing never re-runs it.
+  useEffect(() => {
+    if (!open || !focusTool) return;
+    popRef.current?.querySelector<HTMLElement>(`[data-tool="${focusTool}"]`)?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTool]);
+
   // ── Outside click ──
   // The button lives inside rootRef, so its own click is never "outside" and
   // cannot race the toggle in onClick below.
@@ -141,10 +152,16 @@ export function ToolsLauncher({
   };
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
-    // preventDefault is the signal App's Esc handler reads to leave the layer
-    // underneath alone: one Esc closes one layer.
+    // One Esc closes one layer. preventDefault alone was not enough: the ⌘F
+    // filter, the library overlay, the effects popover and a track menu close
+    // from window listeners that never check it, so one Esc here closed the
+    // launcher AND whichever of those sat underneath. stopPropagation keeps
+    // the native event from leaving React's root, so no window listener (App's
+    // included) sees an Esc the launcher already spent. Same reason as the
+    // library search's Esc in SpotifyLibrary.
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       close();
       return;
     }

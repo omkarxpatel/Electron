@@ -680,12 +680,12 @@ function AppContent() {
       if (e.key === 'Escape') {
         if (e.defaultPrevented || isTextEntry(e.target)) return;
         // One Esc closes one layer, and a layer that took the key says so with
-        // preventDefault. The launcher and the pill do it from React, before
-        // this runs. A track menu, the library panel and the effects popover
-        // do it from window listeners of their own, added when they open and
-        // so called after this one: deciding now would miss their mark and
-        // close a second layer with the same press. So decide once the event
-        // has finished dispatching.
+        // preventDefault. The launcher and the pill also stop it in React, so
+        // their Esc never reaches this. A track menu, the library panel and
+        // the effects popover mark it from window listeners of their own,
+        // added when they open and so called after this one: deciding now
+        // would miss their mark and close a second layer with the same press.
+        // So decide once the event has finished dispatching.
         window.setTimeout(() => {
           if (e.defaultPrevented) return;
           const k = keysRef.current;
