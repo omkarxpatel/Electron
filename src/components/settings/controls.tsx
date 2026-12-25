@@ -440,6 +440,12 @@ export function SettingButton({
  * button lands exactly where the first one was, so a double click on "Reset…"
  * would otherwise wipe both looks with no undo. Keyboard focus moves to
  * Cancel on arming, so a second Enter cancels rather than confirms.
+ *
+ * Leaving the armed state hands focus back to the idle button, but only if
+ * focus was inside the armed pair at that moment. Cancel and confirm unmount
+ * as the idle button mounts, so without this a keyboard user who cancelled
+ * landed on <body>, outside the sheet, where Esc no longer reads as theirs.
+ * The check stops it pulling focus back from wherever the user went next.
  */
 export function ConfirmButton({
   label,
@@ -455,11 +461,28 @@ export function ConfirmButton({
   const [phase, setPhase] = useState<'idle' | 'armed'>('idle');
   const armed = phase === 'armed';
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const idleRef = useRef<HTMLButtonElement>(null);
+  const armedRef = useRef<HTMLSpanElement>(null);
+  // Decided at the moment of disarming, while the armed pair still exists;
+  // starts false, so nothing is focused on first mount.
+  const refocusIdle = useRef(false);
   const setRowDescription = useContext(RowDescriptionContext);
 
   useEffect(() => {
     if (armed) cancelRef.current?.focus();
   }, [armed]);
+
+  useEffect(() => {
+    if (phase !== 'idle' || !refocusIdle.current) return;
+    refocusIdle.current = false;
+    idleRef.current?.focus();
+  }, [phase]);
+
+  /** Every way back to idle goes through here. */
+  const disarm = () => {
+    refocusIdle.current = armedRef.current?.contains(document.activeElement) ?? false;
+    setPhase('idle');
+  };
 
   // Layout effect, so the armed line and the armed buttons paint together:
   // a plain effect showed one frame of Cancel + Reset beside the old text.
@@ -470,20 +493,21 @@ export function ConfirmButton({
   }, [armed, armedDescription, setRowDescription]);
 
   if (!armed) {
+    // A plain <button> rather than SettingButton, which takes no ref.
     return (
-      <SettingButton variant="danger" onClick={() => setPhase('armed')}>
+      <button
+        ref={idleRef}
+        type="button"
+        className="st-btn st-btn-danger"
+        onClick={() => setPhase('armed')}
+      >
         {label}
-      </SettingButton>
+      </button>
     );
   }
   return (
-    <span className="st-confirm">
-      <button
-        ref={cancelRef}
-        type="button"
-        className="st-btn st-btn-secondary"
-        onClick={() => setPhase('idle')}
-      >
+    <span className="st-confirm" ref={armedRef}>
+      <button ref={cancelRef} type="button" className="st-btn st-btn-secondary" onClick={disarm}>
         Cancel
       </button>
       <button
@@ -491,7 +515,7 @@ export function ConfirmButton({
         className="st-btn st-btn-danger-armed"
         onClick={(e) => {
           if (e.detail > 1) return;
-          setPhase('idle');
+          disarm();
           onConfirm();
         }}
       >
