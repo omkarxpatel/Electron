@@ -13,20 +13,19 @@ const PALETTE_IDS: PaletteId[] = ['neon', 'ice', 'gold', 'blue', 'red', 'white',
 const VIEW_IDS: ViewId[] = ['floor', 'front', 'back', 'balcony', 'booth', 'side'];
 
 // ── Item defaults ─────────
-type Defaults = Omit<StageItem, 'id' | 'kind' | 'name' | 'x' | 'y' | 'z' | 'yaw'> & {
-  name: string; x: number; z: number; y?: number; yaw?: number;
-};
+type Defaults = Omit<StageItem, 'id' | 'kind'>;
 
-// Mockup DEF, L443. Not every kind has a y or a yaw: a deck sits on the floor
-// and a crowd faces nobody, so sanitizeStage must not invent them.
+// Mockup DEF, L443. The mockup leaves y and yaw off kinds that sit on the floor
+// or face nobody (deck, crowd, barrier, subs). Here every kind carries both,
+// as 0, so StageItem's numbers are true and nothing downstream has to guess.
 export const DEF: Record<ItemKind, Defaults> = {
-  deck: { name: 'Stage deck', x: 0, z: -18.75, w: 26, d: 9.5, h: 1.4 },
+  deck: { name: 'Stage deck', x: 0, y: 0, z: -18.75, yaw: 0, w: 26, d: 9.5, h: 1.4 },
   booth: { name: 'DJ booth', x: 0, y: 1.4, z: -16.6, yaw: 0, w: 3.4, d: 1.1, h: 1.05 },
-  barrier: { name: 'Barrier', x: 0, z: -12.6, yaw: 0, w: 30 },
+  barrier: { name: 'Barrier', x: 0, y: 0, z: -12.6, yaw: 0, w: 30 },
   truss: { name: 'Truss', x: 0, y: 11, z: -15, yaw: 0, w: 30, legs: true },
-  crowd: { name: 'Crowd', x: 0, z: 7, w: 31, d: 38, density: 0.5 },
+  crowd: { name: 'Crowd', x: 0, y: 0, z: 7, yaw: 0, w: 31, d: 38, density: 0.5 },
   speaker: { name: 'Line array', x: -14, y: 9, z: -14, yaw: 0, count: 8, tilt: 8 },
-  sub: { name: 'Subs', x: 0, z: -13.6, yaw: 0, count: 6, gap: 1.3 },
+  sub: { name: 'Subs', x: 0, y: 0, z: -13.6, yaw: 0, count: 6, gap: 1.3 },
   laser: { name: 'Laser', x: 0, y: 10.4, z: -15, yaw: 0, tilt: -10, beams: 16, spread: 50, pattern: 'fan', speed: 1, colorMode: 'solid', color: '#39ff7a', color2: '#ff3df0', driver: 'kick', flip: false },
   heads: { name: 'Moving heads', x: 0, y: 10.6, z: -10, yaw: 0, count: 6, gap: 3.5, spread: 8, tilt: -55, pattern: 'sweep', speed: 1, colorMode: 'solid', color: '#ffffff', color2: '#7a6bff', driver: 'bass', flip: false },
   tubes: { name: 'Light tubes', x: -10, y: 1.4, z: -15, yaw: 0, count: 6, gap: 0.9, h: 6.5, pattern: 'chase', colorMode: 'palette', color: '#ffffff', color2: '#ff3df0', driver: 'kick', flip: false },
@@ -117,7 +116,7 @@ function builder() {
   const taken = new Set<string>();
   const add = (it: StageItem): StageItem => { taken.add(it.id); return it; };
   const mk = (kind: ItemKind, o: Partial<StageItem>): StageItem =>
-    add({ ...DEF[kind], ...o, kind, id: freshId(kind, taken) } as StageItem);
+    add({ ...DEF[kind], ...o, kind, id: freshId(kind, taken) });
   const pair = (kind: ItemKind, o: Partial<StageItem>): StageItem[] => {
     const a = mk(kind, { ...o, name: (o.name as string) + ' L' });
     return [a, add(mirrorItem(a, taken))];
@@ -131,9 +130,7 @@ const swapSide = (n: string): string =>
 /** The same thing on the other side of the room. `|| 0` because negating zero
  *  gives -0, which JSON drops to 0 and a deep-equal does not. */
 export function mirrorItem(it: StageItem, taken: ReadonlySet<string>): StageItem {
-  const m: StageItem = { ...it, id: freshId(it.kind, taken), x: -it.x || 0, flip: !it.flip, name: swapSide(it.name) };
-  if ('yaw' in it) m.yaw = -it.yaw || 0;
-  return m;
+  return { ...it, id: freshId(it.kind, taken), x: -it.x || 0, yaw: -it.yaw || 0, flip: !it.flip, name: swapSide(it.name) };
 }
 
 function stageOf(id: string, name: string, pal: PaletteId, room: Room, haze: number, items: StageItem[]): Stage {
@@ -258,7 +255,7 @@ export const BUILT_IN_INFO: Record<string, { blurb: string; list: string[] }> = 
 
 // ── Editing ─────────
 export function newItem(kind: ItemKind, taken: ReadonlySet<string>): StageItem {
-  return { ...DEF[kind], kind, id: freshId(kind, taken) } as StageItem;
+  return { ...DEF[kind], kind, id: freshId(kind, taken) };
 }
 
 /** Mockup L1845: a copy one metre over, kept inside the room so it is never
@@ -279,7 +276,7 @@ function cleanItem(raw: unknown, taken: Set<string>): StageItem | null {
   const kind = raw.kind;
   if (typeof kind !== 'string' || !Object.prototype.hasOwnProperty.call(DEF, kind)) return null;
   const k = kind as ItemKind;
-  const def = DEF[k] as unknown as Record<string, unknown>;
+  const def = DEF[k] as Record<string, unknown>;
   const specs = new Map(FIELDS[k].map((f) => [f.key, f]));
   const out: Record<string, unknown> = { ...def };
 

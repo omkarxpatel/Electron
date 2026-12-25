@@ -69,7 +69,7 @@ try {
   process.exit(1);
 }
 const { model, palette, cleanup } = mods;
-const { BUILT_IN, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, ROOM_LIMITS } = model;
+const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
 console.log('Built-in stages');
@@ -101,6 +101,44 @@ for (const [kind, n] of [['laser', 8], ['heads', 18], ['strobe', 8], ['co2', 6]]
   check(`festival has ${n} ${kind}`, got === n, `got ${got}`);
 }
 
+// The card copy is what a user reads before picking a stage. Only counts the
+// copy states as numbers are checked ("22 m wide" is not a fixture).
+const NOUNS = { lasers: 'laser', 'moving heads': 'heads', tubes: 'tubes', strobes: 'strobe', blinders: 'blinder', 'CO2 jets': 'co2', 'flame heads': 'flame', 'spark fountains': 'spark' };
+for (const s of BUILT_IN) {
+  for (const line of BUILT_IN_INFO[s.id].list) {
+    for (const m of line.matchAll(/\b(\d+|Two) (lasers|moving heads|tubes|strobes|blinders|CO2 jets|flame heads|spark fountains)\b/g)) {
+      const want = m[1] === 'Two' ? 2 : +m[1], kind = NOUNS[m[2]], got = fixtureCount(s, kind);
+      check(`${s.id}: copy says ${want} ${m[2]}`, got === want, `got ${got}`);
+    }
+  }
+}
+
+// Every item carries a position and a heading, whatever its kind: kinds that
+// sit on the floor or face nobody used to leave y and yaw off, which made the
+// StageItem type promise numbers the data did not hold.
+const finite4 = (it) => ['x', 'y', 'z', 'yaw'].every((k) => Number.isFinite(it[k]));
+check('every built-in item has finite x, y, z and yaw', BUILT_IN.every((s) => s.items.every(finite4)));
+const kinds = Object.keys(DEF);
+check('newItem gives finite x, y, z and yaw for every kind', kinds.every((k) => finite4(newItem(k, new Set()))));
+
+// ── Edit helpers ─────────
+console.log('\nEdit helpers');
+const taken = new Set(['laser-1', 'laser-2']);
+const fresh = newItem('laser', taken);
+check('newItem takes its name from DEF and an id nobody holds', fresh.name === DEF.laser.name && !taken.has(fresh.id), fresh.id);
+
+const room = { w: 20, d: 30, h: 10, z0: -10 };
+const base = newItem('deck', new Set());
+const dup = duplicateItem({ ...base, x: 3 }, room, new Set([base.id]));
+check('duplicateItem appends " copy", moves x by 1 and issues a fresh id',
+  dup.name === base.name + ' copy' && dup.x === 4 && dup.id !== base.id, `${dup.name} x=${dup.x} ${dup.id}`);
+check('duplicateItem clamps x to the room edge', duplicateItem({ ...base, x: 9.8 }, room, new Set()).x === 10);
+
+const off = newItem('laser', new Set());
+const flipped = mirrorItem(off, new Set([off.id]));
+check('mirrorItem toggles flip both ways', flipped.flip === true && mirrorItem(flipped, new Set([off.id, flipped.id])).flip === false);
+check('mirrorItem appends " mirror" to a name with no side', flipped.name === off.name + ' mirror', flipped.name);
+
 // ── Cleaning ─────────
 console.log('\nCleaning what comes back from storage');
 for (const [label, v] of [['undefined', undefined], ['null', null], ["'x'", 'x'], ['42', 42], ['[]', []], ['{v:2}', { v: 2 }], ["{v:1,user:'x'}", { v: 1, user: 'x' }]]) {
@@ -126,6 +164,9 @@ check('the unknown item kind is dropped', dirty.items.length === 2 && dirty.item
 check('count -5 is clamped to its minimum', dirty.items[0].count === 1, `count=${dirty.items[0].count}`);
 check('a non-hex colour is reset to the default', dirty.items[1].color === DEF.laser.color, dirty.items[1].color);
 check('names are cut to 40 (stage) characters', dirty.name.length === 40);
+const odd = sanitizeStage({ id: 'o', items: [{ kind: 'laser', pattern: 'nope', driver: 42 }, { kind: 'screen', text: 'x'.repeat(50) }] });
+check('an invalid select value falls back to the default', odd.items[0].pattern === DEF.laser.pattern && odd.items[0].driver === DEF.laser.driver);
+check('screen text is cut to 24 characters', odd.items[1].text.length === 24);
 check('a missing palette defaults to neon', dirty.pal === 'neon');
 
 const dupes = sanitizeStage({ id: 's', items: [{ kind: 'deck', id: 'a' }, { kind: 'booth', id: 'a' }] });
