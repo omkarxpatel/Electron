@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+/**
+ * Regression check for the VJ stage's data layer: the model, its four
+ * built-in stages, the cleaning that guards what comes back from storage, and
+ * the palettes.
+ *
+ * There is no test suite in this repo and `npm run typecheck` can't tell you
+ * that a built-in stage has drifted outside its own slider ranges, or that
+ * a stored stage with a `javascript:` colour reaches the renderer. The
+ * failures this guards are silent by construction: a clamped value just looks
+ * like a stage that behaves differently, and a bad store would otherwise
+ * brick the Stage window at launch.
+ *
+ * `types.ts`, `model.ts` and `palette.ts` have no imports (bar `import type`,
+ * which tsc erases), so they compile standalone and run under plain node.
+ * A value import in either would fail here, which is the point: that is how
+ * a module drops out of the only coverage this repo has.
+ *
+ *   npm run check:stage
+ */
+
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+
+let failures = 0;
+
+function check(label, ok, detail) {
+  if (ok) {
+    console.log(`  ok    ${label}${detail ? `  (${detail})` : ''}`);
+  } else {
+    failures++;
+    console.log(`  FAIL  ${label}${detail ? `  (${detail})` : ''}`);
+  }
+}
+
+/** Compile the dependency-free modules and import them. */
+async function loadModules() {
+  const out = mkdtempSync(join(tmpdir(), 'stage-check-'));
+  execFileSync(
+    'npx',
+    [
+      'tsc',
+      'src/stage/types.ts',
+      'src/stage/model.ts',
+      'src/stage/palette.ts',
+      '--outDir', out,
+      // Pinned so the output tree is predictable; see check-enhancer.mjs.
+      '--rootDir', 'src',
+      '--module', 'esnext',
+      '--target', 'es2022',
+      '--moduleResolution', 'bundler',
+    ],
+    { stdio: 'pipe' },
+  );
+  const model = await import(pathToFileURL(join(out, 'stage/model.js')).href);
+  const palette = await import(pathToFileURL(join(out, 'stage/palette.js')).href);
+  return { model, palette, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+}
+
+let mods;
+try {
+  mods = await loadModules();
+} catch (e) {
+  console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
+  process.exit(1);
+}
+const { model, palette, cleanup } = mods;
+const { BUILT_IN, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, ROOM_LIMITS } = model;
+
+// ── Built-in stages ─────────
+console.log('Built-in stages');
+check('four built-ins, in the mockup order',
+  BUILT_IN.map((s) => s.id).join() === 'festival,club,round,hall', BUILT_IN.map((s) => s.id).join());
+
+for (const s of BUILT_IN) {
+  const again = sanitizeStage(JSON.parse(JSON.stringify(s)));
+  check(`${s.id}: passes sanitizeStage unchanged`, isDeepStrictEqual(again, s));
+  const ids = s.items.map((i) => i.id);
+  check(`${s.id}: item ids are unique`, new Set(ids).size === ids.length);
+
+  const outside = [];
+  for (const it of s.items) {
+    for (const f of FIELDS[it.kind]) {
+      if (f.type !== 'range') continue;
+      const v = it[f.key];
+      if (typeof v !== 'number' || v < f.min || v > f.max) outside.push(`${it.id}.${f.key}=${v}`);
+    }
+  }
+  check(`${s.id}: every numeric field sits inside its slider range`, outside.length === 0, outside.join(' '));
+}
+
+const festival = BUILT_IN.find((s) => s.id === 'festival');
+// The card copy at mockup L703 names these counts; a preset that stops
+// matching its own description is a lie the user can read.
+for (const [kind, n] of [['laser', 8], ['heads', 18], ['strobe', 8], ['co2', 6]]) {
+  const got = fixtureCount(festival, kind);
+  check(`festival has ${n} ${kind}`, got === n, `got ${got}`);
+}
+
+// ── Cleaning ─────────
+console.log('\nCleaning what comes back from storage');
+for (const [label, v] of [['undefined', undefined], ['null', null], ["'x'", 'x'], ['42', 42], ['[]', []], ['{v:2}', { v: 2 }], ["{v:1,user:'x'}", { v: 1, user: 'x' }]]) {
+  const st = sanitizeStore(v);
+  check(`sanitizeStore(${label}) falls back to festival with no user stages`,
+    st.v === 1 && st.currentId === 'festival' && Array.isArray(st.user) && st.user.length === 0);
+}
+
+const dirty = sanitizeStage({
+  id: 'mine', name: 'x'.repeat(200),
+  room: { w: 1e9, d: 'wide', h: -4, z0: 5 },
+  items: [
+    { kind: 'heads', count: -5 },
+    { kind: 'laser', color: 'javascript:' },
+    { kind: 'nope', count: 3 },
+  ],
+});
+check('a hostile user stage still parses', dirty !== null);
+check('room.w 1e9 is clamped to the limit', dirty.room.w === ROOM_LIMITS.w[1], `w=${dirty.room.w}`);
+check('room.d "wide" and h -4 fall to limits', dirty.room.d === 58 && dirty.room.h === ROOM_LIMITS.h[0], `d=${dirty.room.d} h=${dirty.room.h}`);
+check('room.z0 above 0 is clamped to 0', dirty.room.z0 === 0);
+check('the unknown item kind is dropped', dirty.items.length === 2 && dirty.items.every((i) => DEF[i.kind]));
+check('count -5 is clamped to its minimum', dirty.items[0].count === 1, `count=${dirty.items[0].count}`);
+check('a non-hex colour is reset to the default', dirty.items[1].color === DEF.laser.color, dirty.items[1].color);
+check('names are cut to 40 (stage) characters', dirty.name.length === 40);
+check('a missing palette defaults to neon', dirty.pal === 'neon');
+
+const dupes = sanitizeStage({ id: 's', items: [{ kind: 'deck', id: 'a' }, { kind: 'booth', id: 'a' }] });
+check('duplicate item ids are re-issued', dupes.items[0].id !== dupes.items[1].id);
+
+const kept = sanitizeStore({ v: 1, currentId: 'mine', user: [{ id: 'mine', name: 'M', items: [] }, { id: 'festival', name: 'Clash', items: [] }] });
+check('a stored stage keeps its id and is selectable', kept.currentId === 'mine' && kept.user[0].id === 'mine');
+check('a stored stage cannot take a built-in id', kept.user.every((s) => !['festival', 'club', 'round', 'hall'].includes(s.id)));
+
+// ── Mirror ─────────
+console.log('\nMirror');
+const m = mirrorItem({ ...DEF.laser, id: 'laser-1', kind: 'laser', x: -12, yaw: -8, name: 'Truss laser outer L' }, new Set(['laser-1']));
+check('mirror negates x and yaw and swaps L for R', m.x === 12 && m.yaw === 8 && m.name === 'Truss laser outer R', `${m.x} ${m.yaw} ${m.name}`);
+check('mirror issues a fresh id and toggles flip', m.id !== 'laser-1' && m.flip === true);
+
+// ── Palettes ─────────
+console.log('\nPalettes');
+const HEX = /^#[0-9a-f]{6}$/;
+const a8 = palette.keyPalette('8A');
+check("keyPalette('8A') is three #rrggbb strings", Array.isArray(a8) && a8.length === 3 && a8.every((c) => HEX.test(c)), String(a8));
+for (const k of ['13A', '', '8C']) check(`keyPalette('${k}') is null`, palette.keyPalette(k) === null);
+
+function hueOf(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  if (d === 0) return 0;
+  const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return ((h / 6) % 1 + 1) % 1;
+}
+const step = ((hueOf(palette.keyPalette('9A')[0]) - hueOf(a8[0])) % 1 + 1) % 1;
+check('9A sits a twelfth of the circle from 8A', Math.abs(step - 1 / 12) < 0.01, step.toFixed(4));
+
+const one = palette.pickPalette({ key: null, album: ['#112233'], stagePal: 'neon' });
+check('a one-colour album pads by repeating', isDeepStrictEqual(one, ['#112233', '#112233', '#112233']));
+check('no key and no album uses the stage palette',
+  isDeepStrictEqual(palette.pickPalette({ key: null, album: null, stagePal: 'ice' }), palette.PALS.ice.c));
+check('a key wins over the album',
+  isDeepStrictEqual(palette.pickPalette({ key: '8A', album: ['#112233'], stagePal: 'neon' }), a8));
+
+cleanup();
+
+console.log(
+  failures === 0
+    ? '\nAll stage checks passed.\n'
+    : `\n${failures} stage check(s) FAILED.\n`,
+);
+process.exit(failures === 0 ? 0 : 1);

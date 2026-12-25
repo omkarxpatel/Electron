@@ -38,6 +38,7 @@
     "check:sink-volume": "node scripts/check-sink-volume.mjs",
     "check:tap": "node scripts/check-tap.mjs",
     "check:stems": "node scripts/check-stems.mjs",
+    "check:stage": "node scripts/check-stage.mjs",
     "notes": "node scripts/release-notes.mjs"
   },
   "dependencies": {
