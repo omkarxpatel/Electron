@@ -1,0 +1,724 @@
+/* ── Settings controls ──
+   The Controls board of the spaces design, in CSS. Every selector is scoped
+   under an .st- class so nothing here reaches the rest of the app, and so
+   App.css, which other work edits at the same time, never has to be.
+
+   Colour comes from the accent variables App.tsx sets on .app (--accent,
+   --accent-soft-bg, --accent-border), so the controls follow the palette and
+   its contrast floor. Danger #FCA5A5 / #DC4C4C is the only fixed hue.
+
+   The light accent for text on tinted fills is mixed from --accent rather
+   than taken from --accent-bright: that one is the palette's first stop, a
+   different hue on Sunset (pale yellow under a pink accent) and Aurora
+   (violet under cyan), which put picked labels in a colour that matched
+   nothing around them. */
+
+.st-group,
+.st-row,
+.st-switch,
+.st-seg,
+.st-btn,
+.st-confirm,
+.st-tiles,
+.st-swatches {
+  --st-accent-text: color-mix(in oklab, var(--accent) 65%, #fff);
+  --st-accent-light: color-mix(in oklab, var(--accent) 80%, #fff);
+  --st-on-accent: #08080b;
+}
+
+/* ── Focus ──
+   One visible 2 px ring for every control. :focus-visible, so a mouse click
+   leaves no ring behind. The slider draws its ring on the thumb instead. */
+
+.st-switch:focus-visible,
+.st-seg-option:focus-visible,
+.st-btn:focus-visible,
+.st-tile:focus-visible,
+.st-swatch:focus-visible {
+  outline: 2px solid var(--st-accent-light);
+  outline-offset: 2px;
+}
+
+/* ── Group ── */
+
+.st-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.st-group-title {
+  padding-left: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #8e97a3;
+}
+
+.st-group-card {
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.st-group-card > * + * {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.st-group-foot {
+  padding: 0 4px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #a3acb7;
+}
+
+/* ── Row ──
+   Wraps rather than squeezing: at the window's 640 px minimum a segmented
+   choice beside the text left the description a word wide, so the control
+   drops under the text once the text would fall below 200 px. */
+
+.st-row {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  padding: 14px 18px;
+  min-width: 0;
+}
+
+/* nowrap matters here and on .st-slider: a column flex container left on
+   `wrap` sized its height from the grid's one-column intrinsic size, and the
+   style tiles sat on 700 px of empty card. */
+.st-row[data-layout='stacked'] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  padding-bottom: 12px;
+}
+
+.st-row[data-clickable='true'] {
+  cursor: pointer;
+}
+
+.st-row-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.st-row-text[data-locked='true'] {
+  opacity: 0.55;
+}
+
+.st-row[data-layout='stacked'] .st-row-text {
+  flex: none;
+}
+
+.st-row-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: #ede7df;
+}
+
+.st-row-desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #a3acb7;
+}
+
+.st-row-meta {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--st-accent-text);
+}
+
+.st-row-control {
+  flex: none;
+  margin-left: auto;
+  max-width: 100%;
+}
+
+.st-row[data-layout='stacked'] .st-row-control {
+  margin-left: 0;
+}
+
+/* The search highlight. Drawn by a layer behind the row and faded by
+   opacity alone, so it still fades under Reduce Motion rather than snapping.
+   Keyed on the attribute's presence: the sheet may set it directly. */
+.st-row::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--accent-soft-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 600ms ease;
+}
+
+.st-row[data-highlighted]::after {
+  opacity: 1;
+  transition-duration: 200ms;
+}
+
+.st-group-card > .st-row:first-child::after {
+  border-top-left-radius: 13px;
+  border-top-right-radius: 13px;
+}
+
+.st-group-card > .st-row:last-child::after {
+  border-bottom-left-radius: 13px;
+  border-bottom-right-radius: 13px;
+}
+
+/* ── Switch ── */
+
+.st-switch {
+  position: relative;
+  flex: none;
+  display: block;
+  width: 40px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+/* The hairline is for Mono, whose accent is white: a white knob on a white
+   track was a shadow and nothing else. On a coloured accent it doesn't show. */
+.st-switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.14),
+    0 1px 3px rgba(0, 0, 0, 0.45);
+  transition: transform 160ms ease;
+}
+
+.st-switch[aria-checked='true'] {
+  background: var(--accent);
+}
+
+.st-switch[aria-checked='true'] .st-switch-knob {
+  transform: translateX(16px);
+}
+
+/* Hovering anywhere on a clickable row lights the switch too: the row is the
+   click target, so it should answer the pointer as one. */
+.st-switch[aria-checked='false']:not(:disabled):hover,
+.st-row[data-clickable='true']:hover .st-switch[aria-checked='false'] {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.st-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ── Slider ── */
+
+.st-slider {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 6px;
+  padding-bottom: 12px;
+}
+
+.st-slider-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.st-slider-head .st-row-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.st-value {
+  flex: none;
+  min-width: 52px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--st-accent-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+/* While dragging, the pill fills, so the number you are moving reads as the
+   live one. */
+.st-slider:has(.st-range:active:not(:disabled)) .st-value {
+  background: var(--accent);
+  color: var(--st-on-accent);
+}
+
+.st-range {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.st-range:focus-visible {
+  outline: none;
+}
+
+/* The fill ends under the thumb's centre, not at value% of the rail: the
+   thumb travels 9 px in from each end, so a plain percentage left the fill
+   short of the thumb at the low end and past it at the high end.
+   --st-frac is (value - min) / (max - min), set inline. */
+.st-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background:
+    linear-gradient(90deg, color-mix(in oklab, var(--accent) 72%, #000), var(--accent)) 0 0 /
+      calc(9px + (100% - 18px) * var(--st-frac, 0)) 100% no-repeat,
+    rgba(255, 255, 255, 0.1);
+}
+
+/* box-sizing is spelled out: `*` in index.css does not reach pseudo-elements,
+   and a content-box thumb with a 3 px border drew 24 px wide. Scaled rather
+   than resized while dragging, so its travel, and the value under the
+   pointer, does not shift. */
+.st-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: #fff;
+  border: 3px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.st-range:not(:disabled):active::-webkit-slider-thumb {
+  transform: scale(1.22);
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--accent) 22%, transparent),
+    0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.st-range:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--st-accent-light);
+  outline-offset: 2px;
+}
+
+.st-slider-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #79828e;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Off for this style: the track dims and goes grey, and it takes no input. */
+.st-slider[data-disabled='true'] .st-range {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.st-slider[data-disabled='true'] .st-range::-webkit-slider-runnable-track {
+  background:
+    linear-gradient(#79828e, #79828e) 0 0 / calc(9px + (100% - 18px) * var(--st-frac, 0)) 100%
+      no-repeat,
+    rgba(255, 255, 255, 0.1);
+}
+
+.st-slider[data-disabled='true'] .st-range::-webkit-slider-thumb {
+  border-color: #79828e;
+}
+
+.st-slider[data-disabled='true'] .st-value {
+  background: rgba(255, 255, 255, 0.06);
+  color: #8e97a3;
+}
+
+/* ── Segmented ── */
+
+.st-seg {
+  display: flex;
+  max-width: 100%;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.st-seg-option {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #a3acb7;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.st-seg-option:hover {
+  color: #ede7df;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.st-seg-option[aria-checked='true'] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--st-accent-text);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+/* ── Buttons ── */
+
+.st-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #ede7df;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.st-btn[data-icon='true'] {
+  width: 32px;
+  padding: 0;
+  color: #c9cfd6;
+}
+
+.st-btn-secondary {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+.st-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.st-btn-primary {
+  background: var(--accent);
+  color: var(--st-on-accent);
+  font-weight: 600;
+}
+
+.st-btn-primary:hover {
+  background: color-mix(in oklab, var(--accent) 88%, #fff);
+}
+
+.st-btn-danger {
+  border-color: rgba(252, 165, 165, 0.4);
+  color: #fca5a5;
+}
+
+.st-btn-danger:hover {
+  background: rgba(220, 76, 76, 0.14);
+}
+
+.st-btn-danger-armed {
+  background: #dc4c4c;
+  color: #fff;
+  font-weight: 600;
+}
+
+.st-btn-danger-armed:hover {
+  background: color-mix(in oklab, #dc4c4c 88%, #fff);
+}
+
+/* Busy: dimmed and inert to the pointer, but still focusable — see
+   SettingButton for why it is not `disabled`. */
+.st-btn[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+  pointer-events: none;
+}
+
+.st-confirm {
+  display: flex;
+  gap: 8px;
+}
+
+/* ── Style tiles ── */
+
+/* Column minimums are measured, not picked: the widest label set bold (as
+   when picked) is "Spectrum" at 58 px, plus 12 px padding and 4 px border.
+   At the mockup's seven columns it and "Particles" were cut to an ellipsis. */
+.st-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  gap: 8px;
+}
+
+.st-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px;
+  border: 2px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  background: transparent;
+  color: #c9cfd6;
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.st-tile:hover {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.st-tile[aria-checked='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--st-accent-text);
+  font-weight: 600;
+}
+
+.st-tile-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Thumbnails from the Settings mockup, in the accent. A sketch of each
+   style's shape, not a render of it. */
+.st-tile-preview {
+  display: block;
+  height: 40px;
+  border-radius: 7px;
+  background-color: #0b0f16;
+}
+
+.st-tile-preview[data-preview='spectrum'] {
+  background-image: linear-gradient(0deg, var(--accent) 30%, transparent 30%);
+}
+
+.st-tile-preview[data-preview='ribbon'] {
+  background-image: linear-gradient(
+    180deg,
+    transparent 35%,
+    var(--accent) 35% 60%,
+    transparent 60%
+  );
+}
+
+.st-tile-preview[data-preview='radial'] {
+  background-image: radial-gradient(
+    circle,
+    transparent 35%,
+    var(--accent) 36% 46%,
+    transparent 47%
+  );
+}
+
+.st-tile-preview[data-preview='mirror'] {
+  background-image: linear-gradient(
+    180deg,
+    transparent 25%,
+    var(--accent) 25% 75%,
+    transparent 75%
+  );
+}
+
+.st-tile-preview[data-preview='bars'] {
+  background-image: repeating-linear-gradient(
+    90deg,
+    var(--accent) 0 3px,
+    transparent 3px 6px
+  );
+}
+
+.st-tile-preview[data-preview='line'] {
+  background-image: linear-gradient(
+    180deg,
+    transparent 48%,
+    var(--accent) 48% 54%,
+    transparent 54%
+  );
+}
+
+.st-tile-preview[data-preview='filled'] {
+  background-image: linear-gradient(0deg, var(--accent) 45%, transparent 45%);
+}
+
+.st-tile-preview[data-preview='particles'] {
+  background-image:
+    radial-gradient(circle at 30% 50%, var(--st-accent-light) 0 3px, transparent 4px),
+    radial-gradient(circle at 70% 40%, var(--accent) 0 4px, transparent 5px),
+    radial-gradient(circle at 55% 70%, var(--st-accent-light) 0 2px, transparent 3px);
+}
+
+.st-tile-preview[data-preview='silk'] {
+  background-image: linear-gradient(
+    160deg,
+    transparent 30%,
+    color-mix(in srgb, var(--accent) 80%, transparent) 50%,
+    transparent 70%
+  );
+}
+
+.st-tile-preview[data-preview='lissajous'] {
+  background-image: radial-gradient(
+    ellipse,
+    transparent 40%,
+    var(--accent) 42% 48%,
+    transparent 50%
+  );
+}
+
+.st-tile-preview[data-preview='crystal'] {
+  background-image: radial-gradient(circle, var(--st-accent-light) 0 20%, transparent 50%);
+}
+
+.st-tile-preview[data-preview='ripples'] {
+  background-image: radial-gradient(
+    circle,
+    transparent 20%,
+    var(--accent) 22% 26%,
+    transparent 28% 40%,
+    var(--accent) 42% 45%,
+    transparent 47%
+  );
+}
+
+.st-tile-preview[data-preview='expanse'] {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 20%, transparent),
+    var(--accent),
+    color-mix(in srgb, var(--accent) 20%, transparent)
+  );
+}
+
+.st-tile-preview[data-preview='nova'] {
+  background-image: radial-gradient(
+    circle,
+    #fff 0 6%,
+    var(--accent) 10% 25%,
+    transparent 50%
+  );
+}
+
+/* ── Palette swatches ── */
+
+/* "Cyberpunk" picked is 63 px wide, plus the swatch's 8 px of padding; the
+   mockup's nine columns cut it to an ellipsis. */
+.st-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 4px 2px;
+}
+
+/* The padding keeps the focus ring clear of the picked ring. Without it the
+   button and its bar were the same width, so the two outlines crossed over
+   the bar of the picked palette, which is the one that has focus. */
+.st-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #a3acb7;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.st-swatch-bar {
+  display: block;
+  width: 100%;
+  height: 30px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  transition: outline-color 120ms ease;
+}
+
+/* The picked ring is an outline with an offset, so the gap between bar and
+   ring is whatever is behind it rather than a guessed background colour. */
+.st-swatch[aria-checked='true'] .st-swatch-bar {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.st-swatch:hover .st-swatch-bar {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+}
+
+.st-swatch[aria-checked='true'] {
+  color: var(--st-accent-text);
+  font-weight: 600;
+}
+
+.st-swatch-label {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ── Reduce Motion ──
+   Fades only. The highlight's opacity fade stays; every other transition
+   goes, so the switch knob jumps and the thumb grows without moving. */
+
+@media (prefers-reduced-motion: reduce) {
+  .st-switch,
+  .st-switch-knob,
+  .st-value,
+  .st-seg-option,
+  .st-tile,
+  .st-swatch-bar,
+  .st-range::-webkit-slider-thumb {
+    transition: none;
+  }
+
+  .st-btn {
+    transition: opacity 120ms ease;
+  }
+}
