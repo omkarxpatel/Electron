@@ -81,3 +81,13 @@ export type FieldSpec = { key: string; label: string } & (
   | { type: 'color' }
   | { type: 'text' }
 );
+
+// ── Live audio ─────────
+/** One frame of what the music is doing, each from 0 to 1. */
+export interface Features {
+  kick: number;
+  bass: number;
+  hats: number;
+  vocals: number;
+  level: number;
+}

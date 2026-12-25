@@ -47,6 +47,8 @@ async function loadModules() {
       'src/stage/types.ts',
       'src/stage/model.ts',
       'src/stage/palette.ts',
+      'src/stage/features.ts',
+      'src/stage/beatClock.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -58,7 +60,9 @@ async function loadModules() {
   );
   const model = await import(pathToFileURL(join(out, 'stage/model.js')).href);
   const palette = await import(pathToFileURL(join(out, 'stage/palette.js')).href);
-  return { model, palette, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const features = await import(pathToFileURL(join(out, 'stage/features.js')).href);
+  const beatClock = await import(pathToFileURL(join(out, 'stage/beatClock.js')).href);
+  return { model, palette, features, beatClock, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -68,7 +72,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, cleanup } = mods;
+const { model, palette, features, beatClock, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -205,6 +209,86 @@ check('no key and no album uses the stage palette',
   isDeepStrictEqual(palette.pickPalette({ key: null, album: null, stagePal: 'ice' }), palette.PALS.ice.c));
 check('a key wins over the album',
   isDeepStrictEqual(palette.pickPalette({ key: '8A', album: ['#112233'], stagePal: 'neon' }), a8));
+
+// ── Features ─────────
+console.log('\nFeatures');
+const SR = 48000, FFT = 4096, NB = FFT / 2, BIN_HZ = SR / FFT, FPS = 60;
+const bins = (fn) => Float32Array.from({ length: NB }, (_, k) => fn(k * BIN_HZ));
+// Pink-ish: -20 dBFS at 100 Hz falling 3 dB per octave, never below -90.
+const pink = (peakDb) => bins((f) => Math.max(-90, peakDb - 3 * Math.log2(Math.max(f, 20) / 100)));
+const flat = (db) => bins(() => db);
+function run(fn, seconds, st = features.createFeatureState(), t0 = 0) {
+  let r, t = t0;
+  for (let i = 0; i < seconds * FPS; i++, t += 1 / FPS) r = features.computeFeatures(st, fn(i, t), SR, FFT, t);
+  return { r, st, t };
+}
+
+const loud = run(() => pink(-20), 10);
+check('pink full-band bins at -20 dBFS give level > 0.6', loud.r.features.level > 0.6, loud.r.features.level.toFixed(3));
+const quiet = run(() => pink(-50), 20, loud.st, loud.t);
+check('the same bins 30 dB quieter, after 20 s, read within 0.1 of the loud case (AGC)',
+  Math.abs(quiet.r.features.level - loud.r.features.level) < 0.1,
+  `${quiet.r.features.level.toFixed(3)} vs ${loud.r.features.level.toFixed(3)}`);
+check('the spectrum is 32 values from 0 to 1',
+  loud.r.spectrum.length === features.SPECTRUM_BANDS && features.SPECTRUM_BANDS === 32
+  && loud.r.spectrum.every((v) => v >= 0 && v <= 1));
+const hushed = run(() => flat(-90), 10);
+const worst = Math.max(...Object.values(hushed.r.features));
+check('bins at -90 dBFS for 10 s leave every feature under 0.02 (the gate)', worst < 0.02, worst.toFixed(4));
+check('the gated spectrum is 0', hushed.r.spectrum.every((v) => v < 0.02));
+
+// A 60 Hz burst: bins from 47 to 82 Hz at -10 dBFS for one frame every 0.5 s.
+const burst = (i) => bins((f) => (i % 30 === 0 && f > 45 && f < 85 ? -10 : -60));
+const kst = features.createFeatureState();
+let kickOn = [], kickAfter = [];
+{
+  let t = 0;
+  for (let i = 0; i < 6 * FPS; i++, t += 1 / FPS) {
+    const r = features.computeFeatures(kst, burst(i), SR, FFT, t);
+    if (i >= 30 && i % 30 === 0) kickOn.push(r.features.kick);
+    if (i >= 30 && i % 30 === 2) kickAfter.push(r.features.kick);
+  }
+}
+check('a 60 Hz burst gives kick > 0.5 on burst frames', Math.min(...kickOn) > 0.5, Math.min(...kickOn).toFixed(3));
+check('and kick < 0.2 two frames later', Math.max(...kickAfter) < 0.2, Math.max(...kickAfter).toFixed(3));
+
+// ── Beat clock ─────────
+console.log('\nBeat clock');
+const { createBeatClock, stepBeatClock } = beatClock;
+const wrap = (x) => x - Math.round(x);
+/** Click train at `bpm`, first click `lateBeats` after t=0, stepped at 60 fps. */
+function drive(seconds, bpm, givenBpm, lateBeats = 0, clicks = true, st = createBeatClock(), t0 = 0) {
+  const period = 60 / bpm, trace = [];
+  let t = t0, out;
+  for (let i = 0; i < seconds * FPS; i++, t += 1 / FPS) {
+    const k = (t - lateBeats * period) / period, prev = (t - 1 / FPS - lateBeats * period) / period;
+    const click = clicks && k >= 0 && Math.floor(k) !== Math.floor(prev);
+    out = stepBeatClock(st, t, click ? 1 : 0, givenBpm);
+    trace.push({ t, ...out, err: wrap(out.beat - k) });
+  }
+  return { st, out, trace, t };
+}
+const BEAT_S = 60 / 124;
+const onTime = drive(8 * BEAT_S + 0.1, 124, 124);
+check('124 BPM click train: phase error under 0.05 beat after 8 beats',
+  Math.abs(onTime.trace.at(-1).err) < 0.05, onTime.trace.at(-1).err.toFixed(4));
+check('and it reports locked', onTime.out.locked === true);
+const late = drive(16 * BEAT_S + 0.1, 124, 124, 0.3);
+check('the same train started 0.3 beat late converges under 0.05 within 16 beats',
+  Math.abs(late.trace.at(-1).err) < 0.05, late.trace.at(-1).err.toFixed(4));
+const before = onTime.out.beat;
+const gap = drive(2, 124, 124, 0, false, onTime.st, onTime.t);
+check('a 2 s gap with no kicks advances beat by 124/60 x 2 within 1%',
+  Math.abs((gap.out.beat - before) / (124 / 30) - 1) < 0.01, (gap.out.beat - before).toFixed(4));
+const sw1 = drive(6, 124, 124);
+const sw2 = drive(6, 124, 128, 0, true, sw1.st, sw1.t);
+const beats = [...sw1.trace, ...sw2.trace].map((x) => x.beat);
+check('beat never decreases over a 124 to 128 BPM switch', beats.every((b, i) => i === 0 || b >= beats[i - 1]));
+check('and the reported bpm follows the switch', sw2.out.bpm === 128);
+const none = drive(5, 124, null);
+check('with bpm null throughout the reported bpm is 120', none.out.bpm === 120, String(none.out.bpm));
+const quietClock = stepBeatClock(createBeatClock(), 0, 0, 124);
+check('a fresh clock is not locked and reports no onset', quietClock.locked === false && quietClock.onset === false);
 
 cleanup();
 
