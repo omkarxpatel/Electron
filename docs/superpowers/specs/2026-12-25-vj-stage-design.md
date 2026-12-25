@@ -197,7 +197,7 @@ here too so the stage works with AI Enhance off.
 
 **Beat clock**, in the Stage window: a phase-locked loop. The predicted beat is
 nudged toward kick onsets that land within ±25% of a beat of it, by 15% of the
-error each time. With no onsets it freewheels at the last tempo. It never runs
+error each time. Until it is locked (at least 4 matched onsets in the last 8 beats), an onset outside the window re-phases the clock by its full error, once. This is acquisition: a clock that starts a third of a beat off would otherwise never see an onset inside its window. With no onsets it freewheels at the last tempo. It never runs
 backwards, and the beat count only increases. A bar is 4 beats. The true downbeat
 is unknown in Phase 1, so bars count from the lock.
 
