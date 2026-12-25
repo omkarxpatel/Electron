@@ -142,6 +142,37 @@ is `visible`, capped at 60 fps. A covered Stage window still draws: the same
 occlusion blindness described in CLAUDE.md, with no helper yet. This is accepted
 for Phase 1 because the window is opened on purpose, for a show.
 
+**D10. Hardware-ready: one fixture frame, many outputs.** Omkar asked, while
+Phase 1 was being built, that hardware can be connected later with additions
+rather than rewrites. So the show is computed once, per frame, into a
+**`FixtureFrame`**, a plain data snapshot of what every fixture should be doing.
+The 3D preview draws only from that frame. It never reads lanes, cues or
+features for anything a real fixture would do. A DMX or laser output added later
+is one more consumer of the same frame, through the same `ShowOutput` interface
+the preview uses. The frame's units are what hardware speaks:
+
+| Fixture | State per unit |
+|---|---|
+| Laser | a list of beams: `pan` and `tilt` in degrees in the fixture's own frame, linear RGB from 0 to 1, `dimmer` from 0 to 1 |
+| Moving heads | `pan`, `tilt`, `zoom` in degrees, RGB, `dimmer` |
+| Light tubes | RGB per pixel, 16 pixels per tube |
+| Strobes and blinders | `dimmer`, RGB |
+| CO2, flames, sparks | `firing` (a request, not a command) and the seconds since the last fire began |
+| Screens | content id, `dimmer`, palette, edge colour |
+
+The rules that make this hold:
+- **Item ids are stable.** They are kept with the stage and never re-issued
+  except to fix duplicates. A hardware patch maps an item id to DMX addresses.
+- **Geometry is pure too.** Where a beam starts and points in the room, and
+  whether it dips below 3 m over a crowd area, live in the same import-free
+  module. A laser output can blank audience-scanning beams with the same maths
+  the Safety zone toggle draws.
+- **Effects are requests.** `firing` is what the show wants. A hardware phase must
+  add an arming step and interlocks before any real CO2, flame or spark machine
+  acts on it. The preview needs neither.
+- **The strobe cap (D8) is asserted on the fixture frame itself**, the thing
+  hardware would receive, not only on the cue maths.
+
 ## How the live show works
 
 **Features**, in the main window, from the visual analysers (`visualAnalyserL/R`).
@@ -189,6 +220,10 @@ Effects:
 - Flames fire every bar for the first 8 bars of the first drop of a track.
 - Sparks fire for the first 8 bars of later drops.
 - Blackout overrides everything, and Blinder overrides everything but Blackout.
+
+**Fixtures**: lanes, features, beat and palette go through `computeFixtures` into
+the `FixtureFrame` (D10). The fixture behaviour is the mockup's: patterns, colour
+modes, drivers and movement, mockup L942–L1099, minus the drawing.
 
 **Palette**: from the live key when AI Enhance reports one (the mockup's Camelot
 mapping, `keyInfo` and `songPal`). Otherwise from the album palette the main

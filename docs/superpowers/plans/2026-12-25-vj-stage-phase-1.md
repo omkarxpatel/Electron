@@ -4,7 +4,7 @@
 
 **Goal:** A separate Stage window that shows a 3D stage from the crowd, builds and saves stage designs, and runs a light show that follows the music playing in the app.
 
-**Architecture:** Pure, import-free show logic under `src/stage/` (model, features, beat clock, sections, director, palette), checked by `npm run check:stage`. A three.js scene ported from the approved mockup. A third Vite entry, `stage.html`, in its own `BrowserWindow`, fed with audio features from the main window over a `MessageChannelMain` port pair.
+**Architecture:** Pure, import-free show logic under `src/stage/` (model, features, beat clock, sections, director, palette), checked by `npm run check:stage`. The show is computed into a hardware-neutral `FixtureFrame` (pure, checked); the three.js scene ported from the approved mockup is one consumer of it, and a later DMX or laser output is another (spec D10). A third Vite entry, `stage.html`, in its own `BrowserWindow`, fed with audio features from the main window over a `MessageChannelMain` port pair.
 
 **Tech Stack:** Electron 33, React 19, Vite 6, TypeScript 5.7, three 0.188 (new), esbuild (already a dependency of Vite) for the stubbed-electron check.
 
@@ -18,7 +18,7 @@
 - Modules listed in `check:stage` are import-free: `import type` only. A value import makes them fail under plain node.
 - Comments explain why and name the failure they prevent. Section dividers are `// ── Name ─────────`. Constants carry units: `_MS`, `_S`, `_HZ`, `_DB`, `_BEATS`. State uses discriminated unions (`kind: '...'`), not booleans.
 - User-facing copy comes from the mockup word for word where the mockup has it. Plain sentences, sentence case.
-- `src/App.tsx` is being rewritten by another session. Touch it only where Task 6 says: one import and one hook call.
+- `src/App.tsx` is being rewritten by another session. Touch it only where Task 7 says: one import and one hook call.
 - New dependencies: `three@0.188.0` and `@types/three` (matching minor) only.
 - Strobes: at most 3 flashes per second unless Full-speed strobes is on (spec D8).
 - Verification commands, run from the worktree: `npm run typecheck`, `npm run check:stage`.
@@ -26,11 +26,11 @@
 
 ## Review Focus
 
-1. **Main window minimized or hidden to the menu bar while the stage is on a projector.** The stage must keep moving. Covered by the throttle-hold assertions in Task 4 and the end-to-end run in Task 8.
+1. **Main window minimized or hidden to the menu bar while the stage is on a projector.** The stage must keep moving. Covered by the throttle-hold assertions in Task 4 and the end-to-end run in Task 9.
 2. **Either window reloads (⌘R, or a crash and reload).** The feed reconnects without reopening anything. Covered by Task 4's assertion that ports are re-sent after each window's `did-finish-load`.
 3. **Corrupt, old or hand-edited `av.stage.v1`.** The window opens on the festival stage and never crashes, and wildly out-of-range numbers come back clamped. Covered by Task 1's `sanitizeStore` fuzz cases.
 4. **Music paused, or a silent input with a noise floor.** Idle look: no strobes, no CO2 or flames firing on noise. Covered by Task 2's gate case and Task 3's idle case.
-5. **Fast music**, such as 174 BPM drum and bass, with 16th-note strobes. Still at most 3 flashes per second. Covered by Task 3's strobe-cap sweep.
+5. **Fast music**, such as 174 BPM drum and bass, with 16th-note strobes. Still at most 3 flashes per second. Covered by Task 3's strobe-cap sweep and, on what hardware would receive, Task 5's fixture-level cap.
 
 ---
 
@@ -195,7 +195,7 @@
   - `onFeedPort(cb: (port: MessagePort) => void): () => void`. It accepts only `MessageEvent`s with `ev.source === window`, `ev.data === 'av:stage-port'` and one port.
   - `connectFeed(onMessage: (m: FeedMessage) => void): () => void`. It uses `onFeedPort` and replaces the old port when a new one arrives.
 - Menu: in the Window submenu, when `!isPackagedBuild()`, add a separator and then `{ label: 'Stage', accelerator: 'CmdOrCtrl+Shift+L', click: openStageWindow }`.
-- Placeholder `StageApp`: shows "Stage" and a line counting the feed messages received per second. Task 6 replaces it.
+- Placeholder `StageApp`: shows "Stage" and a line counting the feed messages received per second. Task 7 replaces it.
 
 - [ ] **Step 1: Add the stubbed-electron cases to `check-stage.mjs`**, following `scripts/check-notch.mjs`: bundle `electron/stageWindow.ts` with esbuild and alias `electron` to a stub that records windows, `postMessage` calls, IPC handlers and throttling.
   - Calling `openStageWindow()` twice creates one window and focuses it the second time.
@@ -208,56 +208,108 @@
 - [ ] **Step 4: Run `npm run check:stage`, `npm run typecheck` and `npx vite build`.** Expected: PASS, clean, and `dist/stage.html` exists. Also run `npm run check:notch` to prove the notch is untouched.
 - [ ] **Step 5: Commit**: `v2.0.0 -- Open a Stage window from the Window menu in dev, and link it to the main window`.
 
-### Task 5: The 3D scene
+### Task 5: The fixture frame (what hardware would receive)
+
+**Files:**
+- Create: `src/stage/fixtures.ts` (import-free, in `check:stage`)
+- Modify: `src/stage/types.ts`, `scripts/check-stage.mjs`
+
+**Interfaces:**
+- Consumes: `Stage`, `StageItem`, `Features`, `Lanes`, `Toggles` (types). `fixtures.ts` must stay import-free, so it copies none of `palette.ts`'s values: the palette arrives as an argument.
+- Produces, in `types.ts` (add), per spec D10:
+  - `Rgb { r: number; g: number; b: number }`: linear, from 0 to 1.
+  - `BeamState { pan: number; tilt: number; color: Rgb; dimmer: number }`: degrees, in the fixture's own frame. `pan` turns about its vertical axis from straight ahead, toward the crowd (+z) before the item's `yaw`. `tilt` is up from horizontal.
+  - `FixtureState`, a union:
+    - `{ kind: 'laser'; id: string; beams: BeamState[] }`
+    - `{ kind: 'heads'; id: string; heads: (BeamState & { zoom: number })[] }`
+    - `{ kind: 'tubes'; id: string; tubes: Rgb[][] }`
+    - `{ kind: 'strobe' | 'blinder'; id: string; units: { dimmer: number; color: Rgb }[] }`
+    - `{ kind: 'co2' | 'flame' | 'spark'; id: string; units: { firing: boolean; ageS: number | null }[] }`
+    - `{ kind: 'screen'; id: string; content: string; dimmer: number; palette: [Rgb, Rgb, Rgb]; edge: Rgb | null }`
+  - `FixtureFrame { tS: number; beat: number; haze: number; fixtures: FixtureState[] }`. `fixtures` is in `stage.items` order, with structure items (deck, booth, barrier, truss, crowd, speaker, sub) left out.
+  - `ShowOutput { send(frame: FixtureFrame, stage: Stage): void; dispose(): void }`: the seam a hardware output implements later.
+- Produces, in `fixtures.ts`:
+  - `PIXELS_PER_TUBE = 16`
+  - `computeFixtures(stage: Stage, i: { tS: number; beat: number; bpm: number; features: Features; lanes: Lanes; palette: [string, string, string]; toggles: Toggles }, reuse?: FixtureFrame): FixtureFrame`. This is the decision half of the mockup's fixture logic (L942–L1099: `drive`, `doLaser`, `doHeads`, `doTubes`, `doStrobe`, `doFx`, `doScreen`): patterns, colour modes, drivers, movement, intensities, blackout, blinder and freeze. It leaves out every three.js write. With `reuse` it refills that frame in place, so 60 fps allocates nothing.
+  - `beamWorld(item: StageItem, unit: number, b: BeamState): { origin: [number, number, number]; dir: [number, number, number] }`: ported from mockup `rowPos` plus `dirOf`, including `flip`.
+  - `audienceZones(stage: Stage): { x0: number; x1: number; z0: number; z1: number }[]`: from crowd items, as the mockup's `ZONES`.
+  - `beamInZone(stage: Stage, origin, dir, lengthM: number): boolean`: from the mockup's `inZone`, with `H = 3` m.
+  - `rayLength(room: Room, origin, dir): number`: from the mockup's `rayLen`.
+
+- [ ] **Step 1: Add the failing cases.** Frames come from the real `stepDirector` lanes.
+  - **Determinism:** the same inputs give deep-equal frames, and `reuse` gives a frame deep-equal to a fresh one.
+  - **Blackout:** every `dimmer` is 0 and every `firing` is false.
+  - **Fixture-level strobe cap (spec D8):**
+    - Sample the festival's strobe units' `dimmer` at 240 Hz for 4 s at 174 BPM, during a drop whose strobe lane carries a `16th` cue.
+    - Rising edges through 0.5 must number at most 3 in every 1 s window.
+    - With `fullStrobe` they must exceed 3.
+  - **Pyro:**
+    - Idle lanes mean no `firing` anywhere.
+    - A drop's first beat has the CO2 units `firing`, and they are not firing 1.5 s later.
+    - `ageS` is `null` once more than 2.5 s have passed.
+  - **Shape:**
+    - festival yields 8 `laser` states, and the counts of its `heads` and `strobe` units match `fixtureCount`;
+    - every `tubes` entry has `PIXELS_PER_TUBE` pixels;
+    - heads `pan` stays in [-270, 270] and `tilt` in [-135, 135] over 10 s of `ballyhoo`.
+  - **Geometry:**
+    - `beamWorld` of an unrotated laser at (0, 10, -15) with `pan 0, tilt 0` points along +z;
+    - with `yaw 90` it points along the mirror-consistent axis the mockup gives;
+    - a laser at y = 2 with tilt -20° over a crowd is `beamInZone`, and the same laser at tilt +20° is not.
+- [ ] **Step 2: Run `npm run check:stage`.** Expected: the new cases FAIL.
+- [ ] **Step 3: Implement `fixtures.ts`.** Keep the mockup's maths and constants.
+- [ ] **Step 4: Run `npm run check:stage` and `npm run typecheck`.** Expected: PASS.
+- [ ] **Step 5: Commit**: `v2.0.0 -- Compute every fixture's state as plain data that hardware could take`.
+
+### Task 6: The 3D scene, drawn from the fixture frame
 
 **Files:**
 - Create:
   - `src/stage/scene/index.ts`: `createStageScene`, frame and camera. Ports the mockup's Renderer, Frame and Camera sections, L815–L880, L1163–L1226.
   - `src/stage/scene/beams.ts`: beam `ShaderMaterial`, instanced meshes, `putBeam`, `finish`. From L815–L880 and L942–L975.
   - `src/stage/scene/rig.ts`: static geometry, ported from `syncStatic` at L880–L942.
-  - `src/stage/scene/fixtures.ts`: lasers, heads, tubes, strobes and blinders, CO2, flames, sparks, and the safety zone. From L975–L1099.
+  - `src/stage/scene/draw.ts`: draws each `FixtureState`: beams from `beamWorld` and `rayLength`, flares, tube pixels, strobe and blinder flashes, CO2 / flame / spark particles from `ageS` (mockup analytic effects), and the safety zone outline. This is the drawing half of mockup L975–L1099.
   - `src/stage/scene/screens.ts`: canvas textures and every `CONTENTS` mode. From L1099–L1147.
   - `src/stage/scene/crowd.ts`: from L1147–L1163.
   - `src/stage/scene/views.ts`: `viewsFor` (L1190–L1203).
 - Modify: `package.json` (add `three`, `@types/three`)
 
 **Interfaces:**
-- Consumes: `Stage`, `ViewId`, `Lanes`, `Toggles`, `Features` from `types.ts`, and `PALS` from `palette.ts`.
+- Consumes: `Stage`, `ViewId`, `Toggles`, `Features`, `FixtureFrame` from `types.ts`, and `beamWorld`, `rayLength`, `beamInZone`, `audienceZones` from `fixtures.ts`. The scene reads **no** lanes or cues: anything a real fixture does comes from the `FixtureFrame` (spec D10).
 - Produces, in `scene/index.ts`:
-  - `ShowFrame { tS: number; beat: number; bpm: number; features: Features; spectrum: number[]; lanes: Lanes; palette: [string, string, string]; section: SectionId | 'idle' }`
   - `createStageScene(canvas: HTMLCanvasElement): StageScene`. Its methods:
     - `setStage(s: Stage): void`
     - `setView(id: ViewId, instant?: boolean): void`
     - `views(): { id: ViewId; name: string }[]`
-    - `render(f: ShowFrame, t: Toggles, dtS: number): void`
+    - `render(f: FixtureFrame, v: { features: Features; spectrum: number[]; palette: [string, string, string]; toggles: Toggles }, dtS: number): void`
     - `resize(w: number, h: number, dpr: number): void`
     - `look(dxPx: number, dyPx: number): void`
     - `resetLook(): void`
     - `safety(): { inZone: number; total: number }`
     - `setTrackText(title: string, artist: string): void`
     - `dispose(): void`
-  - The scene draws the `title` and `album` screen content from `setTrackText`. `spectrum` content uses `f.spectrum`.
-  - Set colour management as in spec D5, and set the device pixel ratio to at most 2.
+  - `v` only feeds what is not a fixture: screen content (`spectrum`, `wave`), the deck-lip strip, haze tint and fog, and the safety outline toggle.
+  - The scene draws the `title` and `album` screen content from `setTrackText`.
+  - Set colour management as in spec D5, and the device pixel ratio to at most 2.
 
-- [ ] **Step 1: Build a scratchpad browser harness** (memory recipe), not committed. It mounts `createStageScene` on a 1280×720 canvas. It feeds `ShowFrame`s made with the real `stepDirector` for a `drop` at `dropIndex 0` and a `build`, with features oscillating on a 124 BPM beat, and exposes `window.__shot(stageId, view, section)`.
+- [ ] **Step 1: Build a scratchpad browser harness** (memory recipe), not committed. It mounts `createStageScene` on a 1280×720 canvas. It feeds frames made by the real `stepDirector` then `computeFixtures`, for a `drop` at `dropIndex 0` and a `build`, with features oscillating on a 124 BPM beat. It exposes `window.__shot(stageId, view, section)`.
 - [ ] **Step 2: Install the dependencies**: `npm install three@0.188.0 @types/three@~0.188.0`.
-- [ ] **Step 3: Port the scene modules.** The mockup is untyped. Keep its maths and constants and add types. Keep its per-frame allocations at zero, since it preallocates. Write the instance arrays directly.
+- [ ] **Step 3: Port the scene modules.** The mockup is untyped, so keep its maths and constants and add types. It preallocates, so keep per-frame allocations at zero, and write the instance arrays directly.
 - [ ] **Step 4: Run the harness and photograph the stages.**
-  - Shots: every built-in at `floor`, `front`, `booth` and `balcony` × `drop` and `build`. That's 32 PNGs, saved under `.../scratchpad/stage-shots/task5/`.
+  - Shots: every built-in at `floor`, `front`, `booth` and `balcony` × `drop` and `build`. That's 32 PNGs, under `.../scratchpad/stage-shots/task6/`.
   - Compare against `.../scratchpad/shots/v-*.png` and `gallery.png`. Beams must be visible end-on (the perpendicular-view projection), cones lit, crowd silhouettes present, and the screens showing content.
   - The run needs zero console errors and zero WebGL warnings.
-  - Report the mean `render()` time for festival `floor` `drop` over 300 frames, and flag it if it's over 8 ms.
+  - Report the mean of `computeFixtures` + `render()` for festival `floor` `drop` over 300 frames, and flag it if it's over 8 ms.
 - [ ] **Step 5: Run `npm run typecheck` and `npx vite build`.** Expected: clean, and the `index` chunk does not contain three. Check with `grep -L "WebGLRenderer" dist/assets/index-*.js`.
-- [ ] **Step 6: Commit**: `v2.0.0 -- Draw the stage in three.js, ported from the mockup`.
+- [ ] **Step 6: Commit**: `v2.0.0 -- Draw the stage in three.js from the fixture frame, ported from the mockup`.
 
-### Task 6: The live show and the main window's feed
+### Task 7: The live show and the main window's feed
 
 **Files:**
 - Create: `src/stage/useStageFeed.ts` (runs in the main window), `src/stage/useLiveShow.ts`, `src/stage/StageView.tsx`
 - Modify: `src/stage/StageApp.tsx`, `src/stage/stage.css`, `src/App.tsx` (one import, one hook call)
 
 **Interfaces:**
-- Consumes: Tasks 2–5.
+- Consumes: Tasks 2–6.
 - Produces, in `useStageFeed.ts`:
   - `useStageFeed(i: { visualAnalyserL: AnalyserNode | null; visualAnalyserR: AnalyserNode | null; onsetTapRef: React.RefObject<OnsetTap | null>; aiStatusRef: React.RefObject<AiEnhancerStatus | null>; track: { id: string | null; title: string; artist: string; isPlaying: boolean } | null; albumPalette: Palette | null }): void`
   - It holds no timer until a port arrives through `onFeedPort`. Then:
@@ -267,9 +319,9 @@
   - It drops the port and timer on `window.api.stage.onClosed` and on unmount.
 - In `App.tsx`: call `useStageFeed` next to the other engine consumers, with `heard.playback` mapped to `track` and `albumPalette`. No other edits.
 - Produces, in `useLiveShow.ts`:
-  - `useLiveShow(scene: StageScene | null, toggles: Toggles): { section: SectionId | 'idle'; bpm: number; locked: boolean; track: { title: string; artist: string } | null; waiting: boolean }`, with state updates throttled to 4 Hz.
+  - `useLiveShow(scene: StageScene | null, stage: Stage, toggles: Toggles, outputs: readonly ShowOutput[]): { section: SectionId | 'idle'; bpm: number; locked: boolean; track: { title: string; artist: string } | null; waiting: boolean }`, with state updates throttled to 4 Hz.
   - Its rAF loop is capped at 60 fps and stops while `document.visibilityState !== 'visible'`.
-  - Each frame it runs `stepBeatClock`, then `stepSections` (or `resetSections` on track id change), then `stepDirector`, then `scene.render`.
+  - Each frame it runs `stepBeatClock`, then `stepSections` (or `resetSections` on track id change), then `stepDirector`, then `computeFixtures` (reusing one frame), then `scene.render(frame, { features, spectrum, palette, toggles }, dtS)`, and then `send(frame, stage)` on each entry of an `outputs: readonly ShowOutput[]` argument. Phase 1 passes `[]`. That loop is the seam a hardware output plugs into (spec D10).
   - Idle rule from the spec: no audio message for 1 s, or `level < 0.02` for 2 s.
   - On each `{kind:'track'}` message, the palette becomes `pickPalette({ key, album: palette, stagePal: stage.pal })` and `scene.setTrackText(title, artist)` is called.
   - With Safety zone on, the HUD shows the mockup's zone line (`#hzone`): "N of M laser beams dip below 3 m over the crowd", from `scene.safety()`, refreshed at 4 Hz.
@@ -283,7 +335,7 @@
   - Drag on the canvas looks around, and double-click resets the look.
   - Full-speed strobes is never persisted.
 
-- [ ] **Step 1: Extend the Task 5 harness.** Mount `StageApp`, create a `MessageChannel`, and `window.postMessage('av:stage-port', '*', [port2])`. From `port1`, pump `{kind:'audio'}` frames made by `computeFeatures` over synthetic bins (a 124 BPM kick on a groove, then 8 bars of break, then a drop), plus one `{kind:'track'}`.
+- [ ] **Step 1: Extend the Task 6 harness.** Mount `StageApp`, create a `MessageChannel`, and `window.postMessage('av:stage-port', '*', [port2])`. From `port1`, pump `{kind:'audio'}` frames made by `computeFeatures` over synthetic bins (a 124 BPM kick on a groove, then 8 bars of break, then a drop), plus one `{kind:'track'}`.
 - [ ] **Step 2: Implement.**
 - [ ] **Step 3: Run the harness and assert from the page.**
   - The HUD shows BPM `124` (±1) and the track title.
@@ -292,11 +344,11 @@
   - Output mode hides the views and toggles rows (`getBoundingClientRect().height === 0`).
   - Holding X makes the canvas's mean luminance < 0.02 (read with `toDataURL` on a `preserveDrawingBuffer` canvas, or `readPixels`).
   - Zero console errors.
-  - Save screenshots to `.../scratchpad/stage-shots/task6/`.
+  - Save screenshots to `.../scratchpad/stage-shots/task7/`.
 - [ ] **Step 4: Run `npm run typecheck`, `npm run check:stage` and `npx vite build`.** Expected: clean and PASS.
 - [ ] **Step 5: Commit**: `v2.0.0 -- Run the stage's show from the music the app is playing`.
 
-### Task 7: The stage builder and saved stages
+### Task 8: The stage builder and saved stages
 
 **Files:**
 - Create: `src/stage/store.ts`, `src/stage/builder/PlanView.tsx`, `src/stage/builder/BuildPanel.tsx`, `src/stage/builder/ItemFields.tsx`, `src/stage/builder/PresetBar.tsx`
@@ -321,7 +373,7 @@
   - Room sliders from `ROOM_LIMITS`.
 - The side panel is collapsible, and hidden in Output mode. The scene rebuilds only when the stage changes, not on every frame.
 
-- [ ] **Step 1: Write the harness steps first** (Task 5/6 harness, `localStorage` cleared at start).
+- [ ] **Step 1: Write the harness steps first** (Task 6/7 harness, `localStorage` cleared at start).
   - Pick Club box, add a Laser, drag it 3 m on the plan, then Save as new stage. Reload the page: the saved stage is selected and its laser is at the dragged spot.
   - Mirror the laser: two lasers now, and the second's x is negated.
   - Undo: one laser again.
@@ -329,11 +381,11 @@
   - Set `av.stage.v1` to `'{"v":1,"user":[{"bad":true}]}'` and reload: the festival stage opens with no error.
   - Room width at 8 and at 120 clamps the plan, with no overflow (the panel's `scrollWidth === clientWidth`).
 - [ ] **Step 2: Implement.**
-- [ ] **Step 3: Run the harness.** Expected: all steps pass, zero console errors, and screenshots of the panel and each preset in `.../scratchpad/stage-shots/task7/`.
+- [ ] **Step 3: Run the harness.** Expected: all steps pass, zero console errors, and screenshots of the panel and each preset in `.../scratchpad/stage-shots/task8/`.
 - [ ] **Step 4: Run `npm run typecheck`, `npm run check:stage` and `npx vite build`.** Expected: clean and PASS.
 - [ ] **Step 5: Commit**: `v2.0.0 -- Build stages on a plan, and keep your own`.
 
-### Task 8: End to end, and the whole-branch review
+### Task 9: End to end, and the whole-branch review
 
 **Files:**
 - Modify: `scripts/capture/harness.cjs`, `scripts/capture.mjs`
@@ -344,7 +396,7 @@
 **Interfaces:**
 - Consumes: everything above.
 
-- [ ] **Step 1: Add the scene.** Run `npm run capture -- --only stage --out /private/tmp/claude-501/s/811376584764/scratchpad/stage-shots/task8`. It must never write `docs/media`.
+- [ ] **Step 1: Add the scene.** Run `npm run capture -- --only stage --out /private/tmp/claude-501/s/811376584764/scratchpad/stage-shots/task9`. It must never write `docs/media`.
 - [ ] **Step 2: Assert in the harness**, reading the stage window's DOM:
   - the HUD is not the waiting copy;
   - the BPM is a number;
