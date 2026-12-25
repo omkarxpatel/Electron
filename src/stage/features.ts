@@ -20,9 +20,10 @@ const LEVEL_PEAK_FLOOR_DB = 6;
 /** Same idea for flux, in linear amplitude summed over a band's bins. */
 const FLUX_PEAK_FLOOR = 1e-3;
 /**
- * Flux is also divided by at least this multiple of the band's own summed
- * magnitude. Frame-to-frame jitter in steady noise is about 0.1 of the
- * magnitude, so it reads ~0.1; a real onset, which is most of the band's
+ * Flux is also divided by at least this multiple of the band's summed
+ * magnitude in the PREVIOUS frame: the bed the onset lands on, not bed plus
+ * onset, which would cap a kick over a held bassline near 0.65.
+ * Frame-to-frame jitter in steady noise is about 0.1 of the magnitude, so it reads ~0.1; a real onset, which is most of the band's
  * energy arriving at once, reads near 1. Without it, a breakdown lets the
  * peak decay to the absolute floor and noise just over the gate (hats
  * especially, 850 bins of it) normalises to a kick of 1.
@@ -187,8 +188,8 @@ export function computeFeatures(
   const fHats = gHats ? flux(mag, s.prev, L.hats) : 0;
   s.peakKick = Math.max(fKick, s.peakKick * decay, FLUX_PEAK_FLOOR);
   s.peakHats = Math.max(fHats, s.peakHats * decay, FLUX_PEAK_FLOOR);
-  const dKick = Math.max(s.peakKick, FLUX_REL_FLOOR * magSum(mag, L.kick));
-  const dHats = Math.max(s.peakHats, FLUX_REL_FLOOR * magSum(mag, L.hats));
+  const dKick = Math.max(s.peakKick, FLUX_REL_FLOOR * magSum(s.prev, L.kick));
+  const dHats = Math.max(s.peakHats, FLUX_REL_FLOOR * magSum(s.prev, L.hats));
 
   // Level features, in dB above the gate.
   const xBass = aboveGate(bandDb(mag, L.bass));

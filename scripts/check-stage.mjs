@@ -27,6 +27,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 let failures = 0;
+let bedKicks = null;
 
 function check(label, ok, detail) {
   if (ok) {
@@ -252,6 +253,44 @@ let kickOn = [], kickAfter = [];
 check('a 60 Hz burst gives kick > 0.5 on burst frames', Math.min(...kickOn) > 0.5, Math.min(...kickOn).toFixed(3));
 check('and kick < 0.2 two frames later', Math.max(...kickAfter) < 0.2, Math.max(...kickAfter).toFixed(3));
 
+// A kick over a held bassline, the normal case in house and techno: a steady
+// bed at -18 dBFS and a 124 BPM kick that lifts the 40-120 Hz bins by 9 dB
+// for two frames. The flux a kick adds is smaller than the bed itself, so a
+// normaliser that floors at the band's own level can leave it under the
+// onset threshold, and the beat clock then never hears it.
+const KICK_FRAMES = (60 / 124) * FPS;
+const kickIdx = (n) => Math.round(n * KICK_FRAMES);
+function bedFrames(bedHz, seconds) {
+  const kickStarts = new Set(), nk = Math.ceil(seconds / (60 / 124));
+  for (let n = 0; n < nk; n++) kickStarts.add(kickIdx(n));
+  const frame = (i) => {
+    const hit = kickStarts.has(i) || kickStarts.has(i - 1);
+    return bins((f) => {
+      const inBed = bedHz ? f > 45 && f < 85 : f >= 40 && f <= 120;
+      const db = inBed ? -18 : -60;
+      return f >= 40 && f <= 120 && hit ? db + 9 : db;
+    });
+  };
+  return { frame, kickStarts };
+}
+for (const [label, bedHz] of [['bed across 40-120 Hz', false], ['bed at 60 Hz only', true]]) {
+  const { frame, kickStarts } = bedFrames(bedHz, 12);
+  const st = features.createFeatureState();
+  const on = [], after = [], ks = [];
+  for (let i = 0; i < 12 * FPS; i++) {
+    const r = features.computeFeatures(st, frame(i), SR, FFT, i / FPS);
+    if (i >= 4 * FPS) {
+      if (kickStarts.has(i)) on.push(r.features.kick);
+      if (kickStarts.has(i - 3)) after.push(r.features.kick);
+    }
+    ks.push(r.features.kick);
+  }
+  const hit = on.filter((v) => v > 0.5).length / on.length;
+  check(`kick over a ${label}: at least 90% of kick frames read > 0.5`, hit >= 0.9, `${(hit * 100).toFixed(0)}%, min ${Math.min(...on).toFixed(3)}`);
+  check(`and the frames 3 later read < 0.2`, Math.max(...after) < 0.2, `max ${Math.max(...after).toFixed(3)}`);
+  if (!bedHz) bedKicks = ks;
+}
+
 // Seeded jitter, so a failure reproduces.
 function rng(seed) { let a = seed; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function noiseRun(lo, hi, label) {
@@ -274,7 +313,6 @@ check('and full-band noise keeps kick and hats under 0.3', nzFull.kick < 0.3 && 
 console.log('\nBeat clock');
 const { createBeatClock, stepBeatClock } = beatClock;
 const wrap = (x) => x - Math.round(x);
-const ph = wrap;
 /** Click train at `bpm`, first click `lateBeats` after t=0, stepped at 60 fps. */
 function drive(seconds, bpm, givenBpm, lateBeats = 0, clicks = true, st = createBeatClock(), t0 = 0) {
   const period = 60 / bpm, trace = [];
@@ -339,6 +377,12 @@ const t2 = feedAt(fresh1, [4.4], 3 * BEAT_S);
 check('then re-phases by the full error after a second onset that agrees',
   Math.abs((t2.at(-1).beat - t2.at(-1).free) - -0.4) < 0.05, `offset ${(t2.at(-1).beat - t2.at(-1).free).toFixed(4)}`);
 
+const fresh2 = createBeatClock();
+feedAt(fresh2, [3.4], 3.9 * BEAT_S);
+const t3 = feedAt(fresh2, [12.4], 10 * BEAT_S);
+check('two strays 9 beats apart do not re-phase',
+  Math.abs(t3.at(-1).beat - t3.at(-1).free) < 0.01, `offset ${(t3.at(-1).beat - t3.at(-1).free).toFixed(4)}`);
+
 // Kicks on every beat plus an extra at 3.75 of every second bar.
 const sync = [];
 for (let b = 0; b < 24; b++) { sync.push(b); if (b % 8 === 3) sync.push(b + 0.75); }
@@ -346,8 +390,20 @@ const synClock = createBeatClock();
 const syn = feedAt(synClock, sync, 20 * BEAT_S, 124);
 const lastSyn = syn.at(-1);
 check('a syncopated 124 BPM pattern locks within 16 beats with phase error < 0.05',
-  syn.find((x) => x.free >= 16 && x.locked) !== undefined && Math.abs(ph(lastSyn.beat - lastSyn.free)) < 0.05,
-  `err ${ph(lastSyn.beat - lastSyn.free).toFixed(4)} locked ${lastSyn.locked}`);
+  syn.find((x) => x.free >= 16 && x.locked) !== undefined && Math.abs(wrap(lastSyn.beat - lastSyn.free)) < 0.05,
+  `err ${wrap(lastSyn.beat - lastSyn.free).toFixed(4)} locked ${lastSyn.locked}`);
+// The beat clock on the bed signal: features' kick feeds the clock at 60 fps.
+{
+  const clock = createBeatClock();
+  let lockedAt = null, out;
+  for (let i = 0; i < bedKicks.length; i++) {
+    out = stepBeatClock(clock, i / FPS, bedKicks[i], 124);
+    if (out.locked && lockedAt === null) lockedAt = out.beat;
+  }
+  const errEnd = wrap(out.beat - (bedKicks.length - 1) / FPS * 124 / 60);
+  check('the beat clock locks within 16 beats on the held-bassline signal, error < 0.05',
+    lockedAt !== null && lockedAt <= 16 && Math.abs(errEnd) < 0.05, `locked at beat ${lockedAt?.toFixed(1)}, error ${errEnd.toFixed(3)}`);
+}
 const quietClock = stepBeatClock(createBeatClock(), 0, 0, 124);
 check('a fresh clock is not locked and reports no onset', quietClock.locked === false && quietClock.onset === false);
 

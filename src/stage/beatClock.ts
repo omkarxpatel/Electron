@@ -13,6 +13,8 @@ const LOCK_SPAN_BEATS = 8;
 const LOCK_MATCHES = 4;
 /** How far two stray onsets' spacing may sit from a whole number of beats and still agree. */
 const AGREE_BEATS = 0.15;
+/** A stray this old is forgotten: two onsets 9 beats apart are not one pattern, just two accidents. */
+const STRAY_EXPIRY_BEATS = 4;
 
 // ── State ─────────
 export interface BeatClockState {
@@ -80,6 +82,7 @@ export function stepBeatClock(
     s.lastOnsetBeat = at;
     const err = Math.round(at) - at;
     const locked = pruneMatched(s) >= LOCK_MATCHES;
+    if (s.stray !== null && at - s.stray > STRAY_EXPIRY_BEATS) s.stray = null;
     if (Math.abs(err) <= WINDOW_BEATS) {
       s.pending += GAIN * err;
       s.matched.push(at);
