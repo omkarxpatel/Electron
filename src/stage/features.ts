@@ -19,6 +19,15 @@ export const GATE_DBFS = -70;
 const LEVEL_PEAK_FLOOR_DB = 6;
 /** Same idea for flux, in linear amplitude summed over a band's bins. */
 const FLUX_PEAK_FLOOR = 1e-3;
+/**
+ * Flux is also divided by at least this multiple of the band's own summed
+ * magnitude. Frame-to-frame jitter in steady noise is about 0.1 of the
+ * magnitude, so it reads ~0.1; a real onset, which is most of the band's
+ * energy arriving at once, reads near 1. Without it, a breakdown lets the
+ * peak decay to the absolute floor and noise just over the gate (hats
+ * especially, 850 bins of it) normalises to a kick of 1.
+ */
+const FLUX_REL_FLOOR = 1;
 
 const SPECTRUM_LO_HZ = 40;
 const SPECTRUM_HI_HZ = 16000;
@@ -116,6 +125,12 @@ function bandDb(mag: Float32Array, r: Range): number {
   return 10 * Math.log10(sum / (r.hi - r.lo + 1));
 }
 
+function magSum(mag: Float32Array, r: Range): number {
+  let sum = 0;
+  for (let k = r.lo; k <= r.hi; k++) sum += mag[k];
+  return sum;
+}
+
 /** Positive spectral flux over a band, linear amplitude. */
 function flux(mag: Float32Array, prev: Float32Array, r: Range): number {
   let sum = 0;
@@ -172,6 +187,8 @@ export function computeFeatures(
   const fHats = gHats ? flux(mag, s.prev, L.hats) : 0;
   s.peakKick = Math.max(fKick, s.peakKick * decay, FLUX_PEAK_FLOOR);
   s.peakHats = Math.max(fHats, s.peakHats * decay, FLUX_PEAK_FLOOR);
+  const dKick = Math.max(s.peakKick, FLUX_REL_FLOOR * magSum(mag, L.kick));
+  const dHats = Math.max(s.peakHats, FLUX_REL_FLOOR * magSum(mag, L.hats));
 
   // Level features, in dB above the gate.
   const xBass = aboveGate(bandDb(mag, L.bass));
@@ -182,7 +199,7 @@ export function computeFeatures(
   s.peakLevel = Math.max(xLevel, s.peakLevel * decay, LEVEL_PEAK_FLOOR_DB);
 
   // Spectrum: one shared peak, so the bands keep their shape against each other.
-  const spectrum: number[] = new Array(SPECTRUM_BANDS);
+  const spectrum: number[] = new Array<number>(SPECTRUM_BANDS).fill(0);
   let top = 0;
   for (let i = 0; i < SPECTRUM_BANDS; i++) {
     const x = aboveGate(bandDb(mag, L.bands[i]));
@@ -199,9 +216,9 @@ export function computeFeatures(
 
   return {
     features: {
-      kick: Math.min(1, fKick / s.peakKick),
+      kick: Math.min(1, fKick / dKick),
       bass: Math.min(1, xBass / s.peakBass),
-      hats: Math.min(1, fHats / s.peakHats),
+      hats: Math.min(1, fHats / dHats),
       vocals: Math.min(1, xVocals / s.peakVocals),
       level: Math.min(1, xLevel / s.peakLevel),
     },

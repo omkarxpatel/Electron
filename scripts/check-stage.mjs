@@ -252,10 +252,29 @@ let kickOn = [], kickAfter = [];
 check('a 60 Hz burst gives kick > 0.5 on burst frames', Math.min(...kickOn) > 0.5, Math.min(...kickOn).toFixed(3));
 check('and kick < 0.2 two frames later', Math.max(...kickAfter) < 0.2, Math.max(...kickAfter).toFixed(3));
 
+// Seeded jitter, so a failure reproduces.
+function rng(seed) { let a = seed; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function noiseRun(lo, hi, label) {
+  const rand = rng(7), st = features.createFeatureState();
+  run((i) => burst(i), 10, st);
+  let t = 10, kicks = [], hats = [];
+  for (let i = 0; i < 20 * FPS; i++, t += 1 / FPS) {
+    const b = bins((f) => (f >= lo && f <= hi ? -60 + (rand() * 2 - 1) * 3 : -90));
+    const r = features.computeFeatures(st, b, SR, FFT, t);
+    if (i >= 8 * FPS) { kicks.push(r.features.kick); hats.push(r.features.hats); }
+  }
+  return { kick: Math.max(...kicks), hats: Math.max(...hats) };
+}
+const nz = noiseRun(40, 120);
+check('jittering noise at -60 dBFS after loud kicks keeps kick under 0.3 for the last 12 s', nz.kick < 0.3, nz.kick.toFixed(3));
+const nzFull = noiseRun(40, 16000);
+check('and full-band noise keeps kick and hats under 0.3', nzFull.kick < 0.3 && nzFull.hats < 0.3, `${nzFull.kick.toFixed(3)} ${nzFull.hats.toFixed(3)}`);
+
 // ── Beat clock ─────────
 console.log('\nBeat clock');
 const { createBeatClock, stepBeatClock } = beatClock;
 const wrap = (x) => x - Math.round(x);
+const ph = wrap;
 /** Click train at `bpm`, first click `lateBeats` after t=0, stepped at 60 fps. */
 function drive(seconds, bpm, givenBpm, lateBeats = 0, clicks = true, st = createBeatClock(), t0 = 0) {
   const period = 60 / bpm, trace = [];
@@ -287,6 +306,48 @@ check('beat never decreases over a 124 to 128 BPM switch', beats.every((b, i) =>
 check('and the reported bpm follows the switch', sw2.out.bpm === 128);
 const none = drive(5, 124, null);
 check('with bpm null throughout the reported bpm is 120', none.out.bpm === 120, String(none.out.bpm));
+
+// Off-grid onsets. `kickAt` feeds a kick on the frame nearest a beat position.
+function feedAt(st, kickBeats, seconds, bpm = 124) {
+  const spb = 60 / bpm, trace = [];
+  let t = st.tS ?? 0;
+  const end = t + seconds;
+  const todo = [...kickBeats].sort((a, b) => a - b);
+  for (; t < end; t += 1 / FPS) {
+    const trueBeat = t / spb;
+    const click = todo.length && trueBeat >= todo[0];
+    if (click) todo.shift();
+    const o = stepBeatClock(st, t, click ? 1 : 0, bpm);
+    trace.push({ t, ...o, free: trueBeat });
+  }
+  return trace;
+}
+const lockedRun = drive(12 * BEAT_S + 0.1, 124, 124);
+// Continue the same clock; `free` is where an unmoved clock would be.
+const lockedBeat = Math.ceil(lockedRun.out.beat) + 2;
+const strayRun = feedAt(lockedRun.st, [lockedBeat + 0.4], 4 * BEAT_S + 0.1);
+const lockedDrift = strayRun.at(-1).beat - strayRun.at(-1).free - (lockedRun.out.beat - lockedRun.trace.at(-1).t * 124 / 60);
+check('a LOCKED clock ignores a lone off-beat onset at +0.4 beat, phase moves < 0.01',
+  lockedRun.out.locked && strayRun.some((x) => x.onset) && Math.abs(lockedDrift) < 0.01, `moved ${lockedDrift.toFixed(4)}`);
+
+const fresh1 = createBeatClock();
+const t1 = feedAt(fresh1, [3.4], 3.9 * BEAT_S);
+check('an UNLOCKED clock ignores one stray off-grid onset',
+  t1.some((x) => x.onset) && fresh1.matched.length === 0 && Math.abs(t1.at(-1).beat - t1.at(-1).free) < 0.01,
+  `offset ${(t1.at(-1).beat - t1.at(-1).free).toFixed(4)}`);
+const t2 = feedAt(fresh1, [4.4], 3 * BEAT_S);
+check('then re-phases by the full error after a second onset that agrees',
+  Math.abs((t2.at(-1).beat - t2.at(-1).free) - -0.4) < 0.05, `offset ${(t2.at(-1).beat - t2.at(-1).free).toFixed(4)}`);
+
+// Kicks on every beat plus an extra at 3.75 of every second bar.
+const sync = [];
+for (let b = 0; b < 24; b++) { sync.push(b); if (b % 8 === 3) sync.push(b + 0.75); }
+const synClock = createBeatClock();
+const syn = feedAt(synClock, sync, 20 * BEAT_S, 124);
+const lastSyn = syn.at(-1);
+check('a syncopated 124 BPM pattern locks within 16 beats with phase error < 0.05',
+  syn.find((x) => x.free >= 16 && x.locked) !== undefined && Math.abs(ph(lastSyn.beat - lastSyn.free)) < 0.05,
+  `err ${ph(lastSyn.beat - lastSyn.free).toFixed(4)} locked ${lastSyn.locked}`);
 const quietClock = stepBeatClock(createBeatClock(), 0, 0, 124);
 check('a fresh clock is not locked and reports no onset', quietClock.locked === false && quietClock.onset === false);
 

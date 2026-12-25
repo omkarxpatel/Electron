@@ -11,6 +11,8 @@ const WINDOW_BEATS = 0.25;
 const GAIN = 0.15;
 const LOCK_SPAN_BEATS = 8;
 const LOCK_MATCHES = 4;
+/** How far two stray onsets' spacing may sit from a whole number of beats and still agree. */
+const AGREE_BEATS = 0.15;
 
 // ── State ─────────
 export interface BeatClockState {
@@ -23,10 +25,22 @@ export interface BeatClockState {
   pending: number;
   /** Beat positions of onsets that landed in the window, within the lock span. */
   matched: number[];
+  /** Beat of the last off-grid onset heard while unlocked, awaiting a second that agrees. */
+  stray: number | null;
 }
 
 export function createBeatClock(): BeatClockState {
-  return { beat: 0, bpm: DEFAULT_BPM, tS: null, prevKick: 0, lastOnsetBeat: -Infinity, pending: 0, matched: [] };
+  return { beat: 0, bpm: DEFAULT_BPM, tS: null, prevKick: 0, lastOnsetBeat: -Infinity, pending: 0, matched: [], stray: null };
+}
+
+/** Drop matches older than the lock span, in place (this runs every frame), and count the rest. */
+function pruneMatched(s: BeatClockState): number {
+  let n = 0;
+  for (let i = 0; i < s.matched.length; i++) {
+    if (s.matched[i] > s.beat - LOCK_SPAN_BEATS) s.matched[n++] = s.matched[i];
+  }
+  s.matched.length = n;
+  return n;
 }
 
 // ── Step ─────────
@@ -65,19 +79,25 @@ export function stepBeatClock(
   if (onset) {
     s.lastOnsetBeat = at;
     const err = Math.round(at) - at;
-    s.matched = s.matched.filter((b) => b > at - LOCK_SPAN_BEATS);
-    const locked = s.matched.length >= LOCK_MATCHES;
+    const locked = pruneMatched(s) >= LOCK_MATCHES;
     if (Math.abs(err) <= WINDOW_BEATS) {
       s.pending += GAIN * err;
       s.matched.push(at);
-    } else if (!locked) {
-      // Acquiring: nothing has agreed with this clock yet, so an onset far
-      // from its grid means the grid is wrong. Take the whole error once.
-      // Locked, the same onset is an off-beat kick and is ignored.
+      s.stray = null;
+    } else if (locked) {
+      // An off-beat kick against a grid that has proved itself: ignore it.
+      s.stray = null;
+    } else if (s.stray !== null && Math.abs(at - s.stray - Math.round(at - s.stray)) <= AGREE_BEATS && at - s.stray >= 0.5) {
+      // Acquiring, and two off-grid onsets a whole number of beats apart
+      // agree with each other, not with this clock: the grid is wrong.
+      // One stray never moves it, or syncopation would yank it forever.
       s.pending += err;
+      s.stray = null;
+    } else {
+      s.stray = at;
     }
   }
 
-  const locked = s.matched.filter((b) => b > s.beat - LOCK_SPAN_BEATS).length >= LOCK_MATCHES;
+  const locked = pruneMatched(s) >= LOCK_MATCHES;
   return { beat: s.beat, bpm: s.bpm, locked, onset };
 }
