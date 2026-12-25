@@ -33,6 +33,18 @@ export const CATEGORY_LABELS: Record<CategoryId, string> = {
   about: 'About',
 };
 
+/** The line under each page's title in the sheet, saying what the page is for. */
+export const CATEGORY_DESCRIPTIONS: Record<CategoryId, string> = {
+  general: 'How the app sits on your Mac.',
+  audio: 'How sound gets in, and what the app remembers about it.',
+  visuals: 'What the visualizer draws and how it moves.',
+  display: 'What shows around the visualizer.',
+  performance: 'How hard the app works your Mac’s GPU.',
+  spotify: 'Your account, and how songs you add reach Spotify.',
+  launcher: 'Which tools have a card in Tools. Hiding one deletes nothing.',
+  about: 'Version, updates, and where to send problems.',
+};
+
 // ── Entries ───────────────────────────────────────────────────────────────
 
 export interface SettingEntry {
@@ -255,6 +267,12 @@ export const SETTINGS: readonly SettingEntry[] = [
 
   // spotify
   {
+    id: 'spotifyConnect',
+    category: 'spotify',
+    title: 'Connect',
+    description: 'Sign in to Spotify to load your playlists and control what plays.',
+  },
+  {
     id: 'queueMode',
     category: 'spotify',
     title: 'Add to queue',
@@ -274,6 +292,12 @@ export const SETTINGS: readonly SettingEntry[] = [
   },
 
   // launcher
+  {
+    id: 'showListen',
+    category: 'launcher',
+    title: 'Listen',
+    description: 'Home: the EQ, AI Enhance, your library and lyrics. Always there.',
+  },
   {
     id: 'hideDj',
     category: 'launcher',

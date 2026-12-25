@@ -46,6 +46,7 @@ import { BACKGROUND_FRAME_CAP_HZ, FrameBudgetContext } from './hooks/frameBudget
 import { PerfOverlay, useRenderCount } from './perf';
 import { resolveSystemCapture, useSettings } from './state/settings';
 import { useQuality } from './state/quality';
+import type { CategoryId } from './settings/catalog';
 import { SpotifyProvider, useLibrary, usePlayback } from './spotify/SpotifyProvider';
 import { useEQ } from './state/eq';
 import { useEnhancer } from './state/enhancer';
@@ -80,11 +81,23 @@ export function App() {
 function AppContent() {
   useRenderCount('App');
   const [panelOpen, setPanelOpen] = useState(false);
+  // The settings page on show. Held here, not in the sheet, so reopening it
+  // lands where it was left for the rest of the session; Visuals the first
+  // time, because the visuals are what people open Settings to tune.
+  const [settingsCategory, setSettingsCategory] = useState<CategoryId>('visuals');
   const [playthrough, setPlaythrough] = useState<boolean>(
     () => localStorage.getItem(PLAYTHROUGH_KEY) === 'true',
   );
-  const { settings, resolved, update, updateVisual, reset, resetActiveProfile } =
-    useSettings();
+  const {
+    settings,
+    resolved,
+    activeStage,
+    update,
+    updateVisual,
+    reset,
+    resetActiveProfile,
+    resolveFor,
+  } = useSettings();
   const eq = useEQ();
   const enhancer = useEnhancer();
   const effects = useEffectsRack();
@@ -750,7 +763,14 @@ function AppContent() {
         trackMemory={trackMemory}
         open={panelOpen}
         onClose={() => setPanelOpen(false)}
+        category={settingsCategory}
+        onCategory={setSettingsCategory}
+        highlight={null}
+        autoDjOn={autoDjOn}
+        learnerActive={learnerActive}
         settings={resolved}
+        resolveFor={resolveFor}
+        activeStage={activeStage}
         update={update}
         updateVisual={updateVisual}
         resetActiveProfile={resetActiveProfile}
