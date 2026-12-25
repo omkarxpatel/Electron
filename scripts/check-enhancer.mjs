@@ -2120,8 +2120,8 @@ console.log('\nThe changeover line');
 // ── Mix controls ─────────────────────────────────────────────────────────
 {
   const {
-    INITIAL_MIX, mixReduce, handLanes, anyLatched, lanesForStyle,
-    mixNowBlock, mixNowMode, mixNowSchedule, mixNowStep, overlayMayClose, upNextPick, mixQueueFacts,
+    INITIAL_MIX, mixReduce, handLanes, lanesForStyle,
+    mixNowBlock, mixNowMode, mixNowSchedule, mixNowStep, upNextPick, mixQueueFacts,
     appQueuedAdd, appQueuedAhead, appQueuedAfterRead, APP_QUEUED_SETTLE_MS,
   } = mixControls;
   const run = (events, from = INITIAL_MIX) => events.reduce(mixReduce, from);
@@ -2212,12 +2212,6 @@ console.log('\nThe changeover line');
     })());
   check('mix: releaseAll idles a released hand lane too',
     run([ev.ai('echo'), ev.down('echo'), ev.intro(5), ev.up('echo'), { kind: 'releaseAll' }]).lanes.echo.kind === 'idle');
-  check('mix: anyLatched sees kills and held pads, not released ones',
-    !anyLatched(INITIAL_MIX)
-    && anyLatched(run([ev.kill('low')]))
-    && anyLatched(run([ev.down('echo')]))
-    && !anyLatched(run([ev.down('echo'), ev.up('echo')]))
-    && !anyLatched(run([ev.ai('echo'), ev.down('echo'), ev.intro(5), ev.up('echo')])));
   check('mix: lanes per style',
     lanesForStyle('fade').length === 0
     && lanesForStyle('filter').join() === 'filter'
@@ -2399,22 +2393,6 @@ console.log('\nThe changeover line');
     check('queue facts: a known queued song beats asking about a timed-out add of it',
       is(qf({ appIds: ['X'], maybeIds: ['X'] }), true, false, false));
   }
-
-  // Today's rules, inlined from SpotifySection.requestOverlayClose.
-  const today = ({ autoOn, djShowing, stage }) => {
-    if (autoOn && djShowing) return false;
-    if (stage) return false;
-    return true;
-  };
-  let rowsOk = true;
-  let latchedOk = true;
-  for (const autoOn of [false, true]) for (const djShowing of [false, true]) for (const stage of [false, true]) {
-    const f = { autoOn, djShowing, stage, latched: false };
-    if (overlayMayClose(f) !== today(f)) rowsOk = false;
-    if (overlayMayClose({ ...f, latched: true }) !== false) latchedOk = false;
-  }
-  check('overlay: today\'s rules are kept', rowsOk);
-  check('overlay: a latched control keeps it open', latchedOk);
 }
 
 // ── Kinetic lyrics ───────────────────────────────────────────────────────

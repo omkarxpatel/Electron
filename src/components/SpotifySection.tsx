@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { HoverOverlayPanel } from './HoverOverlayPanel';
 import { SectionBoundary } from './SectionBoundary';
 import { SpotifyTrackList } from './SpotifyTrackList';
@@ -13,13 +14,12 @@ import type { TrackProfile } from '../audio/trackProfile';
 import type { LiveMeasurement } from './DjPanel';
 import type { OvernightLearner } from '../dj/useOvernightLearner';
 import { useDjSession } from '../dj/useDjSession';
-import { anyLatched, overlayMayClose } from '../dj/mixControls';
 import { useUpNextHandoff } from '../spotify/useUpNextHandoff';
 import type { TransitionNodes } from '../dj/seam';
 import { whileShown, type AtWorkSources } from './DjAtWork';
 
-/** Passed through to SpotifyOverlay's DJ view untouched. Declared here so
- *  App and the overlay agree on one shape rather than two. */
+/** Passed through to the DJ screen untouched. Declared here so App and the
+ *  screen agree on one shape rather than two. */
 export interface DjBridge {
   live: LiveMeasurement | null;
   recall: (trackId: string | null) => TrackProfile | null;
@@ -35,7 +35,7 @@ export interface DjBridge {
   onAutoDjChange: (on: boolean) => void;
   /** A Mix now started or finished queueing and mixing, for the same button. */
   onMixBusyChange: (busy: boolean) => void;
-  /** What the DJ view's "AI at work" card reads. */
+  /** What the DJ screen's "AI at work" card reads. */
   atWork: AtWorkSources;
 }
 
@@ -64,19 +64,25 @@ const SpotifyOverlay = lazy(() =>
 const LyricsPane = lazy(() =>
   import('./LyricsPane').then((m) => ({ default: m.LyricsPane })),
 );
+// The DJ screen rode in SpotifyOverlay's chunk while it was one of the
+// overlay's views. Imported here directly it would join the startup bundle,
+// key wheel, mix deck and all, for a screen most sessions never open.
+const DjPanel = lazy(() => import('./DjPanel').then((m) => ({ default: m.DjPanel })));
 
 interface Props {
   /** Window-visibility flag — RAF-driven children gate on it to suspend
    *  while the window is hidden. */
   active: boolean;
-  /** Everything the overlay's DJ view needs, threaded straight through.
-   *  Owned by App because the single `useTrackMemory` instance lives there
-   *  and the audio graph's nodes are its refs. */
+  /** Everything the DJ screen needs, threaded straight through. Owned by App
+   *  because the single `useTrackMemory` instance lives there and the audio
+   *  graph's nodes are its refs. */
   dj: DjBridge;
-  /** The DJ view filling the window. App owns it because it hides App's own
-   *  top bar and player bar; the panel this widens is ours. */
-  djStage: boolean;
-  onDjStage: (on: boolean) => void;
+  /** Where the DJ screen is drawn while DJ is the space, null otherwise. The
+   *  screen is portalled from here rather than rendered by App because the
+   *  session it shows lives here: its inputs come from contexts only this
+   *  section reads, and a second session would drive Spotify against this
+   *  one. */
+  djHost: HTMLElement | null;
   /** When false the lyrics pane is not mounted at all, so its lazy chunk is
    *  never fetched and the track list reclaims the vertical space. */
   showLyrics: boolean;
@@ -87,7 +93,7 @@ interface Props {
   onToggleCollapsed: () => void;
 }
 
-export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapsed, dj, djStage, onDjStage }: Props) {
+export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapsed, dj, djHost }: Props) {
   const library = useLibrary();
   const playback = usePlayback();
   // Lyrics follow the sound; the DJ and up-next reads below stay live.
@@ -116,7 +122,7 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
     [playback.playback?.item?.id],
   );
   // The DJ lives here rather than in its screen, so Auto DJ keeps picking
-  // with the overlay closed. See useDjSession.
+  // in every space. See useDjSession.
   const djSession = useDjSession({
     playlists: library.playlists,
     playback: playback.playback,
@@ -129,9 +135,6 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
     learner: dj.learner,
     stemsOpen: dj.stemsOpen,
   });
-  const mixLatched = anyLatched(djSession.mix.state);
-  const mixLatchedRef = useRef(false);
-  mixLatchedRef.current = mixLatched;
   const releaseMix = djSession.mix.releaseAll;
   const autoDjOn = djSession.auto.on;
   const onAutoDjChange = dj.onAutoDjChange;
@@ -154,46 +157,28 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   // Overlay state + handlers — see App.tsx's previous comment for the rationale.
   const [overlayOpen, setOverlayOpen] = useState<boolean>(false);
   const overlayCloseTimerRef = useRef<number | null>(null);
-  // What the DJ view draws from, live only while the overlay is open as well
-  // as while the window is visible (whileShown). The full-window stage needs
-  // nothing more: it exists only while the overlay is open, since closing
-  // drops it (below).
-  const overlayOpenRef = useRef(overlayOpen);
-  overlayOpenRef.current = overlayOpen;
+  // What the DJ screen draws from, live only while DJ is the space as well as
+  // while the window is visible (whileShown). The screen unmounts with its
+  // host, so this is the backstop: the key wheel, handover view and AI plot
+  // poll and draw at 30 fps, and nothing reading these may keep that going
+  // in a space where nobody can see it.
+  const djVisibleRef = useRef(djHost !== null);
+  djVisibleRef.current = djHost !== null;
   const appAtWork = dj.atWork;
-  const djAtWork = useMemo(() => whileShown(appAtWork, overlayOpenRef), [appAtWork]);
-  // While Auto DJ is on and its screen is showing, moving the mouse away
-  // must not close it: the screen is what you watch the DJ work on, and it
-  // used to vanish 300 ms after the pointer left for the player bar. The
-  // close button and Esc still close it.
-  const djShowingRef = useRef(false);
-  const autoDjOnRef = useRef(autoDjOn);
-  autoDjOnRef.current = autoDjOn;
-  // The DJ view's full-window stage, owned by App (it hides App's chrome).
-  // Only meaningful while that view is showing, so leaving it — or closing
-  // the panel — always drops it.
-  const setDjStage = onDjStage;
-  const djStageRef = useRef(false);
-  djStageRef.current = djStage;
-  // The mix controls live on the DJ view, so leaving it or closing the panel
-  // lets go of every kill and held pad. Left latched, a kill on a hidden
-  // panel is a band missing with nothing to say why.
-  const handleDjShowing = useCallback((showing: boolean): void => {
-    djShowingRef.current = showing;
-    if (!showing) {
-      setDjStage(false);
-      releaseMix();
-    }
-  }, [setDjStage, releaseMix]);
+  const djAtWork = useMemo(() => whileShown(appAtWork, djVisibleRef), [appAtWork]);
+  // The mix controls live on the DJ screen, so leaving it lets go of every
+  // kill and held pad. Keyed on the host rather than on how you left: Tools,
+  // ⌘1, Esc and Stems all take it away, and so does a Stems that fails to
+  // open, because entering Stems moves the space to Listen first. Signing out
+  // unmounts this section instead, and useMixControls lets go on unmount.
+  // Left latched, a kill on a screen nobody can see is a band missing with
+  // nothing to say why.
   useEffect(() => {
-    if (!overlayOpen) {
-      setDjStage(false);
-      releaseMix();
-    }
-  }, [overlayOpen, setDjStage, releaseMix]);
-  // Opening Stems hides the DJ view with the rest of the main area, which
-  // leaves it as surely as closing it: a kill latched there would stay on the
-  // delayed sound with no button to bring the band back.
+    if (!djHost) releaseMix();
+  }, [djHost, releaseMix]);
+  // Opening Stems takes the host away too, so the effect above covers it.
+  // Kept as a rule of its own because Stems is where a stuck kill costs most:
+  // it would stay on the delayed sound with no button to bring the band back.
   const stemsOpen = dj.stemsOpen;
   useEffect(() => {
     if (stemsOpen) releaseMix();
@@ -206,19 +191,6 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   }, []);
   const requestOverlayClose = useCallback((): void => {
     cancelOverlayClose();
-    // A panel filling the window has nowhere for the pointer to go but the
-    // visualizer strip and the player bar; closing it for that would make
-    // the stage impossible to use with Auto DJ off.
-    // A latched kill or held pad keeps it open too. Closing lets go of them
-    // (above), and a kill that dropped the moment the pointer wandered to the
-    // player bar would not be a latch.
-    const mayClose = overlayMayClose({
-      autoOn: autoDjOnRef.current,
-      djShowing: djShowingRef.current,
-      stage: djStageRef.current,
-      latched: mixLatchedRef.current,
-    });
-    if (!mayClose) return;
     overlayCloseTimerRef.current = window.setTimeout(() => {
       setOverlayOpen(false);
       overlayCloseTimerRef.current = null;
@@ -233,27 +205,6 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
     setOverlayOpen(false);
   }, [cancelOverlayClose]);
   useEffect(() => () => cancelOverlayClose(), [cancelOverlayClose]);
-
-  // Pointer-out is the only thing that asks to close, and a latch refuses it.
-  // Let go of the latch (a song change clears kills, too) with the pointer
-  // already gone, and nothing would ask again: the panel would sit open
-  // until Esc. The trigger counts as inside, or a latch cleared while the
-  // pointer rests on it would close the panel out from under it.
-  const pointerInsideRef = useRef(false);
-  const enterOverlay = useCallback((): void => {
-    pointerInsideRef.current = true;
-    openOverlay();
-  }, [openOverlay]);
-  const leaveOverlay = useCallback((): void => {
-    pointerInsideRef.current = false;
-    requestOverlayClose();
-  }, [requestOverlayClose]);
-  const mixLatchedBeforeRef = useRef(mixLatched);
-  useEffect(() => {
-    const was = mixLatchedBeforeRef.current;
-    mixLatchedBeforeRef.current = mixLatched;
-    if (was && !mixLatched && overlayOpen && !pointerInsideRef.current) requestOverlayClose();
-  }, [mixLatched, overlayOpen, requestOverlayClose]);
 
   // "Go to album" from a track row. The album view lives inside the overlay,
   // so this opens the panel and hands it the album to drill into. The nonce
@@ -320,12 +271,12 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   );
   const overlayTriggerProps = useMemo(
     () => ({
-      onMouseEnter: enterOverlay,
-      onMouseLeave: leaveOverlay,
+      onMouseEnter: openOverlay,
+      onMouseLeave: requestOverlayClose,
       onClick: () => (overlayOpen ? closeOverlay() : openOverlay()),
       'aria-expanded': overlayOpen,
     }),
-    [overlayOpen, openOverlay, enterOverlay, leaveOverlay, closeOverlay],
+    [overlayOpen, openOverlay, requestOverlayClose, closeOverlay],
   );
 
   // Lyrics prefetch — whenever the current track changes, fetch the queue
@@ -439,10 +390,9 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
       <HoverOverlayPanel
         title="Spotify"
         open={overlayOpen}
-        onMouseEnter={enterOverlay}
-        onMouseLeave={leaveOverlay}
+        onMouseEnter={openOverlay}
+        onMouseLeave={requestOverlayClose}
         onClose={closeOverlay}
-        wide={djStage}
       >
         <SectionBoundary label="library panel">
         <Suspense fallback={null}>
@@ -467,16 +417,20 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
             onClose={closeOverlay}
             albumRequest={albumRequest}
             artistRequest={artistRequest}
-            djSession={djSession}
-            learner={dj.learner}
-            atWork={djAtWork}
-            onDjShowing={handleDjShowing}
-            djStage={djStage}
-            onDjStage={setDjStage}
           />
         </Suspense>
         </SectionBoundary>
       </HoverOverlayPanel>
+
+      {djHost &&
+        createPortal(
+          <SectionBoundary label="DJ screen">
+            <Suspense fallback={null}>
+              <DjPanel session={djSession} onPlay={library.playTrack} learner={dj.learner} atWork={djAtWork} />
+            </Suspense>
+          </SectionBoundary>,
+          djHost,
+        )}
     </>
   );
 }

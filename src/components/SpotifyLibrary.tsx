@@ -49,8 +49,6 @@ interface Props {
   onPlayTrack: (track: SpotifyTrack) => void;
   currentlyPlayingId: string | null;
   onOpenQueue: () => void;
-  /** Opens the DJ view — suggestions for what follows what is playing. */
-  onOpenDj: () => void;
   /** Bumped when the panel opens — used to refetch saved albums on each open. */
   refreshKey: number;
   /** Re-fetch everything, including this panel's own saved albums — the
@@ -82,7 +80,6 @@ function SpotifyLibraryImpl({
   onPlayTrack,
   currentlyPlayingId,
   onOpenQueue,
-  onOpenDj,
   refreshKey,
   onRefresh,
   refreshing,
@@ -462,15 +459,6 @@ function SpotifyLibraryImpl({
         >
           <IconQueue />
           <span>Queue</span>
-        </button>
-        <button
-          type="button"
-          className="sp-library-queue-btn"
-          onClick={onOpenDj}
-          aria-label="Open DJ suggestions"
-          title="What should follow this?"
-        >
-          <span>DJ</span>
         </button>
         <button
           type="button"

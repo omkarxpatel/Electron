@@ -35,14 +35,10 @@ const pctOf = (w: number) => `${Math.round(w * 100)}%`;
 const WEIGHT_LABELS = { key: pctOf(WEIGHT_HARMONIC), tempo: pctOf(WEIGHT_TEMPO), energy: pctOf(WEIGHT_ENERGY) } as const;
 
 interface Props {
-  onBack: () => void;
   session: DjSession;
   onPlay: (track: SpotifyTrack) => void;
   learner: OvernightLearner;
   atWork: AtWorkSources;
-  /** Filling the whole window rather than the EQ's half of it. */
-  stage: boolean;
-  onStage: (on: boolean) => void;
 }
 
 /** How a relation reads, and how far round the wheel it is, in words. The
@@ -180,7 +176,7 @@ function offStatus(from: DjSession['upNextFrom'], hasPick: boolean): string {
   }
 }
 
-export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onStage }: Props) {
+export function DjPanel({ session, onPlay, learner, atWork }: Props) {
   // Suggestions are computed, not a list you can edit — no source to remove
   // from. The row keeps its own button; the menu adds the rest.
   const trackMenu = useTrackMenu();
@@ -270,40 +266,15 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
   const moodLine = mood === 'speak' ? (session.spoken ?? '') : mood === 'mix' ? mixLine(auto.style) : '';
   const nowArt = pickMediumImage(currentTrack?.album?.images);
   const nextArt = pickMediumImage(next?.track.album?.images);
-  const pct = progress.durationMs > 0 ? Math.min(100, (progress.ms / progress.durationMs) * 100) : 0;
 
-  // Esc shrinks the stage before it closes the panel. Capture phase on the
-  // window, so this runs ahead of the panel's own Esc-to-close listener and
-  // can stop it: one Esc should undo one step, not both.
-  useEffect(() => {
-    if (!stage) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.stopImmediatePropagation();
-      onStage(false);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [stage, onStage]);
-
+  // Always the stage layout: the DJ is a space of its own, filling the area
+  // under the top bar. Nothing here listens for Esc. App's Esc leaves the
+  // space, and the capture listener that used to shrink the stage stopped
+  // the press before App ever saw it.
   return (
-    <div className="dj-wrap" data-auto={auto.on ? 'true' : 'false'} data-stage={stage ? 'true' : 'false'}>
+    <div className="dj-wrap" data-auto={auto.on ? 'true' : 'false'} data-stage="true">
       {trackMenu.node}
       <div className="dj-topbar">
-        <button type="button" className="sp-overlay-back" onClick={onBack}>
-          ← Library
-        </button>
-        <span className="dj-topbar-end">
-        <button
-          type="button"
-          className="dj-stage-btn"
-          aria-pressed={stage}
-          onClick={() => onStage(!stage)}
-          title={stage ? 'Back to the panel (Esc)' : 'Fill the window with the DJ'}
-        >
-          <IconStage shrink={stage} />
-          {stage ? 'Shrink' : 'Expand'}
-        </button>
         <button
           type="button"
           className="dj-auto"
@@ -319,7 +290,6 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
           Auto DJ
           <span className="dj-auto-state">{auto.on ? 'On' : 'Off'}</span>
         </button>
-        </span>
       </div>
 
       <div className="dj-top">
@@ -329,9 +299,9 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
           <div className="dj-deck2-body">
             {nowArt ? <img className="dj-deck2-art" src={nowArt} alt="" draggable={false} /> : <div className="dj-deck2-art dj-art-empty" />}
             <div className="dj-deck2-text">
-              <span className={`dj-deck2-name${stage && currentTrack ? ' has-like' : ''}`}>
+              <span className={`dj-deck2-name${currentTrack ? ' has-like' : ''}`}>
                 <span className="dj-deck2-title">{currentTrack ? currentTrack.name : 'Nothing playing'}</span>
-                {stage && currentTrack && (
+                {currentTrack && (
                   // The player's own like button is hidden on the stage and
                   // lives here, beside the title it applies to.
                   <button
@@ -356,23 +326,12 @@ export function DjPanel({ onBack, session, onPlay, learner, atWork, stage, onSta
               </span>
             </div>
           </div>
-          {stage ? (
-            // The stage takes the player bar away, so its controls live here
-            // instead: the same component, so seeking, volume, shuffle modes
-            // and the like button behave exactly as they do in the bar.
-            <div className="dj-transport">
-              <NowPlayingBar />
-            </div>
-          ) : (
-            <>
-              <div className="dj-progress" aria-hidden>
-                <span className="dj-progress-fill" style={{ width: `${pct}%` }} />
-              </div>
-              <span className="dj-progress-time">
-                {formatDuration(progress.ms)} / {formatDuration(progress.durationMs)}
-              </span>
-            </>
-          )}
+          {/* The stage takes the player bar away, so its controls live here
+              instead: the same component, so seeking, volume, shuffle modes
+              and the like button behave exactly as they do in the bar. */}
+          <div className="dj-transport">
+            <NowPlayingBar />
+          </div>
         </div>
 
         <DjHandover
@@ -786,19 +745,6 @@ function IconHeart({ filled }: { filled: boolean }) {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden>
       <path d="M12 20.5s-7.5-4.6-9.6-9.2C.9 8 3 4.5 6.5 4.5c2 0 3.5 1.2 5.5 3.3 2-2.1 3.5-3.3 5.5-3.3 3.5 0 5.6 3.5 4.1 6.8-2.1 4.6-9.6 9.2-9.6 9.2z" />
-    </svg>
-  );
-}
-
-/** Corner arrows out to expand, in to shrink. */
-function IconStage({ shrink }: { shrink: boolean }) {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      {shrink ? (
-        <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
-      ) : (
-        <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
-      )}
     </svg>
   );
 }

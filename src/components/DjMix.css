@@ -244,10 +244,6 @@
   grid-row: 3;
 }
 
-.dj-wrap[data-stage='false'] .dj-stage {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-
 @media (max-width: 1050px) {
   .dj-wrap[data-stage='true'] .dj-stage {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

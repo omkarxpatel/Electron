@@ -2002,12 +2002,6 @@
   pointer-events: auto;
 }
 
-/* The DJ view's stage: over the right column too. The visualizer strip and
-   player bar below stay, since they are part of what the DJ is doing. */
-.hover-overlay-panel[data-wide='true'] {
-  right: 0;
-}
-
 /* There is no viz banner while no audio source is connected, and the 198px
    above assumes one. The panel then stopped 110px short of the player bar,
    with the EQ panel showing through underneath it, so the artist page looked
@@ -7601,8 +7595,9 @@
   --dj-rule: rgba(255, 255, 255, 0.09);
   --dj-surface: rgba(255, 255, 255, 0.045);
   --dj-well: rgba(0, 0, 0, 0.2);
-  /* Sized against the panel, not the window: the panel's width is the
-     window less the right column, which can be collapsed. */
+  /* The @container rules below measure this box. It was the overlay panel's
+     width once (the window less the right column); as a space it spans the
+     window, and the queries need no change for it. */
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -7615,10 +7610,12 @@
   padding: 10px 22px 16px;
 }
 
+/* Only Auto DJ is left in it, kept at the right edge, where it sat when
+   this row also carried the Library and Shrink buttons. */
 .dj-topbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
 }
 
@@ -7777,29 +7774,6 @@
 
 .dj-dot {
   opacity: 0.4;
-}
-
-.dj-progress {
-  position: relative;
-  height: 3px;
-  margin-top: auto;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.1);
-  overflow: hidden;
-}
-
-.dj-progress-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: inherit;
-  background: var(--accent-bright);
-  transition: width 500ms linear;
-}
-
-.dj-progress-time {
-  font-size: 11px;
-  opacity: 0.55;
-  font-variant-numeric: tabular-nums;
 }
 
 /* The score sits between the two decks because it is a property of the
@@ -8179,34 +8153,6 @@
    whole story fits one screen — what is playing, what the AI is doing to it,
    and why the next song — without scrolling. */
 
-.dj-topbar-end {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.dj-stage-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--dj-rule);
-  border-radius: 999px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.75);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease;
-}
-
-.dj-stage-btn:hover {
-  border-color: var(--accent-border);
-  color: var(--accent-bright);
-}
-
 .dj-wrap[data-stage='true'] {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
@@ -8293,60 +8239,6 @@
     flex: none;
     overflow: visible;
   }
-}
-
-/* The stage takes the app's chrome away. The top bar tucks above the window
-   and slides back when the pointer reaches the top edge (useChromePeek);
-   the player bar is not rendered at all and its controls sit in the Now
-   playing deck instead. */
-.app[data-dj-stage='true'] .topbar {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 30;
-  background: rgba(8, 8, 10, 0.85);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  transform: translateY(-100%);
-  visibility: hidden;
-  /* Not a drag region while it is out of sight: a transformed box can still
-     claim its old rectangle for window dragging, which would turn the top
-     of the DJ view into a handle that swallows clicks. */
-  -webkit-app-region: no-drag;
-  transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 0s linear 200ms;
-}
-
-.app[data-dj-stage='true'][data-chrome-peek='true'] .topbar {
-  transform: none;
-  visibility: visible;
-  -webkit-app-region: drag;
-  transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 0s;
-}
-
-.app[data-dj-stage='true'] .hover-overlay-panel {
-  top: 0;
-  bottom: 110px; /* the visualizer strip only; the player bar is gone */
-}
-
-.app[data-dj-stage='true'][data-viz-strip='false'] .hover-overlay-panel {
-  bottom: 0;
-}
-
-/* The panel's own "Spotify ×" row is a second top bar on the stage. Shrink
-   and Esc both lead back to the panel, which still has it. */
-.hover-overlay-panel[data-wide='true'] .hover-overlay-header {
-  display: none;
-}
-
-/* With the top bar tucked away the window's traffic lights sit over the
-   DJ view's top-left corner; keep Library clear of them. */
-.dj-wrap[data-stage='true'] .dj-topbar {
-  padding-left: 60px;
 }
 
 /* The player, fitted into the Now playing deck in reading order: the
@@ -8818,7 +8710,6 @@
     animation: none;
   }
 
-  .dj-progress-fill,
   .dj-stereo-image,
   .dj-exciter-bar,
   .dj-fader-fill {

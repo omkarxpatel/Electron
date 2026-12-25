@@ -108,15 +108,6 @@ export function handLanes(s: MixState): ReadonlySet<PadLane> {
   return new Set(LANES.filter((l) => s.lanes[l].kind === 'hand'));
 }
 
-/** True while a kill is latched or a pad is physically down. Released pads do
- *  not count: they are waiting on the seam, not on the user. */
-export function anyLatched(s: MixState): boolean {
-  if (s.kills.low || s.kills.mid || s.kills.high) return true;
-  return LANES.some((l) => {
-    const o = s.lanes[l];
-    return o.kind === 'hand' && o.held;
-  });
-}
 
 export function lanesForStyle(style: TransitionStyle): readonly PadLane[] {
   switch (style) {
@@ -410,16 +401,4 @@ export function mixNowStep(f: {
   if (f.playingId !== f.forTrackId || !f.playing) return 'abandon';
   // The outro outlasted the song: Spotify is moving on, or has already.
   return f.naturalSwitchInMs <= NATURAL_SWITCH_MARGIN_MS ? 'ride' : 'sendNext';
-}
-
-// ── Overlay ───────────────────────────────────────────────────────────────
-
-export function overlayMayClose(f: {
-  autoOn: boolean;
-  djShowing: boolean;
-  stage: boolean;
-  latched: boolean;
-}): boolean {
-  // A latched kill or held pad closing with the overlay would drop it unseen.
-  return !(f.autoOn && f.djShowing) && !f.stage && !f.latched;
 }

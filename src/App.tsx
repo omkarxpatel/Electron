@@ -41,7 +41,6 @@ import { useCaptureCompensation } from './audio/useCaptureCompensation';
 import { useAutoSelectDevices } from './audio/useAutoSelectDevices';
 import { useVisibility } from './hooks/useVisibility';
 import { useWindowPresence } from './hooks/useWindowPresence';
-import { useChromePeek } from './hooks/useChromePeek';
 import { BACKGROUND_FRAME_CAP_HZ, FrameBudgetContext } from './hooks/frameBudget';
 import { PerfOverlay, useRenderCount } from './perf';
 import { resolveSystemCapture, useSettings } from './state/settings';
@@ -402,7 +401,7 @@ function AppContent() {
   );
 
   /**
-   * What the overlay's DJ view needs, gathered in one object.
+   * What the DJ screen needs, gathered in one object.
    *
    * Assembled here because App owns the only `useTrackMemory` instance and
    * the audio graph's nodes are its refs — SpotifySection reads everything
@@ -488,13 +487,6 @@ function AppContent() {
   }, [audioSource.useSystemAudio, playthrough]);
 
   const needsOnboarding = !library.clientId || !library.authed;
-  // The DJ view filling the window. Owned here rather than in SpotifySection
-  // because it takes the app's own chrome away: the top bar tucks out of
-  // sight until the pointer reaches for it, and the player bar's controls
-  // move into the DJ view, so the bar itself goes.
-  const [djStage, setDjStage] = useState(false);
-  const chromePeek = useChromePeek(djStage);
-  const showPlayerBar = library.authed && !djStage;
   // Memoized because ChromeBar is: stemsButtonState returns a new object on
   // every call, and AppContent renders on every 1.5 s playback poll, so the
   // bar re-rendered with it whether Stems was open or not.
@@ -532,9 +524,6 @@ function AppContent() {
   const enterSpace = useCallback(
     (id: SpaceId): void => {
       if (id === 'dj' && !library.authed) return;
-      // The overlay's DJ stage tucks the top bar out of sight, and every
-      // other space draws under that bar.
-      if (id !== 'listen') setDjStage(false);
       if (id === 'stems') {
         setBaseSpace('listen');
         openStems();
@@ -559,8 +548,10 @@ function AppContent() {
   // Where the DJ screen is drawn: the `.dj-space` element, rendered only while
   // DJ is the space, so null everywhere else. State rather than a ref because
   // its owner portals into it and has to re-render when it comes and goes.
-  // Nothing reads it yet: the DJ screen still lives in the library overlay.
-  const [, setDjHost] = useState<HTMLElement | null>(null);
+  const [djHost, setDjHost] = useState<HTMLElement | null>(null);
+  // The DJ screen's Now playing deck carries the player's controls, so the
+  // bar under it would be a second copy of them.
+  const showPlayerBar = library.authed && space.kind !== 'dj';
 
   // ── Tools launcher and routing pill ──
   const [launcher, setLauncher] = useState<Launcher>(LAUNCHER_CLOSED);
@@ -826,8 +817,6 @@ function AppContent() {
       data-space={space.kind}
       data-right-collapsed={rightCollapsed ? 'true' : 'false'}
       data-viz-strip={showVizStrip ? 'true' : 'false'}
-      data-dj-stage={djStage ? 'true' : 'false'}
-      data-chrome-peek={chromePeek ? 'true' : 'false'}
       data-cursor-idle={cursorIdle ? 'true' : 'false'}
       data-visuals={!isActive ? 'paused' : reducedInBackground ? 'reduced' : 'full'}
       style={themeStyle}
@@ -925,8 +914,7 @@ function AppContent() {
             <SectionBoundary label="Spotify panel">
               <SpotifySection
                 dj={djBridge}
-                djStage={djStage}
-                onDjStage={setDjStage}
+                djHost={djHost}
                 active={isActive}
                 showLyrics={settings.showLyrics}
                 collapsed={rightCollapsed}

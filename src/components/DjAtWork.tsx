@@ -45,12 +45,12 @@ export interface AtWorkSources {
 
 /**
  * `sources` live only while `shownRef` is true as well as while the window
- * is visible. For the Spotify overlay, which closes by going transparent
- * rather than unmounting: SpotifyOverlay keeps the DJ view as its view until
- * the next open, so with Auto DJ on (the overlay opens straight onto it) the
+ * is visible. Written for the Spotify overlay, which closes by going
+ * transparent rather than unmounting: while the DJ was one of its views, the
  * handover view and the key wheel kept drawing at 30 fps behind a closed
  * overlay, with the AI plot, the sampler and the polls, for as long as the
- * window was visible.
+ * window was visible. The DJ screen is now a space that unmounts when left,
+ * so there it is the backstop rather than the only guard.
  */
 export function whileShown(sources: AtWorkSources, shownRef: { readonly current: boolean }): AtWorkSources {
   const visible = sources.activeRef;

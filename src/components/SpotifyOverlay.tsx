@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { useRenderCount } from '../perf';
 import {
   getAlbum,
@@ -12,8 +12,6 @@ import {
 import { SpotifyLibrary } from './SpotifyLibrary';
 import { SpotifyQueue } from './SpotifyQueue';
 import { SpotifyStats } from './SpotifyStats';
-import { DjPanel } from './DjPanel';
-import type { DjSession } from '../dj/useDjSession';
 import type {
   SpotifyAlbum,
   SpotifyArtist,
@@ -22,11 +20,9 @@ import type {
 } from '../spotify/types';
 import { useTrackMenu } from '../spotify/useTrackMenu';
 import { formatDuration } from '../shared/format';
-import type { OvernightLearner } from '../dj/useOvernightLearner';
-import type { AtWorkSources } from './DjAtWork';
 import { pickMediumImage, smallestImage } from '../shared/image';
 
-type View = 'library' | 'album' | 'artist' | 'queue' | 'stats' | 'dj';
+type View = 'library' | 'album' | 'artist' | 'queue' | 'stats';
 
 interface Props {
   playlists: SpotifyPlaylist[];
@@ -58,18 +54,6 @@ interface Props {
    *  request for the same target count as a new one. */
   albumRequest: { albumId: string; nonce: number } | null;
   artistRequest: { artistId: string; nonce: number } | null;
-  /** The DJ, owned by SpotifySection so it outlives this overlay's views. */
-  djSession: DjSession;
-  learner: OvernightLearner;
-  /** What the DJ view's "AI at work" card reads. */
-  atWork: AtWorkSources;
-  /** Told whenever the DJ view starts or stops showing, so the panel can stay
-   *  open while Auto DJ is on. */
-  onDjShowing: (showing: boolean) => void;
-  /** The DJ view's full-window stage, owned by SpotifySection because the
-   *  panel it widens is SpotifySection's. */
-  djStage: boolean;
-  onDjStage: (on: boolean) => void;
 }
 
 export const SpotifyOverlay = memo(SpotifyOverlayImpl);
@@ -92,12 +76,6 @@ function SpotifyOverlayImpl({
   onClose,
   albumRequest,
   artistRequest,
-  djSession,
-  learner,
-  atWork,
-  onDjShowing,
-  djStage,
-  onDjStage,
   onRefresh,
 }: Props) {
   useRenderCount('SpotifyOverlay');
@@ -111,23 +89,15 @@ function SpotifyOverlayImpl({
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
   // Bump refreshKey on every open; reset to library view too so the user
-  // doesn't reopen straight into a stale drill-in. With Auto DJ on, the DJ
-  // is what you came back to watch, so it opens there instead.
-  // Read through a ref: as a dependency, switching Auto DJ off from the DJ
-  // view would throw you back to the library.
-  const autoDjOnRef = useRef(djSession.auto.on);
-  autoDjOnRef.current = djSession.auto.on;
+  // doesn't reopen straight into a stale drill-in.
   useEffect(() => {
     if (open) {
       setRefreshKey((k) => k + 1);
-      setView(autoDjOnRef.current ? 'dj' : 'library');
+      setView('library');
       setSelectedAlbum(null);
       setSelectedArtist(null);
     }
   }, [open]);
-  useEffect(() => {
-    onDjShowing(view === 'dj');
-  }, [view, onDjShowing]);
 
   /**
    * Drill into an album asked for from outside the panel.
@@ -247,10 +217,6 @@ function SpotifyOverlayImpl({
     setView('stats');
   }, []);
 
-  const handleOpenDj = useCallback((): void => {
-    setView('dj');
-  }, []);
-
   /**
    * Manual refresh: everything the hook holds, plus a `refreshKey` bump for
    * the views that only refetch when the panel opens — saved albums, the
@@ -294,7 +260,6 @@ function SpotifyOverlayImpl({
           onPlayTrack={handlePlayTrackFromLibrary}
           currentlyPlayingId={currentlyPlayingId}
           onOpenQueue={handleOpenQueue}
-          onOpenDj={handleOpenDj}
           refreshKey={refreshKey}
           onRefresh={handleRefresh}
           refreshing={refreshing}
@@ -326,17 +291,6 @@ function SpotifyOverlayImpl({
           onBack={backToLibrary}
           onPlayTrack={handlePlayTrackFromLibrary}
           refreshKey={refreshKey}
-        />
-      )}
-      {view === 'dj' && (
-        <DjPanel
-          onBack={backToLibrary}
-          session={djSession}
-          onPlay={(t) => playTrack(t)}
-          learner={learner}
-          atWork={atWork}
-          stage={djStage}
-          onStage={onDjStage}
         />
       )}
       {view === 'queue' && (
