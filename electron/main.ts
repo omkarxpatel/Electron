@@ -75,6 +75,8 @@ import {
   shutdownNotch,
   type NotchCommand,
 } from './notchWindow';
+import { initStageWindow, openStageWindow } from './stageWindow';
+import { setThrottleHold } from './throttleHolds';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -797,7 +799,7 @@ function releaseLearnerHold(): void {
   owner.removeListener('destroyed', hold.onGone);
   owner.removeListener('render-process-gone', hold.onGone);
   owner.removeListener('did-start-navigation', hold.onNavigate);
-  owner.setBackgroundThrottling(true);
+  setThrottleHold(owner, 'learner', false);
 }
 
 ipcMain.handle('learner:set-keep-awake', (event, on: unknown) => {
@@ -823,10 +825,10 @@ ipcMain.handle('learner:set-keep-awake', (event, on: unknown) => {
       sender.on('render-process-gone', onGone);
       sender.on('did-start-navigation', onNavigate);
     }
-    sender.setBackgroundThrottling(false);
+    setThrottleHold(sender, 'learner', true);
   } else {
     releaseLearnerHold();
-    if (!sender.isDestroyed()) sender.setBackgroundThrottling(true);
+    setThrottleHold(sender, 'learner', false);
   }
   return learnerHold !== null && powerSaveBlocker.isStarted(learnerHold.id);
 });
@@ -1206,6 +1208,13 @@ function buildAppMenu(): void {
               { role: 'window' },
             ] as Electron.MenuItemConstructorOptions[])
           : []),
+        // Dev only until the Stage is a shipped feature (spec D7).
+        ...(!isPackagedBuild()
+          ? ([
+              { type: 'separator' },
+              { label: 'Stage', accelerator: 'CmdOrCtrl+Shift+L', click: openStageWindow },
+            ] as Electron.MenuItemConstructorOptions[])
+          : []),
       ],
     },
 
@@ -1277,6 +1286,7 @@ app.whenReady().then(async () => {
   // After createWindow: the panel replays its last state on load, and the
   // only thing that can produce that state is the renderer we just created.
   initNotch(sendNotchCommand);
+  initStageWindow(() => win, app.getPath('userData'));
   setNotchEnabled(readNotchPref());
   syncDockVisibility();
   setupAutoUpdater();

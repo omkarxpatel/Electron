@@ -26,13 +26,14 @@ export default defineConfig({
   ],
   build: {
     rollupOptions: {
-      // Two HTML entries: the app shell and the notch HUD, which is its own
-      // BrowserWindow. Without listing it here `vite build` emits only
-      // index.html and the packaged app's notch window 404s — dev works
+      // Three HTML entries: the app shell, the notch HUD and the Stage, each
+      // its own BrowserWindow. Without listing one here `vite build` omits it
+      // and the packaged app's window 404s — dev works
       // regardless, because the dev server resolves any .html on demand.
       input: {
         index: path.resolve(__dirname, 'index.html'),
         notch: path.resolve(__dirname, 'notch.html'),
+        stage: path.resolve(__dirname, 'stage.html'),
       },
     },
   },

@@ -20,10 +20,10 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 let failures = 0;
@@ -617,6 +617,206 @@ check('open-ended build: strobes run from s+16 as a ramp', openDrop && openDrop.
 check('LANES lists the eight lanes in mockup order, co2 and flame as hit lanes',
   LANES.map((l) => l.id).join() === 'screens,lasers,beams,tubes,strobes,co2,flame,spark' &&
   LANES.filter((l) => l.hit).map((l) => l.id).join() === 'co2,flame');
+
+// ── The Stage window, against a stubbed electron ─────────────────────────────
+// electron/stageWindow.ts and electron/throttleHolds.ts run for real under
+// plain node with `electron` aliased to a stand-in that records what they do,
+// so no window is created and nothing is shown. What this cannot cover: the
+// real MessagePort handoff between two renderers, which needs hardware and a
+// display. What it does cover is the part that fails silently: a pair that is
+// not refreshed on reload leaves the Stage showing a frozen show forever, and
+// a throttle hold that one owner releases for another leaves the main window's
+// timers running at 1 Hz behind a window nobody is looking at.
+function checkStageWindow() {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const work = mkdtempSync(join(tmpdir(), 'av-stage-win-'));
+  mkdirSync(join(work, 'node_modules/electron'), { recursive: true });
+  const userData = join(work, 'userData');
+  mkdirSync(userData);
+  // Off every display: must be replaced by the centred default.
+  writeFileSync(join(userData, 'stage-window.json'), JSON.stringify({ x: -9000, y: -9000, width: 1000, height: 700 }));
+
+  writeFileSync(
+    join(work, 'node_modules/electron/index.js'),
+    `const DISPLAY = { bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 32, width: 1512, height: 950 } };
+const created = [];
+const channels = [];
+const handlers = {};
+
+class FakeContents {
+  constructor() {
+    this.destroyed = false;
+    this.listeners = {};
+    this.posts = [];
+    this.sent = [];
+    this.throttling = [];
+  }
+  on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  once(ev, fn) { this.on(ev, fn); }
+  emit(ev, ...a) { (this.listeners[ev] || []).slice().forEach((f) => f(...a)); }
+  send(ch, p) { this.sent.push([ch, p]); }
+  postMessage(ch, msg, ports) { this.posts.push([ch, ports]); }
+  setWindowOpenHandler() {}
+  setBackgroundThrottling(v) { this.throttling.push(v); }
+  isDestroyed() { return this.destroyed; }
+}
+
+class FakeWindow {
+  constructor(opts) {
+    this.opts = opts;
+    this.events = {};
+    this.destroyed = false;
+    this.focused = 0;
+    this.shown = 0;
+    this.webContents = new FakeContents();
+    created.push(this);
+  }
+  on(ev, fn) { (this.events[ev] = this.events[ev] || []).push(fn); }
+  once(ev, fn) { if (ev === 'ready-to-show') setImmediate(fn); else this.on(ev, fn); }
+  emit(ev) { (this.events[ev] || []).slice().forEach((f) => f()); }
+  show() { this.shown++; }
+  focus() { this.focused++; }
+  isMinimized() { return false; }
+  restore() {}
+  isDestroyed() { return this.destroyed; }
+  getBounds() { return this.opts && this.opts.x !== undefined ? { x: this.opts.x, y: this.opts.y, width: this.opts.width, height: this.opts.height } : { x: 100, y: 100, width: 1280, height: 800 }; }
+  loadURL() { return Promise.resolve(); }
+  loadFile() { return Promise.resolve(); }
+  close() { this.emit('close'); this.destroyed = true; this.emit('closed'); }
+}
+
+class FakePort { constructor() { this.closed = false; } close() { this.closed = true; } }
+class MessageChannelMain { constructor() { this.port1 = new FakePort(); this.port2 = new FakePort(); channels.push(this); } }
+
+module.exports = {
+  BrowserWindow: FakeWindow,
+  MessageChannelMain,
+  ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on: () => {} },
+  screen: {
+    getAllDisplays: () => [DISPLAY],
+    getPrimaryDisplay: () => DISPLAY,
+    getDisplayMatching: () => DISPLAY,
+  },
+  app: { getPath: () => '/tmp' },
+  __test: { created, channels, handlers },
+};
+`,
+    'utf8',
+  );
+
+  // One bundle so stageWindow and the test share one throttleHolds instance.
+  writeFileSync(
+    join(work, 'entry.ts'),
+    `export * from ${JSON.stringify(join(repoRoot, 'electron/stageWindow.ts'))};\nexport * from ${JSON.stringify(join(repoRoot, 'electron/throttleHolds.ts'))};\n`,
+  );
+  writeFileSync(
+    join(work, 'harness.cjs'),
+    `const m = require('./entry.cjs');
+const { __test: T } = require('electron');
+const fs = require('fs');
+const results = [];
+const ok = (name, pass, detail) => results.push({ name, pass: !!pass, detail });
+const sleep = (ms) => new Promise((r) => setImmediate(r));
+const last = (a) => a[a.length - 1];
+
+(async () => {
+  try {
+    const FakeWindow = require('electron').BrowserWindow;
+    const main = new FakeWindow({});
+    m.initStageWindow(() => main, ${JSON.stringify(userData)});
+    ok('initStageWindow registers stage:open', typeof T.handlers['stage:open'] === 'function');
+
+    m.openStageWindow();
+    const stage = T.created[1];
+    ok('opening creates the stage window', !!stage && T.created.length === 2);
+    ok('it is titled Stage with a 960x600 minimum',
+      stage.opts.title === 'Stage' && stage.opts.minWidth === 960 && stage.opts.minHeight === 600,
+      JSON.stringify([stage.opts.title, stage.opts.minWidth, stage.opts.minHeight]));
+    ok('saved bounds off every display are replaced by the centred 1280x800 default',
+      stage.opts.width === 1280 && stage.opts.height === 800 && stage.opts.x === 116 && stage.opts.y === 107,
+      JSON.stringify([stage.opts.x, stage.opts.y, stage.opts.width, stage.opts.height]));
+    await sleep();
+    ok('it is shown on ready-to-show, not before', stage.shown === 1 && stage.opts.show === false);
+
+    m.openStageWindow();
+    ok('a second open creates no second window', T.created.length === 2);
+    ok('and focuses the first', stage.focused === 1, String(stage.focused));
+    await T.handlers['stage:open']();
+    ok('stage:open from the renderer takes the same path', T.created.length === 2 && stage.focused === 2);
+
+    ok('opening turns main throttling off', last(main.webContents.throttling) === false, JSON.stringify(main.webContents.throttling));
+    ok('and records the stage as a holder', m.throttleHolders(main.webContents).join() === 'stage');
+
+    // ── port pairs
+    stage.webContents.emit('did-finish-load');
+    ok('the stage loading sends one port to each window',
+      T.channels.length === 1 && main.webContents.posts.length === 1 && stage.webContents.posts.length === 1 &&
+      main.webContents.posts[0][0] === 'stage:port' && stage.webContents.posts[0][0] === 'stage:port' &&
+      main.webContents.posts[0][1][0] === T.channels[0].port1 && stage.webContents.posts[0][1][0] === T.channels[0].port2);
+    main.webContents.emit('did-finish-load');
+    ok('a main-window reload sends a fresh pair', T.channels.length === 2 && main.webContents.posts.length === 2 && stage.webContents.posts.length === 2);
+    ok('and closes the previous pair', T.channels[0].port1.closed && T.channels[0].port2.closed && !T.channels[1].port1.closed);
+    stage.webContents.emit('did-finish-load');
+    ok('a stage reload sends another, closing the last',
+      T.channels.length === 3 && T.channels[1].port1.closed && T.channels[1].port2.closed && !T.channels[2].port1.closed);
+
+    // ── throttling with two holders
+    m.setThrottleHold(main.webContents, 'learner', true);
+    ok('a learner hold on top keeps throttling off', last(main.webContents.throttling) === false);
+    stage.close();
+    ok('closing the stage sends stage:closed to main', main.webContents.sent.some((s) => s[0] === 'stage:closed'));
+    ok('and closes the live pair', T.channels[2].port1.closed && T.channels[2].port2.closed);
+    ok('with the learner still holding, throttling stays off',
+      last(main.webContents.throttling) === false && m.throttleHolders(main.webContents).join() === 'learner',
+      JSON.stringify(main.webContents.throttling));
+    m.setThrottleHold(main.webContents, 'learner', false);
+    ok('releasing the learner then turns throttling on', last(main.webContents.throttling) === true);
+
+    // ── stage alone
+    m.openStageWindow();
+    const second = T.created[2];
+    ok('reopening after close makes a new window', !!second && T.created.length === 3);
+    ok('it comes back at the bounds saved on close', second.opts.x === 116 && second.opts.y === 107, JSON.stringify([second.opts.x, second.opts.y]));
+    second.close();
+    ok('closing with only the stage holding restores throttling', last(main.webContents.throttling) === true && m.throttleHolders(main.webContents).length === 0);
+
+    // ── destroyed webContents
+    const gone = new FakeWindow({});
+    gone.webContents.destroyed = true;
+    m.setThrottleHold(gone.webContents, 'learner', true);
+    ok('a hold on a destroyed webContents is dropped', gone.webContents.throttling.length === 0 && m.throttleHolders(gone.webContents).length === 0);
+  } catch (err) {
+    results.push({ name: 'harness threw', pass: false, detail: String((err && err.stack) || err) });
+  }
+  fs.writeFileSync(${JSON.stringify(join(work, 'results.json'))}, JSON.stringify(results));
+  process.exit(0);
+})();
+`,
+  );
+
+  try {
+    execFileSync(
+      join(repoRoot, 'node_modules/.bin/esbuild'),
+      [
+        join(work, 'entry.ts'),
+        '--bundle',
+        '--platform=node',
+        '--format=cjs',
+        '--external:electron',
+        `--outfile=${join(work, 'entry.cjs')}`,
+      ],
+      { stdio: 'pipe' },
+    );
+    execFileSync(process.execPath, [join(work, 'harness.cjs')], { stdio: 'pipe', timeout: 60_000 });
+    const results = JSON.parse(readFileSync(join(work, 'results.json'), 'utf8'));
+    for (const r of results) check(r.name, r.pass, r.pass ? undefined : r.detail);
+  } catch (err) {
+    check('the stage window check ran', false, String((err && (err.stderr || err.message)) || err).slice(0, 600));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+checkStageWindow();
 
 cleanup();
 

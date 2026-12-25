@@ -134,3 +134,9 @@ export interface Toggles {
   haze: number;
   fullStrobe: boolean;
 }
+
+// ── Feed ─────────
+/** What the main window sends the Stage over the MessagePort. */
+export type FeedMessage =
+  | { kind: 'audio'; t: number; features: Features; spectrum: number[]; bpm: number | null; bpmConfidence: number }
+  | { kind: 'track'; id: string | null; title: string; artist: string; key: string | null; palette: string[] | null; isPlaying: boolean };

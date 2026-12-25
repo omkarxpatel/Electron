@@ -338,6 +338,21 @@ const api = {
     },
   },
   /**
+   * The Stage window — see electron/stageWindow.ts. Both windows load this
+   * preload: the main one opens it and hears when it closes.
+   */
+  stage: {
+    open(): Promise<void> {
+      return ipcRenderer.invoke('stage:open');
+    },
+    onClosed(handler: () => void): () => void {
+      const wrapped = (): void => handler();
+      ipcRenderer.on('stage:closed', wrapped);
+      return () => ipcRenderer.off('stage:closed', wrapped);
+    },
+  },
+
+  /**
    * Notch HUD bridge. Same shape as `tray` above and for the same reason: the
    * panel is its own window with no Spotify session, so the main renderer
    * pushes state up and takes commands back.
@@ -387,6 +402,14 @@ const api = {
     },
   },
 };
+
+// A MessagePort cannot cross contextBridge, so the page gets it the one way
+// ports can cross a world boundary: window.postMessage with a transfer list.
+// Both windows load this preload; only the Stage and the main renderer's feed
+// code listen for it (src/stage/feedClient.ts).
+ipcRenderer.on('stage:port', (e) => {
+  window.postMessage('av:stage-port', '*', e.ports);
+});
 
 contextBridge.exposeInMainWorld('api', api);
 

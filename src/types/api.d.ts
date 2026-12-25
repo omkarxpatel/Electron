@@ -142,6 +142,15 @@ export interface ElectronApi {
     onTransport(handler: (action: TrayTransportAction) => void): () => void;
   };
   /**
+   * The Stage window — see electron/stageWindow.ts. The audio feed itself
+   * arrives as a MessagePort posted to the page, not through this object; see
+   * src/stage/feedClient.ts.
+   */
+  stage: {
+    open(): Promise<void>;
+    onClosed(cb: () => void): () => void;
+  };
+  /**
    * Notch HUD bridge — see electron/notchWindow.ts. Split across two windows:
    * the main renderer calls `setState` / `onCommand`, the notch panel calls
    * `send` / `onState` / `onExpanded`.
