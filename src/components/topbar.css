@@ -1,0 +1,414 @@
+/* ── Top bar: Tools launcher and routing pill ──
+   Scoped under .tl- (launcher) and .rp- (pill) so nothing reaches the rest of
+   the app and App.css, which other work edits at the same time, stays untouched.
+   Colour comes from the accent variables App.tsx sets on .app. #FCA5A5 (danger)
+   and #86EFAC (running) are the only fixed hues. */
+
+.tl-root,
+.rp-root {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  --tb-accent-text: color-mix(in oklab, var(--accent) 65%, #fff);
+  --tb-accent-light: color-mix(in oklab, var(--accent) 80%, #fff);
+}
+
+.tl-root {
+  flex: none;
+}
+
+/* The pill is the one that gives way when the bar runs out of room. */
+.rp-root {
+  flex: 0 1 auto;
+}
+
+.tl-button:focus-visible,
+.rp-pill:focus-visible,
+.tl-card:focus-visible,
+.tl-result:focus-visible,
+.tl-search:focus-within {
+  outline: 2px solid var(--tb-accent-light);
+  outline-offset: 2px;
+}
+
+/* ── Buttons ── */
+
+.tl-button,
+.rp-pill {
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #ede7df;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.tl-button {
+  position: relative;
+  font-weight: 600;
+}
+
+.tl-button:hover,
+.rp-pill:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.tl-button[aria-expanded='true'],
+.rp-pill[aria-expanded='true'] {
+  background: var(--accent-soft-bg);
+  border-color: var(--accent-border);
+}
+
+.tl-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: #86efac;
+  box-shadow: 0 0 0 2px #1a1a1d;
+}
+
+/* ── Routing pill ── */
+
+.rp-pill {
+  min-width: 0;
+  max-width: 100%;
+  gap: 10px;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #e5dfd7;
+}
+
+.rp-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rp-state {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: #8e97a3;
+}
+
+.rp-pill[data-state='live'] .rp-state {
+  background: #86efac;
+}
+
+.rp-pill[data-state='error'] .rp-state {
+  background: #fca5a5;
+}
+
+/* Long device names ellipsize rather than push the gear out of the window at
+   the app's 640 px minimum. The names shrink; the arrow and caret never do. */
+.rp-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rp-name[data-missing='true'] {
+  color: #f2b35b;
+}
+
+.rp-arrow,
+.rp-caret {
+  flex: none;
+  color: #8e97a3;
+}
+
+.rp-caret {
+  font-size: 11px;
+}
+
+/* Capture trouble has to be visible without opening the popover. */
+.rp-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #a9b1bb;
+}
+
+.rp-note[data-kind='error'] {
+  color: #fca5a5;
+}
+
+/* ── Popovers ──
+   Fixed, with top set from the anchor's rect: the top bar is a flex row with
+   a drag region, and an absolute popover right-aligned to a button sitting
+   400 px from the window's right edge would hang off the left at 640 px. */
+
+.tl-popover,
+.rp-popover {
+  position: fixed;
+  right: 12px;
+  z-index: 60;
+  box-sizing: border-box;
+  border-radius: 16px;
+  background: #151a23;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  color: #ede7df;
+  -webkit-app-region: no-drag;
+  animation: tb-pop-in 120ms ease-out;
+}
+
+.tl-popover {
+  /* Eight setting results under four cards outgrow a short window: scroll the
+     popover rather than let it run off the bottom (max-height is set inline
+     from the anchor's position). */
+  overflow-y: auto;
+  width: min(580px, calc(100vw - 24px));
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rp-popover {
+  width: min(340px, calc(100vw - 24px));
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* The pickers stay mounted while the popover is closed: they list devices only
+   while mounted, and the pill's face needs the current names. */
+.rp-popover[hidden] {
+  display: none;
+}
+
+@keyframes tb-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* ── Launcher search ── */
+
+.tl-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.tl-search svg {
+  flex: none;
+  color: #a9b1bb;
+}
+
+.tl-search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  outline: none;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+}
+
+.tl-kbd {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 12px;
+  color: #a9b1bb;
+}
+
+/* ── Cards ── */
+
+.tl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.tl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tl-card:hover:not([aria-disabled='true']) {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.tl-card[data-current='true'] {
+  background: var(--accent-soft-bg);
+  border-color: var(--accent-border);
+}
+
+.tl-card[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.tl-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tl-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  color: #d9d3cb;
+}
+
+.tl-card[data-current='true'] .tl-icon {
+  background: var(--accent-soft-bg);
+  color: var(--tb-accent-text);
+}
+
+.tl-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.tl-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft-bg);
+  color: var(--tb-accent-text);
+}
+
+.tl-shortcut {
+  font-size: 12px;
+  color: #8e97a3;
+}
+
+.tl-desc {
+  font-size: 13px;
+  line-height: 1.45;
+  color: #c9cfd6;
+}
+
+.tl-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #a9b1bb;
+}
+
+.tl-status::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: currentColor;
+}
+
+.tl-card[aria-disabled='true'] .tl-status {
+  color: #fca5a5;
+}
+
+.tl-card[data-current='true'] .tl-status {
+  color: var(--tb-accent-text);
+}
+
+/* ── Setting results ── */
+
+.tl-results {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tl-results-title {
+  padding: 2px 4px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #8e97a3;
+}
+
+.tl-result {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tl-result:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.tl-result-path {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tl-result-desc {
+  font-size: 12px;
+  color: #a9b1bb;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-empty,
+.tl-hint {
+  font-size: 12px;
+  color: #8e97a3;
+}
+
+/* Reduce Motion: fade only. */
+@media (prefers-reduced-motion: reduce) {
+  @keyframes tb-pop-in {
+    from {
+      opacity: 0;
+    }
+  }
+}

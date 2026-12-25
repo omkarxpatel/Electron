@@ -1,0 +1,274 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { ToolCard, ToolId } from '../spaces/model';
+import { searchSettings, searchTools } from '../spaces/search';
+import { CATEGORY_LABELS, SETTINGS } from '../settings/catalog';
+import type { SettingEntry } from '../settings/catalog';
+import './topbar.css';
+
+// ── Constants ─────────────────────────────────────────────────────────────
+
+const MAX_SETTING_RESULTS = 8;
+const POPOVER_GAP_PX = 8;
+const GRID_COLUMNS = 2;
+
+const ICON_PATHS: Record<ToolId, string> = {
+  listen: 'M6 4v5M6 15v5M12 4v11M12 19v1M18 4v2M18 12v8M4 12h4M10 17h4M16 9h4',
+  dj: 'M12 3a9 9 0 1 0 0.01 0M12 9.5a2.5 2.5 0 1 0 0.01 0',
+  stems: 'M4 9v6M9 5v14M14 8v8M19 6v12',
+  visuals: 'M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5',
+};
+
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean, focusSearch?: boolean) => void;
+  focusSearch: boolean;
+  /** Opens with this card focused instead of the field, so a disabled card's reason can be read. */
+  focusTool?: ToolId | null;
+  cards: ToolCard[];
+  /** Auto DJ is running and you are not looking at it. */
+  dot: boolean;
+  onPickTool: (id: ToolId) => void;
+  onPickSetting: (entry: SettingEntry) => void;
+}
+
+function settingPath(e: SettingEntry): string {
+  return [CATEGORY_LABELS[e.category], e.context, e.title].filter(Boolean).join(' › ');
+}
+
+export function ToolsLauncher({
+  open,
+  onOpenChange,
+  focusSearch,
+  focusTool = null,
+  cards,
+  dot,
+  onPickTool,
+  onPickSetting,
+}: Props) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
+  const [top, setTop] = useState(0);
+
+  // ── Results ──
+  const trimmed = query.trim();
+  const shownCards = useMemo(
+    () => (trimmed ? searchTools(trimmed, cards).map((i) => cards[i]) : cards),
+    [trimmed, cards],
+  );
+  const shownSettings = useMemo(
+    () =>
+      trimmed
+        ? searchSettings(trimmed, SETTINGS, CATEGORY_LABELS).slice(0, MAX_SETTING_RESULTS)
+        : [],
+    [trimmed],
+  );
+
+  // ── Position ──
+  useLayoutEffect(() => {
+    if (!open || !buttonRef.current) return;
+    setTop(buttonRef.current.getBoundingClientRect().bottom + POPOVER_GAP_PX);
+  }, [open]);
+
+  // ── Open: reset the query, then focus the field or the asked-for card ──
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      return;
+    }
+    const pop = popRef.current;
+    if (!pop) return;
+    const card = focusTool ? pop.querySelector<HTMLElement>(`[data-tool="${focusTool}"]`) : null;
+    if (card) card.focus();
+    else if (focusSearch) inputRef.current?.focus();
+    else pop.focus();
+    // Only on open: re-running when the cards change would steal focus mid-typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // ── Outside click ──
+  // The button lives inside rootRef, so its own click is never "outside" and
+  // cannot race the toggle in onClick below.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) onOpenChange(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [open, onOpenChange]);
+
+  // ── Keys ──
+  const close = () => {
+    onOpenChange(false);
+    buttonRef.current?.focus();
+  };
+
+  const navItems = (): HTMLElement[] =>
+    Array.from(popRef.current?.querySelectorAll<HTMLElement>('[data-nav]') ?? []);
+
+  const pickCard = (c: ToolCard) => {
+    if (c.availability.kind !== 'ready') return;
+    onPickTool(c.id);
+    onOpenChange(false);
+  };
+
+  const pickSetting = (e: SettingEntry) => {
+    onPickSetting(e);
+    onOpenChange(false);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    // preventDefault is the signal App's Esc handler reads to leave the layer
+    // underneath alone: one Esc closes one layer.
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+      return;
+    }
+    const items = navItems();
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const inField = document.activeElement === inputRef.current;
+    const nCards = shownCards.length;
+
+    if (e.key === 'Enter') {
+      if (inField) {
+        e.preventDefault();
+        const c = shownCards.find((x) => x.availability.kind === 'ready');
+        if (c) pickCard(c);
+        else if (shownSettings[0]) pickSetting(shownSettings[0]);
+      }
+      return;
+    }
+
+    let next: number | null = null;
+    const down = e.key === 'ArrowDown';
+    const up = e.key === 'ArrowUp';
+    if (inField) {
+      if (down && items.length) next = 0;
+    } else if (i >= 0) {
+      const onCard = i < nCards;
+      if (e.key === 'ArrowRight') next = onCard ? (i + 1 < nCards ? i + 1 : i) : null;
+      else if (e.key === 'ArrowLeft') next = onCard ? (i > 0 ? i - 1 : i) : null;
+      else if (down) {
+        if (onCard) next = i + GRID_COLUMNS < nCards ? i + GRID_COLUMNS : nCards < items.length ? nCards : i;
+        else next = Math.min(i + 1, items.length - 1);
+      } else if (up) {
+        if (onCard) next = i - GRID_COLUMNS >= 0 ? i - GRID_COLUMNS : -1;
+        else next = i - 1 >= nCards ? i - 1 : nCards > 0 ? nCards - 1 : -1;
+      }
+    }
+    if (next === null) return;
+    e.preventDefault();
+    if (next === -1) inputRef.current?.focus();
+    else items[next]?.focus();
+  };
+
+  return (
+    <div className="tl-root" ref={rootRef}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="tl-button"
+        aria-label="Tools"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => onOpenChange(!open, true)}
+      >
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+          <rect x="1" y="1" width="5" height="5" rx="1.2" />
+          <rect x="8" y="1" width="5" height="5" rx="1.2" />
+          <rect x="1" y="8" width="5" height="5" rx="1.2" />
+          <rect x="8" y="8" width="5" height="5" rx="1.2" />
+        </svg>
+        Tools
+        {dot && <span className="tl-dot" title="Auto DJ is on" />}
+      </button>
+
+      {open && (
+        <div
+          ref={popRef}
+          className="tl-popover"
+          role="dialog"
+          aria-label="Tools"
+          tabIndex={-1}
+          style={{ top, maxHeight: `calc(100vh - ${top}px - 12px)` }}
+          onKeyDown={onKeyDown}
+        >
+          <label className="tl-search">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <circle cx="7" cy="7" r="5" />
+              <path d="M11 11l3.5 3.5" />
+            </svg>
+            <input
+              ref={inputRef}
+              aria-label="Search tools and settings"
+              placeholder="Search tools and settings"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <span className="tl-kbd" aria-hidden="true">⌘K</span>
+          </label>
+
+          {shownCards.length > 0 && (
+            <div className="tl-grid">
+              {shownCards.map((c) => {
+                const disabled = c.availability.kind !== 'ready';
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="tl-card"
+                    data-tool={c.id}
+                    data-nav
+                    data-current={c.current}
+                    // aria-disabled, not disabled: a disabled button cannot take
+                    // focus, and the reason on the card is the whole point of it.
+                    aria-disabled={disabled}
+                    onClick={() => pickCard(c)}
+                  >
+                    <span className="tl-card-head">
+                      <span className="tl-icon">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d={ICON_PATHS[c.id]} />
+                        </svg>
+                      </span>
+                      <span className="tl-name">{c.label}</span>
+                      {c.current && <span className="tl-badge">Current</span>}
+                      {c.shortcut !== null && <span className="tl-shortcut">⌘{c.shortcut}</span>}
+                    </span>
+                    <span className="tl-desc">{c.description}</span>
+                    <span className="tl-status">{c.status}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {trimmed && shownSettings.length > 0 && (
+            <div className="tl-results" role="group" aria-label="Settings">
+              <span className="tl-results-title">Settings</span>
+              {shownSettings.map((s) => (
+                <button key={s.id} type="button" className="tl-result" data-nav data-setting={s.id} onClick={() => pickSetting(s)}>
+                  <span className="tl-result-path">{settingPath(s)}</span>
+                  <span className="tl-result-desc">{s.description}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {trimmed && shownCards.length === 0 && shownSettings.length === 0 && (
+            <span className="tl-empty">Nothing matches “{trimmed}”.</span>
+          )}
+
+          <span className="tl-hint">
+            Type to find a tool or a setting · ⌘1–{Math.max(cards.length, 1)} jump straight to a tool · Esc closes
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
