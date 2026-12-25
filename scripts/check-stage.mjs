@@ -52,6 +52,7 @@ async function loadModules() {
       'src/stage/beatClock.ts',
       'src/stage/sections.ts',
       'src/stage/director.ts',
+      'src/stage/fixtures.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -67,7 +68,8 @@ async function loadModules() {
   const beatClock = await import(pathToFileURL(join(out, 'stage/beatClock.js')).href);
   const sections = await import(pathToFileURL(join(out, 'stage/sections.js')).href);
   const director = await import(pathToFileURL(join(out, 'stage/director.js')).href);
-  return { model, palette, features, beatClock, sections, director, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const fixtures = await import(pathToFileURL(join(out, 'stage/fixtures.js')).href);
+  return { model, palette, features, beatClock, sections, director, fixtures, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -77,7 +79,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, sections, director, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, fixtures, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -617,6 +619,396 @@ check('open-ended build: strobes run from s+16 as a ramp', openDrop && openDrop.
 check('LANES lists the eight lanes in mockup order, co2 and flame as hit lanes',
   LANES.map((l) => l.id).join() === 'screens,lasers,beams,tubes,strobes,co2,flame,spark' &&
   LANES.filter((l) => l.hit).map((l) => l.id).join() === 'co2,flame');
+
+// ── Fixture frame ─────────
+// The frame is what hardware would receive (spec D10), so the strobe cap, the
+// blackout and the pyro requests are asserted on it, not only on the lanes.
+// Every frame here comes from the real director's lanes.
+console.log('Fixture frame');
+const { computeFixtures, beamWorld, rayLength, beamInZone, audienceZones, PIXELS_PER_TUBE } = fixtures;
+const { CUE_DEFAULTS } = director;
+const NEON = palette.PALS.neon.c;
+const TOGGLES = { freeze: false, blinder: false, blackout: false, safety: false, haze: 0.7, fullStrobe: false };
+const FEAT = { kick: 0.8, bass: 0.6, hats: 0.4, vocals: 0.3, level: 0.7 };
+const FIXTURE_KINDS = new Set(['laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark']);
+
+/** A frame from a fresh (or the given) director, `section` entered at `startBeat` and seen at `beat`. */
+function frameAt(stage, { beat, bpm = 124, section = 'drop', startBeat = 0, dropIndex = 0, toggles = TOGGLES, features = FEAT, d = createDirector(), reuse, edit } = {}) {
+  const lanes = stepDirector(d, { beat, bpm, section, startBeat, dropIndex, fullStrobe: toggles.fullStrobe });
+  if (edit) edit(lanes);
+  return computeFixtures(stage, { tS: beat * 60 / bpm, beat, bpm, features, lanes, palette: NEON, toggles }, reuse);
+}
+function levels(f) {
+  const dimmers = [], firing = [], pixels = [];
+  for (const s of f.fixtures) {
+    if (s.kind === 'laser') s.beams.forEach((b) => dimmers.push(b.dimmer));
+    else if (s.kind === 'heads') s.heads.forEach((h) => dimmers.push(h.dimmer));
+    else if (s.kind === 'tubes') s.tubes.forEach((t) => t.forEach((p) => pixels.push(p.r, p.g, p.b)));
+    else if (s.kind === 'strobe' || s.kind === 'blinder') s.units.forEach((u) => dimmers.push(u.dimmer));
+    else if (s.kind === 'screen') { dimmers.push(s.dimmer); if (s.edge) pixels.push(s.edge.r, s.edge.g, s.edge.b); }
+    else s.units.forEach((u) => firing.push(u.firing));
+  }
+  return { dimmers, firing, pixels };
+}
+const unitsOf = (f, kind) => f.fixtures.filter((s) => s.kind === kind).flatMap((s) => s.units ?? s.heads ?? s.beams ?? s.tubes);
+
+// Determinism and refilling in place.
+const fA = frameAt(festival, { beat: 37.3 });
+check('the same inputs give deep-equal frames', isDeepStrictEqual(fA, frameAt(festival, { beat: 37.3 })));
+check('fixtures follow stage.items order, with the structure left out',
+  fA.fixtures.map((s) => s.id).join() === festival.items.filter((i) => FIXTURE_KINDS.has(i.kind)).map((i) => i.id).join());
+{
+  const reused = frameAt(festival, { beat: 10 });
+  const color0 = reused.fixtures.find((s) => s.kind === 'laser').beams[0].color;
+  const again = frameAt(festival, { beat: 37.3, reuse: reused });
+  check('refilling a frame gives one deep-equal to a fresh frame', again === reused && isDeepStrictEqual(again, fA));
+  check('and refills it in place, down to the colour objects', again.fixtures.find((s) => s.kind === 'laser').beams[0].color === color0);
+  const club = BUILT_IN.find((s) => s.id === 'club');
+  const swapped = frameAt(club, { beat: 37.3, reuse: frameAt(festival, { beat: 10 }) });
+  check('refilling a frame built for another stage gives that stage\'s fresh frame',
+    isDeepStrictEqual(swapped, frameAt(club, { beat: 37.3 })));
+}
+
+// Blackout. Beat 0.5 of a drop has the hit strobe, CO2 and flames all going,
+// so the lit case proves there was something to black out.
+{
+  const lit = levels(frameAt(festival, { beat: 0.5 }));
+  const dark = levels(frameAt(festival, { beat: 0.5, toggles: { ...TOGGLES, blackout: true, blinder: true } }));
+  check('at the top of a drop something is lit and something is firing',
+    lit.dimmers.some((x) => x > 0.1) && lit.firing.some(Boolean) && lit.pixels.some((x) => x > 0.01));
+  check('blackout (even with Blinder held): every dimmer is 0', dark.dimmers.length > 0 && dark.dimmers.every((x) => x === 0));
+  check('and every firing is false', dark.firing.length > 0 && dark.firing.every((x) => x === false));
+  check('and every tube pixel and screen edge is black', dark.pixels.length > 0 && dark.pixels.every((x) => x === 0));
+}
+
+// Blinder: strobes and blinders at full while it is held, whatever the lane says.
+{
+  const off = frameAt(festival, { beat: 10 });
+  const held = frameAt(festival, { beat: 10, toggles: { ...TOGGLES, blinder: true } });
+  const flashers = (f) => [...unitsOf(f, 'strobe'), ...unitsOf(f, 'blinder')].map((u) => u.dimmer);
+  check('Blinder held puts every strobe and blinder unit at full', flashers(off).every((x) => x === 0) && flashers(held).length === 12 && flashers(held).every((x) => x === 1));
+}
+
+// Freeze holds movement at the beat of the frame being refilled (mockup frozenMb).
+{
+  const pans = (f) => JSON.stringify(f.fixtures.filter((s) => s.kind === 'heads').flatMap((s) => s.heads.map((h) => [h.pan, h.tilt])));
+  const held = frameAt(festival, { beat: 10 });
+  const at10 = pans(held);
+  const frozen = frameAt(festival, { beat: 14.5, toggles: { ...TOGGLES, freeze: true }, reuse: held });
+  check('Freeze holds every head where it was', frozen.beat === 10 && pans(frozen) === at10);
+  const thawed = frameAt(festival, { beat: 14.5, reuse: frozen });
+  check('and letting go moves them on', thawed.beat === 14.5 && pans(thawed) !== at10);
+}
+
+// The strobe cap, on the frame (spec D8). A live drop never knows it is the
+// last, so the mockup's last-drop 16th strobes (autoCues L626) go in by hand.
+function strobeEdges(fullStrobe) {
+  const bpm = 174, HZ = 240, d = createDirector(), toggles = { ...TOGGLES, fullStrobe };
+  const step = (beat) => stepDirector(d, { beat, bpm, section: 'drop', startBeat: 0, dropIndex: 0, fullStrobe });
+  step(0);
+  d.cues.push({ ...CUE_DEFAULTS, id: 'strobes:16th', lane: 'strobes', s: 4, e: Infinity, lvl: 0.8, rate: '16th' });
+  const series = new Map();
+  let f, rate = '';
+  for (let n = 0; n < 4 * HZ; n++) {
+    const beat = 4 + (n / HZ) * bpm / 60, lanes = step(beat);
+    if (n === 0) rate = d.cues.find((c) => c.id === 'strobes:16th') && lanes.strobes.on ? '16th' : '';
+    f = computeFixtures(festival, { tS: n / HZ, beat, bpm, features: FEAT, lanes, palette: NEON, toggles }, f);
+    for (const s of f.fixtures) {
+      if (s.kind !== 'strobe') continue;
+      s.units.forEach((u, k) => {
+        const key = `${s.id}:${k}`;
+        if (!series.has(key)) series.set(key, []);
+        series.get(key).push(u.dimmer);
+      });
+    }
+  }
+  let worst = 0, fewest = Infinity;
+  for (const xs of series.values()) {
+    const edges = [];
+    for (let n = 1; n < xs.length; n++) if (xs[n - 1] < 0.5 && xs[n] >= 0.5) edges.push(n / HZ);
+    fewest = Math.min(fewest, edges.length);
+    for (let a = 0; a < edges.length; a++) {
+      let b = a;
+      while (b < edges.length && edges[b] - edges[a] < 1 - 1e-9) b++;
+      worst = Math.max(worst, b - a);
+    }
+  }
+  return { worst, fewest, units: series.size, rate };
+}
+const capped = strobeEdges(false);
+check('16th strobes at 174 BPM: at most 3 rising edges through 0.5 in any 1 s, on every strobe unit',
+  capped.units === 8 && capped.rate === '16th' && capped.worst <= 3 && capped.fewest >= 8,
+  `${capped.units} units, worst ${capped.worst}/s, fewest ${capped.fewest} edges in 4 s`);
+const full = strobeEdges(true);
+check('with Full-speed strobes on they exceed 3 a second', full.worst > 3, `worst ${full.worst}/s`);
+
+// Pyro.
+{
+  const idle = stepDirector(createDirector(), { beat: 10, bpm: 124, section: 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false });
+  const quiet = levels(computeFixtures(festival, { tS: 5, beat: 10, bpm: 124, features: FEAT, lanes: idle, palette: NEON, toggles: TOGGLES }));
+  check('idle lanes: no effect is firing', quiet.firing.length === 20 && quiet.firing.every((x) => x === false));
+  const d = createDirector(), bpm = 124;
+  const at = (tS) => frameAt(festival, { beat: tS * bpm / 60, bpm, d });
+  const c0 = unitsOf(at(0), 'co2'), c15 = unitsOf(at(1.5), 'co2'), c26 = unitsOf(at(2.6), 'co2');
+  check('a drop\'s first beat has all 6 CO2 units firing', c0.length === 6 && c0.every((u) => u.firing && u.ageS === 0));
+  check('and none 1.5 s later, though the shot is still in the air', c15.every((u) => !u.firing && Math.abs(u.ageS - 1.5) < 1e-9),
+    c15.map((u) => u.ageS).join());
+  check('ageS is null once more than 2.5 s have passed', c26.every((u) => u.ageS === null));
+  const sparks = unitsOf(frameAt(festival, { beat: 10, dropIndex: 1 }), 'spark');
+  check('a later drop\'s sparks fire for as long as their lane is on, aged from its start',
+    sparks.length === 8 && sparks.every((u) => u.firing && Math.abs(u.ageS - 10 * 60 / 124) < 1e-9) &&
+    unitsOf(frameAt(festival, { beat: 10, dropIndex: 0 }), 'spark').every((u) => !u.firing && u.ageS === null));
+}
+
+// Shape.
+check('festival yields 8 laser states', fA.fixtures.filter((s) => s.kind === 'laser').length === 8);
+check('its heads and strobe units match fixtureCount',
+  unitsOf(fA, 'heads').length === fixtureCount(festival, 'heads') && unitsOf(fA, 'strobe').length === fixtureCount(festival, 'strobe'),
+  `${unitsOf(fA, 'heads').length} heads, ${unitsOf(fA, 'strobe').length} strobes`);
+check('every tube has PIXELS_PER_TUBE (16) pixels',
+  PIXELS_PER_TUBE === 16 && BUILT_IN.every((s) => frameAt(s, { beat: 3 }).fixtures.every((x) => x.kind !== 'tubes' || (x.tubes.length > 0 && x.tubes.every((t) => t.length === PIXELS_PER_TUBE)))));
+{
+  const d = createDirector();
+  let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity], f, pat = '';
+  for (let t = 0; t < 10; t += 1 / FPS) {
+    const lanes = stepDirector(d, { beat: t * 124 / 60, bpm: 124, section: 'drop', startBeat: 0, dropIndex: 0, fullStrobe: false });
+    pat = lanes.beams.pat;
+    f = computeFixtures(festival, { tS: t, beat: t * 124 / 60, bpm: 124, features: FEAT, lanes, palette: NEON, toggles: TOGGLES }, f);
+    for (const h of unitsOf(f, 'heads')) {
+      lo = [Math.min(lo[0], h.pan), Math.min(lo[1], h.tilt)];
+      hi = [Math.max(hi[0], h.pan), Math.max(hi[1], h.tilt)];
+    }
+  }
+  check('over 10 s of ballyhoo, heads pan stays in [-270, 270] and tilt in [-135, 135], and they do move',
+    pat === 'ballyhoo' && lo[0] >= -270 && hi[0] <= 270 && lo[1] >= -135 && hi[1] <= 135 && hi[0] - lo[0] > 30,
+    `pan ${lo[0].toFixed(1)}..${hi[0].toFixed(1)}, tilt ${lo[1].toFixed(1)}..${hi[1].toFixed(1)}`);
+}
+
+// Geometry.
+{
+  const near = (a, b, eps = 1e-9) => a.length === b.length && a.every((v, k) => Math.abs(v - b[k]) < eps);
+  const beam = (pan, tilt) => ({ pan, tilt, color: { r: 1, g: 1, b: 1 }, dimmer: 1 });
+  const L0 = { ...DEF.laser, id: 'laser-t', kind: 'laser', x: 0, y: 10, z: -15, yaw: 0 };
+  const w0 = beamWorld(L0, 0, beam(0, 0));
+  check('beamWorld: an unrotated laser at (0, 10, -15), pan 0 tilt 0, points along +z from its own origin',
+    near(w0.dir, [0, 0, 1]) && near(w0.origin, [0, 10, -15]), JSON.stringify(w0));
+  const turned = { ...L0, yaw: 90 };
+  const w90 = beamWorld(turned, 0, beam(0, 0));
+  const wm = beamWorld(mirrorItem(turned, new Set([L0.id])), 0, beam(0, 0));
+  check('with yaw 90 it points along +x, and its mirror along -x', near(w90.dir, [1, 0, 0]) && near(wm.dir, [-1, 0, 0]),
+    `${w90.dir.map((v) => v.toFixed(3))} / ${wm.dir.map((v) => v.toFixed(3))}`);
+  check('positive pan turns toward the item\'s own +x, positive tilt up',
+    beamWorld(L0, 0, beam(30, 0)).dir[0] > 0.4 && beamWorld(L0, 0, beam(0, 30)).dir[1] > 0.4);
+  const H = { ...DEF.heads, id: 'heads-t', kind: 'heads', x: -5, y: 8, z: -12, yaw: 20, count: 4, gap: 2 };
+  const Hm = mirrorItem(H, new Set([H.id]));
+  check('a mirrored row\'s unit i hangs at the reflection of the original\'s unit n-1-i',
+    [0, 1, 2, 3].every((i) => { const a = beamWorld(Hm, i, beam(0, 0)).origin, b = beamWorld(H, 3 - i, beam(0, 0)).origin; return near(a, [-b[0], b[1], b[2]]); }));
+  const out = { origin: [0, 0, 0], dir: [0, 0, 0] };
+  check('beamWorld fills a given result in place', beamWorld(H, 1, beam(10, -20), out) === out && near(out.dir, beamWorld(H, 1, beam(10, -20)).dir));
+
+  check('audienceZones: festival\'s crowd is x -26..26, z -12..32',
+    isDeepStrictEqual(audienceZones(festival), [{ x0: -26, x1: 26, z0: -12, z1: 32 }]), JSON.stringify(audienceZones(festival)));
+  const lip = { ...DEF.laser, id: 'laser-z', kind: 'laser', x: 0, y: 2, z: -15, yaw: 0 };
+  const zoneHit = (tilt) => { const w = beamWorld(lip, 0, beam(0, tilt)); return beamInZone(festival, w.origin, w.dir, rayLength(festival.room, w.origin, w.dir)); };
+  check('a laser at y = 2 tilted -20 deg toward the crowd is beamInZone', zoneHit(-20) === true);
+  check('the same laser tilted +20 deg is not', zoneHit(20) === false);
+  // From 10 m up the beam only counts once it has come down through 3 m.
+  const high = { ...lip, y: 10 };
+  const highHit = (tilt) => { const w = beamWorld(high, 0, beam(0, tilt)); return beamInZone(festival, w.origin, w.dir, rayLength(festival.room, w.origin, w.dir)); };
+  check('from 10 m up, a beam that comes down into the crowd is in the zone; one that stays above 3 m to the far wall is not',
+    highHit(-20) === true && highHit(-2) === false);
+  const up = beamWorld(L0, 0, beam(0, 90));
+  check('rayLength ends a beam at the ceiling, and never past 90 m',
+    Math.abs(rayLength(festival.room, up.origin, up.dir) - 30) < 1e-6 && rayLength({ w: 400, d: 400, h: 400, z0: -200 }, w0.origin, w0.dir) === 90);
+}
+
+// The frame against the mockup's own maths. The mockup computes each beam's
+// world direction and colour inline; these are its lines, copied as written
+// (clamp L424, rgb/hsl L551-L552, rand01/hashStr L558-L559, colorFor L562,
+// drive/dirOf L943-L944, rowPos L961, doLaser/doHeads/doTubes L1003-L1055),
+// with only the three.js writes left out. beamWorld of the frame's pan and
+// tilt must land on the same ray, or the preview and a laser output would
+// disagree with the approved look.
+const MOCK = (() => {
+  const DEG = Math.PI / 180;
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  function rgb(hex) { const n = parseInt(String(hex).slice(1), 16) || 0; return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
+  function hsl(h, s, l) { h = ((h % 1) + 1) % 1; const a = s * Math.min(l, 1 - l); const f = (n) => { const k = (n + h * 12) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; }
+  function rand01(n) { let x = (n | 0) ^ 0x9e3779b9; x = Math.imul(x ^ x >>> 16, 0x85ebca6b); x = Math.imul(x ^ x >>> 13, 0xc2b2ae35); x ^= x >>> 16; return (x >>> 0) / 4294967296; }
+  function hashStr(s) { let h = 7; for (const ch of String(s)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return h; }
+  function dirOf(az, el, yaw) { const ce = Math.cos(el), x = Math.sin(az) * ce, y = Math.sin(el), z = Math.cos(az) * ce, cy = Math.cos(yaw), sy = Math.sin(yaw); return [x * cy + z * sy, y, -x * sy + z * cy]; }
+  function rowPos(it, i, n) { const o = (i - (n - 1) / 2) * (it.gap || 1), y = (it.yaw || 0) * DEG; return [it.x + Math.cos(y) * o, it.z - Math.sin(y) * o]; }
+  let F, clock, framePal;
+  function colorFor(it, i, p, pal) {
+    const P = pal || framePal;
+    switch (it.colorMode) {
+      case 'two': return pal ? rgb(P[((i % 2) + 2) % 2]) : rgb(i % 2 ? it.color2 : it.color);
+      case 'rainbow': return hsl(p * .8 + clock.mb * .004, 1, .55);
+      case 'palette': return rgb(P[((i % 3) + 3) % 3]);
+      case 'beat': return rgb(P[Math.floor(Math.max(0, clock.T) / 4) % 3]);
+      default: return pal ? rgb(P[0]) : rgb(it.color);
+    }
+  }
+  const drive = (it) => .12 + .88 * Math.min(1, it.driver === 'always' ? 1 : (F[it.driver] || 0));
+  const patOf = (st, it) => st.cue && st.cue.pat && st.cue.pat !== 'fixture' ? st.cue.pat : it.pattern;
+  function doLaser(it, st) {
+    const out = [];
+    const I0 = st.on ? st.lvl * drive(it) : 0;
+    const n = Math.max(1, it.beams | 0), sp = Math.min(60, it.spread) * DEG, h = sp / 2, base = it.tilt * DEG, b = clock.mb * it.speed, yaw = (it.yaw || 0) * DEG, seed = hashStr(it.id), pat = patOf(st, it), pal = st.pal;
+    const I = pat === 'sheet' ? I0 * .45 : I0;
+    for (let i = 0; i < n; i++) {
+      const u = n > 1 ? i / (n - 1) - .5 : 0; let az = 0, el = base;
+      switch (pat) {
+        case 'fan': { const open = .55 + .45 * Math.min(1, F.kick * 1.2 + .3); az = u * sp * open; el = base + .12 * Math.sin(b * Math.PI / 4); break; }
+        case 'cone': { const a = i / n * 2 * Math.PI + b * Math.PI / 4; az = Math.cos(a) * h; el = base + Math.sin(a) * h; break; }
+        case 'tunnel': { const r = h * (.45 + .55 * (.5 + .5 * Math.sin(b * Math.PI / 2))), a = i / n * 2 * Math.PI - b * Math.PI / 8; az = Math.cos(a) * r; el = base + Math.sin(a) * r; break; }
+        case 'scan': { az = u * sp * .25 + Math.sin(b * Math.PI / 2 + i * .6) * h * .75; el = base + .08 * Math.sin(b * Math.PI + i); break; }
+        case 'zigzag': { az = u * sp; el = base + (i % 2 ? 1 : -1) * sp * .18 * Math.sin(b * Math.PI / 2); break; }
+        case 'sheet': { az = u * sp; el = base + .22 * Math.sin(b * Math.PI / 8); break; }
+        case 'chaos': { const k = Math.floor(b), f = b - k, s = Math.min(1, f * 5), e = s * s * (3 - 2 * s);
+          const ta = (rand01(seed + i * 131 + (k - 1) * 7919) - .5) * sp, tb = (rand01(seed + i * 131 + k * 7919) - .5) * sp;
+          const ea = (rand01(seed + i * 733 + (k - 1) * 3571) - .5) * sp * .6, eb = (rand01(seed + i * 733 + k * 3571) - .5) * sp * .6;
+          az = ta + (tb - ta) * e; el = base + ea + (eb - ea) * e; break; }
+        default: az = u * sp;
+      }
+      az = clamp(az, -h, h); el = clamp(el, base - h, base + h);
+      const d = dirOf(az, el, yaw), c = colorFor(it, i, it.flip ? .5 - u : u + .5, pal);
+      out.push({ origin: [it.x, it.y, it.z], dir: d, color: c, dimmer: I0 < .004 ? 0 : I });
+    }
+    return out;
+  }
+  function doHeads(it, st) {
+    const out = [];
+    const I0 = st.on ? st.lvl * drive(it) : 0;
+    const n = Math.max(1, it.count | 0), base = it.tilt * DEG, yaw = (it.yaw || 0) * DEG, b = clock.mb * it.speed, pat = patOf(st, it);
+    for (let i = 0; i < n; i++) {
+      const [x, z] = rowPos(it, i, n), u = n > 1 ? i / (n - 1) - .5 : 0, k = it.flip ? n - 1 - i : i; let pan = 0, tl = base;
+      switch (pat) {
+        case 'sweep': pan = Math.sin(b * Math.PI / 4 + k * .35) * .5; tl = base + .15 * Math.cos(b * Math.PI / 4 + k * .35); break;
+        case 'fan': pan = u * 1.4 * (.6 + .4 * Math.sin(b * Math.PI / 8)); break;
+        case 'ballyhoo': pan = Math.sin(b * .9 + k * 1.7) * .7 + Math.sin(b * .37 + k) * .3; tl = base + Math.sin(b * .53 + k * 2.1) * .35; break;
+      }
+      const d = dirOf(pan, tl, yaw), c = colorFor(it, k, k / Math.max(1, n - 1), st.pal);
+      out.push({ origin: [x, it.y, z], dir: d, color: c, dimmer: I0 < .004 ? 0 : I0, zoom: it.spread });
+    }
+    return out;
+  }
+  // The mockup draws each tube as 3 segments; the frame has 16 pixels on the
+  // same lo-to-hi gradient, so this samples it at each pixel's centre.
+  function doTubes(it, st, px) {
+    const out = [];
+    const n = Math.max(1, it.count | 0), dv = drive(it), pat = patOf(st, it);
+    for (let i = 0; i < n; i++) {
+      const k = it.flip ? n - 1 - i : i; let I = st.on ? st.lvl : 0;
+      if (pat === 'chase') { const ph = ((Math.max(0, clock.mb) / 2 - k / n) % 1 + 1) % 1; I *= dv * (.2 + .8 * Math.exp(-ph * 4)); }
+      else if (pat === 'pulse') I *= .25 + .75 * F.kick;
+      else I *= .8;
+      const p = k / n, two = it.colorMode === 'two' && !st.pal, lo = two ? rgb(it.color) : colorFor(it, k, p, st.pal), hi = two ? rgb(it.color2) : it.colorMode === 'solid' ? lo : colorFor(it, k + 1, p + .2, st.pal);
+      const tube = [];
+      for (let s = 0; s < px; s++) { const t = (s + .5) / px, J = I < .003 ? 0 : I; tube.push([0, 1, 2].map((c) => (lo[c] + (hi[c] - lo[c]) * t) * J)); }
+      out.push(tube);
+    }
+    return out;
+  }
+  // The mockup's lane state carries `cue` and a resolved palette; build it from a LaneLook.
+  function st(look, songPal) {
+    const pal = !look.on || look.pal === 'fixture' ? null : look.pal === 'songAlt' ? [songPal[1], songPal[0], songPal[2]] : songPal;
+    return { on: look.on, lvl: look.lvl, cue: look.on ? { pat: look.pat } : null, pal };
+  }
+  return {
+    run(stage, lanes, features, mb, T, songPal) {
+      F = features; clock = { mb, T }; framePal = songPal;
+      return stage.items.map((it) =>
+        it.kind === 'laser' ? doLaser(it, st(lanes.lasers, songPal))
+          : it.kind === 'heads' ? doHeads(it, st(lanes.beams, songPal))
+            : it.kind === 'tubes' ? doTubes(it, st(lanes.tubes, songPal), PIXELS_PER_TUBE) : null);
+    },
+  };
+})();
+{
+  const SITUATIONS = [
+    { section: 'intro', beat: 3.3 },
+    { section: 'groove', beat: 5.7 },
+    { section: 'build', beat: 7.3 },
+    { section: 'break', beat: 5.1 },
+    { section: 'drop', beat: 10.2 },
+    { section: 'drop', beat: 41.7, dropIndex: 1 },
+    { section: 'drop', beat: 12.9, lasers: 'cone' },
+    { section: 'drop', beat: 13.4, lasers: 'tunnel' },
+    { section: 'drop', beat: 19.6, beams: 'sweep', tubes: 'pulse', features: { kick: 0.1, bass: 1, hats: 0.9, vocals: 0, level: 0.2 } },
+    // Freeze holds the movement beat (mockup clock.mb) while 'beat' colours keep the live one (clock.T).
+    { section: 'drop', beat: 22.4, frozenAt: 13.1 },
+  ];
+  // No built-in uses 'beat' colours, solid tubes or flipped heads, so festival variants do.
+  const recolour = (mode) => ({ ...festival, items: festival.items.map((it) => (it.colorMode ? { ...it, colorMode: mode } : it)) });
+  const flipAll = { ...festival, items: festival.items.map((it) => ('flip' in DEF[it.kind] ? { ...it, flip: !it.flip } : it)) };
+  const bad = [];
+  let beams = 0, pixels = 0;
+  const pats = new Set();
+  for (const s of [...BUILT_IN, recolour('beat'), recolour('solid'), flipAll]) {
+    for (const sit of SITUATIONS) {
+      const features = sit.features ?? FEAT;
+      let lanes;
+      const held = sit.frozenAt === undefined ? undefined : frameAt(s, { beat: sit.frozenAt, features });
+      const toggles = held ? { ...TOGGLES, freeze: true } : TOGGLES;
+      const f = frameAt(s, { beat: sit.beat, section: sit.section, dropIndex: sit.dropIndex ?? 0, features, toggles, reuse: held, edit: (l) => {
+        if (sit.lasers) l.lasers.pat = sit.lasers;
+        if (sit.beams) l.beams.pat = sit.beams;
+        if (sit.tubes) l.tubes.pat = sit.tubes;
+        lanes = l;
+      } });
+      const want = MOCK.run(s, lanes, features, sit.frozenAt ?? sit.beat, sit.beat, NEON);
+      const states = new Map(f.fixtures.map((x) => [x.id, x]));
+      s.items.forEach((it, idx) => {
+        const exp = want[idx];
+        if (!exp) return;
+        const got = states.get(it.id);
+        if (it.kind === 'tubes') {
+          got.tubes.forEach((tube, i) => tube.forEach((p, k) => {
+            pixels++;
+            const e = exp[i][k];
+            if (![p.r, p.g, p.b].every((v, c) => Math.abs(v - e[c]) < 1e-12)) bad.push(`${s.id}/${sit.section}@${sit.beat} ${it.id}[${i}][${k}] ${[p.r, p.g, p.b]} vs ${e}`);
+          }));
+          return;
+        }
+        const list = it.kind === 'laser' ? got.beams : got.heads;
+        pats.add(it.kind === 'laser' ? (lanes.lasers.on && lanes.lasers.pat !== 'fixture' ? lanes.lasers.pat : it.pattern) : null);
+        list.forEach((b, i) => {
+          beams++;
+          const w = beamWorld(it, i, b), e = exp[i];
+          const ok = w.origin.every((v, c) => Math.abs(v - e.origin[c]) < 1e-9) && w.dir.every((v, c) => Math.abs(v - e.dir[c]) < 1e-9) &&
+            [b.color.r, b.color.g, b.color.b].every((v, c) => Math.abs(v - e.color[c]) < 1e-12) && Math.abs(b.dimmer - e.dimmer) < 1e-12 &&
+            (it.kind === 'laser' || b.zoom === e.zoom);
+          if (!ok) bad.push(`${s.id}/${sit.section}@${sit.beat} ${it.id}[${i}] dir ${w.dir.map((v) => v.toFixed(4))} vs ${e.dir.map((v) => v.toFixed(4))}; rgb ${[b.color.r, b.color.g, b.color.b].map((v) => v.toFixed(3))} vs ${e.color.map((v) => v.toFixed(3))}; dimmer ${b.dimmer} vs ${e.dimmer}`);
+        });
+      });
+    }
+  }
+  pats.delete(null);
+  check('every laser beam and head, through beamWorld, lands on the mockup\'s own ray, colour and intensity',
+    bad.length === 0 && beams > 2000 && ['fan', 'cone', 'tunnel', 'scan', 'zigzag', 'sheet', 'chaos'].every((p) => pats.has(p)),
+    bad.length ? bad.slice(0, 3).join(' | ') : `${beams} beams, patterns ${[...pats].sort().join(',')}`);
+  check('every tube pixel matches the mockup\'s gradient and intensity', bad.length === 0 && pixels > 1000, `${pixels} pixels`);
+}
+
+// Screens, against doScreen's decisions (mockup L1114-L1146).
+{
+  const f = frameAt(festival, { beat: 10.2, dropIndex: 1 });
+  const wall = f.fixtures.find((s) => s.kind === 'screen');
+  const P = [NEON[1], NEON[0], NEON[2]].map((h) => { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; });
+  const near = (a, b) => Math.abs(a - b) < 1e-12;
+  const edgeI = 1 * (0.4 + 0.6 * FEAT.kick);
+  check('a later drop\'s LED wall shows particles in the swapped song palette, lit by its driver, edges on the kick',
+    wall.content === 'particles' && near(wall.dimmer, 1 * (0.35 + 0.65 * FEAT.level)) &&
+    wall.palette.every((c, k) => near(c.r, P[k][0]) && near(c.g, P[k][1]) && near(c.b, P[k][2])) &&
+    wall.edge && near(wall.edge.r, P[0][0] * edgeI) && near(wall.edge.g, P[0][1] * edgeI) && near(wall.edge.b, P[0][2] * edgeI),
+    JSON.stringify([wall.content, wall.dimmer, wall.edge]));
+  const side = f.fixtures.filter((s) => s.kind === 'screen')[1];
+  check('a screen without lit edges has edge null', side.edge === null);
+  const intro = frameAt(festival, { beat: 2, section: 'intro' }).fixtures.find((s) => s.kind === 'screen');
+  const off = frameAt(festival, { beat: 2, section: 'break', edit: (l) => { l.screens.on = false; } }).fixtures.find((s) => s.kind === 'screen');
+  check('the intro shows the song title; a screen whose lane is off shows nothing', intro.content === 'title' && off.content === 'off' && off.dimmer === 0 && off.edge.r === 0);
+}
 
 // ── The Stage window, against a stubbed electron ─────────────────────────────
 // electron/stageWindow.ts and electron/throttleHolds.ts run for real under

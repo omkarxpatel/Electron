@@ -140,3 +140,62 @@ export interface Toggles {
 export type FeedMessage =
   | { kind: 'audio'; t: number; features: Features; spectrum: number[]; bpm: number | null; bpmConfidence: number }
   | { kind: 'track'; id: string | null; title: string; artist: string; key: string | null; palette: string[] | null; isPlaying: boolean };
+
+// ── Fixture frame ─────────
+// What every fixture should be doing this frame, in the units hardware speaks
+// (spec D10). The 3D preview draws only from this; a DMX or laser output added
+// later is one more consumer of the same frame, so neither can drift from the
+// show the other is showing.
+
+/** Linear RGB, each from 0 to 1. */
+export interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+/**
+ * One beam, in the fixture's own frame, in degrees. `pan` turns about the
+ * fixture's vertical axis from straight ahead, toward the crowd (+z) before
+ * the item's `yaw`; positive pans toward the item's own +x. `tilt` is up from
+ * horizontal. `beamWorld` turns this into a ray in the room.
+ */
+export interface BeamState {
+  pan: number;
+  tilt: number;
+  color: Rgb;
+  dimmer: number;
+}
+
+/**
+ * Units are in position order along the item (unit 0 at its own -x end, before
+ * `yaw`), whatever `flip` says: flip changes which unit plays which part of a
+ * pattern, not where the units hang, so a hardware patch maps unit i to one
+ * physical head for good. Tubes and edge strips have no dimmer channel, so
+ * their intensity is folded into the colour. A tube's pixel 0 is its bottom.
+ * A screen's `edge` is null when it has no edge strip, and black when the
+ * strip is there but dark, so the frame's shape follows the stage, not the show.
+ */
+export type FixtureState =
+  | { kind: 'laser'; id: string; beams: BeamState[] }
+  | { kind: 'heads'; id: string; heads: (BeamState & { zoom: number })[] }
+  | { kind: 'tubes'; id: string; tubes: Rgb[][] }
+  | { kind: 'strobe' | 'blinder'; id: string; units: { dimmer: number; color: Rgb }[] }
+  /** `firing` is a request, never a command: hardware must add arming and interlocks first. */
+  | { kind: 'co2' | 'flame' | 'spark'; id: string; units: { firing: boolean; ageS: number | null }[] }
+  | { kind: 'screen'; id: string; content: string; dimmer: number; palette: [Rgb, Rgb, Rgb]; edge: Rgb | null };
+
+export interface FixtureFrame {
+  tS: number;
+  /** The beat the movement was computed at: the live beat, or the one Freeze is holding. */
+  beat: number;
+  haze: number;
+  /** In `stage.items` order, with the structure items (deck, booth, barrier, truss, crowd, speaker, sub) left out. */
+  fixtures: FixtureState[];
+}
+
+/** The seam a hardware output implements: it is handed every frame the preview draws. */
+export interface ShowOutput {
+  send(frame: FixtureFrame, stage: Stage): void;
+  dispose(): void;
+}
