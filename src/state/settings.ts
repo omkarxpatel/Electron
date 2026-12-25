@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
+import { sanitizeHiddenSpaces, type HideableSpace } from '../spaces/model';
 
 /**
  * The ids, as a runtime list rather than only a type.
@@ -165,6 +166,9 @@ export interface SharedSettings {
   /** Optional on purpose: undefined means "the default", resolved by
    *  resolveSystemCapture(). Never read this field directly. */
   systemCapture?: SystemCapture;
+  /** Tools the user has hidden from the launcher. Listen and Visuals only
+   *  can never be hidden, so the type cannot name them. */
+  hiddenSpaces: HideableSpace[];
 }
 
 export interface Settings extends SharedSettings {
@@ -214,6 +218,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoTintFromAlbumArt: false,
   showLyrics: true,
   kineticLyrics: true,
+  hiddenSpaces: [],
   albumArtBackdrop: false,
   // Never persisted as `true` — see load(). Immersive is a session mode, not
   // a preference; booting into a chrome-less window with no visible way out
@@ -340,6 +345,9 @@ function load(): Settings {
       if (merged.systemCapture !== undefined && !isSystemCapture(merged.systemCapture)) {
         delete merged.systemCapture;
       }
+      // Validated on its own so one bad field cannot cost the user the rest
+      // of their settings; a stray value just un-hides everything.
+      merged.hiddenSpaces = sanitizeHiddenSpaces(parsed.hiddenSpaces);
       merged.immersive = false;
       return merged;
     }
@@ -403,14 +411,15 @@ export function useSettings() {
     setSettings((s) => ({ ...s, [key]: value }));
   }, []);
 
-  /** Update a visual setting on whichever stage is currently active. */
+  /** Update a visual setting on `stage`, or on whichever is active when omitted
+   *  (Settings passes one so either look can be edited without switching mode). */
   const updateVisual = useCallback(
-    <K extends keyof VisualProfile>(key: K, value: VisualProfile[K]) => {
+    <K extends keyof VisualProfile>(key: K, value: VisualProfile[K], stage?: StageKey) => {
       setSettings((s) => {
-        const stage: StageKey = s.immersive ? 'immersive' : 'banner';
+        const target: StageKey = stage ?? (s.immersive ? 'immersive' : 'banner');
         return {
           ...s,
-          profiles: { ...s.profiles, [stage]: { ...s.profiles[stage], [key]: value } },
+          profiles: { ...s.profiles, [target]: { ...s.profiles[target], [key]: value } },
         };
       });
     },
@@ -419,15 +428,21 @@ export function useSettings() {
 
   /** Reset only the active stage's visuals, leaving the other stage and the
    *  shared settings alone — resetting fullscreen shouldn't wipe the banner. */
-  const resetActiveProfile = useCallback(() => {
+  const resetActiveProfile = useCallback((stage?: StageKey) => {
     setSettings((s) => {
-      const stage: StageKey = s.immersive ? 'immersive' : 'banner';
-      const base = stage === 'immersive' ? IMMERSIVE_PROFILE : BANNER_PROFILE;
-      return { ...s, profiles: { ...s.profiles, [stage]: base } };
+      const target: StageKey = stage ?? (s.immersive ? 'immersive' : 'banner');
+      const base = target === 'immersive' ? IMMERSIVE_PROFILE : BANNER_PROFILE;
+      return { ...s, profiles: { ...s.profiles, [target]: base } };
     });
   }, []);
 
+  /** Settings resolved for either look, not just the active one. */
+  const resolveFor = useCallback(
+    (stage: StageKey) => resolveSettings(settings, stage),
+    [settings],
+  );
+
   const reset = useCallback(() => setSettings(DEFAULT_SETTINGS), []);
 
-  return { settings, resolved, activeStage, update, updateVisual, reset, resetActiveProfile };
+  return { settings, resolved, activeStage, update, updateVisual, reset, resetActiveProfile, resolveFor };
 }

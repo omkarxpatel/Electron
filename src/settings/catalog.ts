@@ -131,14 +131,14 @@ export const SETTINGS: readonly SettingEntry[] = [
     id: 'scopeDensity',
     category: 'visuals',
     title: 'Density',
-    context: 'Scope',
+    context: 'Scope, Expanse',
     description: 'How much of the waveform is plotted. Lower is sparser and lighter on the GPU.',
   },
   {
     id: 'scopeResolution',
     category: 'visuals',
     title: 'Resolution',
-    context: 'Bloom',
+    context: 'Bloom, Nova',
     description: 'How smooth the outline is: faceted at the low end, smooth at the high end.',
   },
   {

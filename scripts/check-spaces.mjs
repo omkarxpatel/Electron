@@ -192,6 +192,16 @@ console.log('Search');
   const order = searchTools('dj', cards);
   check('searchTools puts DJ first', cards[order[0]]?.id === 'dj', order.map((i) => cards[i].id).join(','));
   check('searchTools empty query', same(searchTools('', cards), []));
+  {
+    // The description-only card comes first in the list, so a title match
+    // can only win by ranking, not by position.
+    const two = [
+      { label: 'Other', description: 'Mixes the next track in.' },
+      { label: 'Mix', description: 'Blends two songs.' },
+    ];
+    check('searchTools ranks a title match first', same(searchTools('mix', two), [1, 0]), searchTools('mix', two).join(','));
+  }
+  check("apostrophe folds (song's finds song’s)", find("song's").includes('autoTint'), find("song's").join(','));
 }
 
 // ── Catalogue ───────────────────────────────────────────────────────────

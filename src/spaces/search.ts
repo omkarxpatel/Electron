@@ -8,8 +8,15 @@
 
 import type { SettingEntry } from '../settings/catalog';
 
+/** Lower-case and fold typographic apostrophes to ', because the catalogue is
+ *  written with them (song’s) and a keyboard types the plain one: without the
+ *  fold, searching "song's" finds nothing. */
+function fold(s: string): string {
+  return s.toLowerCase().replace(/[\u2018\u2019]/g, "'");
+}
+
 function terms(query: string): string[] {
-  return query.toLowerCase().split(/\s+/).filter(Boolean);
+  return fold(query).split(/\s+/).filter(Boolean);
 }
 
 function scoreTerm(term: string, title: string): number {
@@ -27,8 +34,8 @@ export function searchTools(
   if (ts.length === 0) return [];
   const hits: { i: number; score: number }[] = [];
   cards.forEach((c, i) => {
-    const title = c.label.toLowerCase();
-    const hay = `${title} ${c.description.toLowerCase()}`;
+    const title = fold(c.label);
+    const hay = `${title} ${fold(c.description)}`;
     if (!ts.every((t) => hay.includes(t))) return;
     hits.push({ i, score: ts.reduce((s, t) => s + scoreTerm(t, title), 0) });
   });
@@ -45,8 +52,8 @@ export function searchSettings(
   if (ts.length === 0) return [];
   const hits: { e: SettingEntry; i: number; score: number }[] = [];
   entries.forEach((e, i) => {
-    const title = e.title.toLowerCase();
-    const hay = `${title} ${(e.context ?? '').toLowerCase()} ${e.description.toLowerCase()} ${(labels[e.category] ?? '').toLowerCase()}`;
+    const title = fold(e.title);
+    const hay = `${title} ${fold(e.context ?? '')} ${fold(e.description)} ${fold(labels[e.category] ?? '')}`;
     if (!ts.every((t) => hay.includes(t))) return;
     hits.push({ e, i, score: ts.reduce((s, t) => s + scoreTerm(t, title), 0) });
   });

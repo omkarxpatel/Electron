@@ -67,6 +67,7 @@ function settingsFor(style: WaveformStyle): ResolvedSettings {
     autoTintFromAlbumArt: false,
     showLyrics: false,
     kineticLyrics: false,
+    hiddenSpaces: [],
     albumArtBackdrop: false,
     immersive: true,
     waveformStyle: style,
