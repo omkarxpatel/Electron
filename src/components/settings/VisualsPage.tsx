@@ -217,13 +217,18 @@ export function VisualsPage({
         />
         <SettingSlider
           id="sensitivity"
+          // Off: the chip beside the title is a control with no row of its
+          // own, so its explanation rides on this description. A tooltip
+          // alone would leave it undescribed.
           {...(s.autoGain
             ? {
                 title: 'Sensitivity (trim)',
                 description:
                   'How strongly the visuals react. Auto level evens loudness out song to song first, and this trims on top.',
               }
-            : {})}
+            : {
+                description: `${settingById('sensitivity').description} ${settingById('autoGain').description}`,
+              })}
           value={s.sensitivity}
           min={0.5}
           max={10}
