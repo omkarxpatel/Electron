@@ -6,28 +6,46 @@ import type { FeedMessage } from './types';
  * cannot cross contextBridge. Anything else on `message` is not ours: a page
  * can be posted to by any frame, so the source, the tag and the port count are
  * all checked before a port is trusted with the show.
+ *
+ * The listener is registered when this module is evaluated, not when a
+ * component subscribes. Main links on `did-finish-load`, and with React 19's
+ * concurrent root the effect that subscribes can run AFTER that event: the
+ * relayed message then arrives with nobody listening and the feed stays dead
+ * until the next reload. Module scripts run before the load event, so nothing
+ * can be missed, and the newest port is held for whoever subscribes late.
  */
+let held: MessagePort | null = null;
+const subscribers = new Set<(port: MessagePort) => void>();
+
+window.addEventListener('message', (ev: MessageEvent) => {
+  if (ev.source !== window || ev.data !== 'av:stage-port' || ev.ports.length !== 1) return;
+  // Main re-makes the pair on every reload; the older port goes nowhere.
+  held?.close();
+  held = ev.ports[0];
+  for (const cb of [...subscribers]) cb(held);
+});
+
 export function onFeedPort(cb: (port: MessagePort) => void): () => void {
-  const handler = (ev: MessageEvent): void => {
-    if (ev.source !== window || ev.data !== 'av:stage-port' || ev.ports.length !== 1) return;
-    cb(ev.ports[0]);
+  subscribers.add(cb);
+  if (held !== null) cb(held);
+  return () => {
+    subscribers.delete(cb);
   };
-  window.addEventListener('message', handler);
-  return () => window.removeEventListener('message', handler);
 }
 
-/** Main re-makes the pair on every reload, so a new port replaces the old one. */
 export function connectFeed(onMessage: (m: FeedMessage) => void): () => void {
   let current: MessagePort | null = null;
   const off = onFeedPort((port) => {
-    current?.close();
+    if (current !== null && current !== port) current.onmessage = null;
     current = port;
     port.onmessage = (ev: MessageEvent) => onMessage(ev.data as FeedMessage);
     port.start();
   });
   return () => {
     off();
-    current?.close();
+    // Detach, don't close: the port is held for the next subscriber, and
+    // StrictMode mounts, unmounts and mounts again.
+    if (current !== null) current.onmessage = null;
     current = null;
   };
 }

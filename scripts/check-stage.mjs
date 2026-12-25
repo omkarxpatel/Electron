@@ -818,6 +818,55 @@ const last = (a) => a[a.length - 1];
 }
 checkStageWindow();
 
+// ── The feed client, against a fake window ───────────────────────────────────
+// feedClient.ts is DOM code with no imports, so it bundles standalone and runs
+// under plain node with a stand-in `window`. What it guards: a port relayed
+// before any component subscribes (React 19 can run the subscribing effect
+// after did-finish-load) must still arrive, or the feed is dead until reload.
+async function checkFeedClient() {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const work = mkdtempSync(join(tmpdir(), 'av-feed-'));
+  try {
+    execFileSync(
+      join(repoRoot, 'node_modules/.bin/esbuild'),
+      [join(repoRoot, 'src/stage/feedClient.ts'), '--bundle', '--platform=node', '--format=cjs', `--outfile=${join(work, 'feed.cjs')}`],
+      { stdio: 'pipe' },
+    );
+    const listeners = [];
+    const win = {
+      addEventListener: (t, f) => { if (t === 'message') listeners.push(f); },
+      removeEventListener: () => {},
+    };
+    globalThis.window = win;
+    const { createRequire } = await import('node:module');
+    const feed = createRequire(join(work, 'x.js'))('./feed.cjs');
+    const port = () => ({ closed: false, onmessage: null, close() { this.closed = true; }, start() {} });
+    const post = (data, ports, source = win) => listeners.forEach((f) => f({ source, data, ports }));
+
+    const p1 = port();
+    post('av:stage-port', [p1]);
+    let got = [];
+    const off = feed.onFeedPort((p) => got.push(p));
+    check('a port posted before onFeedPort is called is still delivered', got.length === 1 && got[0] === p1);
+    const p2 = port();
+    post('av:stage-port', [p2]);
+    check('a second port is delivered and closes the first', got[1] === p2 && p1.closed && !p2.closed);
+    post('other', [port()]);
+    post('av:stage-port', [port()], { not: 'window' });
+    post('av:stage-port', []);
+    check('a wrong tag, another source or no port is ignored', got.length === 2 && !p2.closed);
+    off();
+    post('av:stage-port', [port()]);
+    check('unsubscribing stops callbacks but keeps the listener', got.length === 2 && listeners.length === 1);
+    delete globalThis.window;
+  } catch (err) {
+    check('the feed client check ran', false, String((err && (err.stderr || err.message)) || err).slice(0, 600));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+await checkFeedClient();
+
 cleanup();
 
 console.log(
