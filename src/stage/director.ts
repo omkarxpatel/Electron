@@ -204,10 +204,26 @@ export interface DirectorState {
   key: string;
   /** Start beat of the last CO2 cue that was let through; null before the first. */
   lastCo2Beat: number | null;
+  /** Last start beat and beat seen, to notice a track change that nobody reported. */
+  lastStartBeat: number;
+  lastBeat: number;
 }
 
 export function createDirector(): DirectorState {
-  return { cues: [], key: '', lastCo2Beat: null };
+  return { cues: [], key: '', lastCo2Beat: null, lastStartBeat: -Infinity, lastBeat: -Infinity };
+}
+
+/**
+ * Forget everything: call with resetSections when the track changes. Without
+ * it the old track's open-ended cues outrank the new section's, and its CO2
+ * cooldown (in the old track's beats) blocks the new track's first drop.
+ */
+export function resetDirector(s: DirectorState): void {
+  s.cues = [];
+  s.key = '';
+  s.lastCo2Beat = null;
+  s.lastStartBeat = -Infinity;
+  s.lastBeat = -Infinity;
 }
 
 export function stepDirector(
@@ -215,6 +231,9 @@ export function stepDirector(
   i: { beat: number; bpm: number; section: SectionId | 'idle'; startBeat: number; dropIndex: number; fullStrobe: boolean },
 ): Lanes {
   const bpm = i.bpm > 0 ? i.bpm : 120;
+  // A beat or section start that went backwards means a new track whose
+  // reset was missed; carrying old state over would leave stale cues.
+  if (i.section !== 'idle' && (i.startBeat < s.lastStartBeat || i.beat < s.lastBeat)) resetDirector(s);
   if (i.section === 'idle') {
     // Drop the cues so coming back from silence regenerates them.
     s.cues = [];
@@ -224,6 +243,8 @@ export function stepDirector(
     b.on = true; b.lvl = IDLE_BEAMS_LVL; b.pat = 'sweep'; b.pal = 'song'; b.age = i.beat * 60 / bpm;
     return lanes;
   }
+  s.lastStartBeat = i.startBeat;
+  s.lastBeat = i.beat;
   const key = `${i.section}:${i.startBeat}:${i.dropIndex}`;
   if (key !== s.key) {
     s.key = key;
@@ -231,14 +252,14 @@ export function stepDirector(
     // would overlap the new ones forever. Hit lanes keep their tail past that.
     const kept: Cue[] = [];
     for (const c of s.cues) {
+      if (c.s >= i.startBeat) continue;
       if (c.e + KEEP_ENDED_CUES_BEATS <= i.startBeat) continue;
-      kept.push(c.e > i.startBeat && c.s < i.startBeat ? { ...c, e: i.startBeat } : c);
+      kept.push(c.e > i.startBeat ? { ...c, e: i.startBeat } : c);
     }
     for (const c of sectionCues(i.section, i.startBeat, Infinity, i.dropIndex, false)) {
       if (c.lane === 'co2') {
         const last = s.lastCo2Beat;
-        // A beat that went backwards (new track) must not block a fire.
-        if (last !== null && c.s >= last && c.s - last < CO2_COOLDOWN_BEATS) continue;
+        if (last !== null && c.s - last < CO2_COOLDOWN_BEATS) continue;
         s.lastCo2Beat = c.s;
       }
       kept.push(c);

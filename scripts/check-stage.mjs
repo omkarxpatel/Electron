@@ -414,7 +414,8 @@ check('a fresh clock is not locked and reports no onset', quietClock.locked === 
 // ── Live sections and the director ─────────
 console.log('Sections and director');
 const { createSectionState, stepSections } = sections;
-const { LANES, sectionCues, resolveLanes, strobeIntervalBeats, createDirector, stepDirector } = director;
+const { LANES, sectionCues, resolveLanes, strobeIntervalBeats, createDirector, stepDirector, resetDirector } = director;
+const { resetSections } = sections;
 const SEC_BPM = 124;
 const SEC_SPB = 60 / SEC_BPM;
 const mkF = (kick, bass, hats, level) => ({ kick, bass, hats, vocals: 0.2, level });
@@ -531,7 +532,9 @@ const rampCues174 = sectionCues('build', 0, Infinity, 0, false).filter((c) => c.
 const g2 = flashGaps(rampCues174, 16, 8, 174);
 check('a build ramp at 174 BPM flashes, and never twice within 1/3 s', g2.flashes > 2 && g2.minGap >= 1 / 3 - 1 / FPS, `${g2.flashes} flashes, min gap ${g2.minGap}`);
 const g3 = flashGaps(sectionCues('drop', 0, 128, 0, true).filter((c) => c.lane === 'strobes'), 120, 1, 174);
-check('the cap holds on the last drop of a track too (extras skipped, so no 16th strobes)', g3.flashes === 0 || g3.minGap >= 1 / 3 - 1 / FPS);
+// The last drop's 16th strobes are skipped in live mode, so its only strobe is
+// the 4-beat `hit`: it must flash once (a vacuous pass would hide a dropped cue).
+check('the last drop of a track still flashes, once, with no 16th strobes', g3.flashes === 0 && flashGaps(sectionCues('drop', 0, 128, 0, true).filter((c) => c.lane === 'strobes'), 0, 1, 174).minGap === Infinity && sectionCues('drop', 0, 128, 0, true).some((c) => c.lane === 'strobes' && c.rate === 'hit'));
 
 // Idle
 const idleLanes = stepDirector(createDirector(), { beat: 10, bpm: 124, section: 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false });
@@ -563,6 +566,37 @@ check('first drop: flame fires on bars 0 to 7, 8 fires over 32 beats, and no spa
   first.starts.flame.size === 8 && !first.sparkOn, `${first.starts.flame.size} fires, spark ${first.sparkOn}`);
 const second = runDirector([[0, 40, 'drop', 0, 1]]);
 check('second drop: spark on and no flame', second.sparkOn && !second.flameOn);
+
+// Track changes
+{
+  const stepAt = (d, beat, section, startBeat, dropIndex) => stepDirector(d, { beat, bpm: 124, section, startBeat, dropIndex, fullStrobe: false });
+  const d = createDirector();
+  for (let b = 400; b < 420; b += 1 / 16) stepAt(d, b, 'drop', 400, 0);
+  resetDirector(d);
+  let sawCo2 = false, stale = false;
+  for (let b = 410; b < 414; b += 1 / 16) {
+    const l = stepAt(d, b, 'drop', 410, 0);
+    sawCo2 ||= l.co2.fires.length > 0;
+    stale ||= d.cues.some((c) => c.s < 410);
+  }
+  check('after resetDirector a drop 10 beats later still fires CO2, and no pre-reset cue remains', sawCo2 && !stale);
+
+  const d2 = createDirector();
+  for (let b = 400; b < 420; b += 1 / 16) stepAt(d2, b, 'drop', 400, 0);
+  let co2Back = false, staleBack = false;
+  for (let b = 100; b < 104; b += 1 / 16) {
+    const l = stepAt(d2, b, 'drop', 100, 0);
+    co2Back ||= l.co2.fires.length > 0;
+    staleBack ||= d2.cues.some((c) => c.s >= 400);
+  }
+  check('a startBeat that goes backwards behaves like a reset', co2Back && !staleBack);
+
+  const st = createSectionState();
+  runSections([[24, groove], [8, breakF], [2, dropF]], st);
+  resetSections(st);
+  const after = stepSections(st, 0, 0, groove(0));
+  check('resetSections then stepSections gives intro and dropIndex 0', after.section === 'intro' && after.dropIndex === 0);
+}
 
 // sectionCues against the mockup's autoCues for a 32-bar first drop.
 const dropList = sectionCues('drop', 0, 128, 0, false).map(({ id, ...c }) => c);
