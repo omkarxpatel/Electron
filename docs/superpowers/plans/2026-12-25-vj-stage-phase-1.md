@@ -271,6 +271,8 @@
   - Its rAF loop is capped at 60 fps and stops while `document.visibilityState !== 'visible'`.
   - Each frame it runs `stepBeatClock`, then `stepSections` (or `resetSections` on track id change), then `stepDirector`, then `scene.render`.
   - Idle rule from the spec: no audio message for 1 s, or `level < 0.02` for 2 s.
+  - On each `{kind:'track'}` message, the palette becomes `pickPalette({ key, album: palette, stagePal: stage.pal })` and `scene.setTrackText(title, artist)` is called.
+  - With Safety zone on, the HUD shows the mockup's zone line (`#hzone`): "N of M laser beams dip below 3 m over the crowd", from `scene.safety()`, refreshed at 4 Hz.
 - `StageView` and `StageApp`, laid out as in mockup L170–L200:
   - the 3D canvas fills the window, with the HUD over its top left;
   - the views row and toggles row as in the mockup, using its labels;
