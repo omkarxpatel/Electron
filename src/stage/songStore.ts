@@ -178,7 +178,10 @@ export function useSongs(): SongsApi {
       for (const id of fit.songIds) evictedSongs.current.add(id);
       evictedTakes.current += fit.takes;
       const text = evictionNotice(evictedSongs.current.size, evictedTakes.current);
-      setNotices((l) => withNotice(l, { kind: 'evict', text }));
+      // A save that worked must not leave "storage is full" up beside the line
+      // that says what it cost. A pending load notice stays on purpose: a store
+      // cut on load whose first save then evicts shows both lines.
+      setNotices((l) => withNotice(l.filter((n) => n.kind !== 'save'), { kind: 'evict', text }));
     } else {
       setNotices((l) => (l.some((n) => n.kind === 'save' || (clearLoad && n.kind === 'load')) ? l.filter((n) => n.kind !== 'save' && !(clearLoad && n.kind === 'load')) : l));
     }
