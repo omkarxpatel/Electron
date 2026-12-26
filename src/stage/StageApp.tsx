@@ -147,7 +147,7 @@ export function StageApp() {
     );
   // The one songs store and pad list, the same ones the loop and the Perform tab use.
   const bottom = (output: boolean, show: LiveShowState) => (
-    <TimelineDock rt={rt} songs={songs} perform={perform} show={show} hidden={output} />
+    <TimelineDock rt={rt} stage={stage} songs={songs} perform={perform} show={show} hidden={output} />
   );
   return (
     <StageView

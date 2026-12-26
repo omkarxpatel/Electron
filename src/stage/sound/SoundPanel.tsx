@@ -59,8 +59,10 @@ export function SoundPanel({ api, view, scene }: SoundPanelProps) {
   // room rather than the stage: Haze is a stage edit too, and a haze drag
   // redid a 4096-cell heatmap on every move.
   const sources = useMemo(() => soundSources(stage), [stage.items]); // eslint-disable-line react-hooks/exhaustive-deps
+  // With no sources there is nothing to map: drawn anyway, every cell is the
+  // loudest and the plan went solid yellow under "Yellow is the loudest spot".
   const overlay = useMemo<PlanOverlay | null>(
-    () => (mode === 'off' ? null : { ...heatmap(stage, sources, mode), mode }),
+    () => (mode === 'off' || sources.length === 0 ? null : { ...heatmap(stage, sources, mode), mode }),
     [sources, stage.room, mode], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const hearing = useMemo(() => hearAt(sources, listener), [sources, listener]);
@@ -109,6 +111,7 @@ export function SoundPanel({ api, view, scene }: SoundPanelProps) {
           : 'Seen from above, stage at the top. The white ring is the listener: drag it, or click the floor, to listen from there.'}
       </p>
       {overlay && <p className="hint" id="heat-legend">{LEGEND[overlay.mode]}</p>}
+      {mode !== 'off' && !overlay && <p className="hint" id="heat-empty">No speakers on this stage yet, so there is nothing to map.</p>}
       <label className="f">
         <span>Heatmap</span>
         <select id="heat-mode" value={mode} onChange={(e) => setMode(e.target.value as HeatMode)}>
@@ -126,7 +129,12 @@ export function SoundPanel({ api, view, scene }: SoundPanelProps) {
       <div className="acts align">
         <button className="btn" id="align" disabled={!hasTowers} onClick={() => edit((s) => alignDelays(s, soundSources(s)))}>Align delays</button>
       </div>
-      <p className="hint">Sets each delay tower so it lands 10 ms after the main speakers, which keeps the sound coming from the stage.</p>
+      {/* Disabled says why: a greyed button with no reason reads as broken. */}
+      <p className="hint" id="align-hint">
+        {hasTowers
+          ? 'Sets each delay tower so it lands 10 ms after the main speakers, which keeps the sound coming from the stage.'
+          : 'Add a delay tower first, under Sound in the Build tab. Align delays then sets it to land 10 ms after the main speakers.'}
+      </p>
       <h3 className="sub">Speakers</h3>
       {speakers.length > 0 ? (
         <div className="list" aria-label="Speakers on this stage">

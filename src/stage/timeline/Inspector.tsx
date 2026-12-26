@@ -66,6 +66,8 @@ function TimeField({ id, label, value, hint, badHint, onCommit }: TimeFieldProps
 export interface InspectorProps {
   /** The selected block as drawn, so its times follow a drag; null for the song. */
   block: Block | null;
+  /** Why the selected cue lights nothing on this stage (its group or item is gone), or null. */
+  why: string | null;
   title: string;
   artist: string;
   doc: SongDoc | null;
@@ -92,7 +94,7 @@ export function Inspector(p: InspectorProps) {
   );
 }
 
-function CueDetails({ block: b, grid, onTime, onLook, onDelete }: InspectorProps & { block: Block }) {
+function CueDetails({ block: b, why, grid, onTime, onLook, onDelete }: InspectorProps & { block: Block }) {
   const lane = LANES.find((l) => l.id === b.lane)!;
   const lenMs = b.endMs - b.startMs;
   const beatMs = grid ? MS_PER_MINUTE / grid.bpm : 0;
@@ -104,6 +106,7 @@ function CueDetails({ block: b, grid, onTime, onLook, onDelete }: InspectorProps
         <span className={b.by === 'ai' ? 'badge ai' : 'badge you'} id="ev-by">{b.by === 'ai' ? 'AI' : 'You'}</span>
       </div>
       <p className="hint top" id="ev-pad">{b.cue.name}{b.shot ? ' · one hit' : ''}</p>
+      {why && <p className="hint warn" id="ev-why">{why}</p>}
       {b.by === 'ai' && <p className="hint">The AI wrote this cue. Change anything and it becomes yours.</p>}
 
       {/* Keyed by span: a draft typed for one cue must not land on the next one picked. */}

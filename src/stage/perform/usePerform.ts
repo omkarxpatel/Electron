@@ -130,12 +130,14 @@ export function usePerform(rt: ShowRuntime, stage: Stage, onRecord: () => void):
   const write = useCallback(() => {
     timer.current = 0;
     if (!dirty.current) return;
-    dirty.current = false;
     try {
       localStorage.setItem(PERFORM_KEY, JSON.stringify(storeRef.current));
+      // Only now: cleared before the write, a failed one was never tried again on pagehide.
+      dirty.current = false;
       setNotice((n) => (n?.kind === 'save' || n?.kind === 'load' ? null : n));
     } catch {
-      // Quota or a disabled store: the pads last until the window closes, and the person is told so.
+      // Quota or a disabled store: the pads last until the window closes, and
+      // the person is told so. Still dirty, so pagehide tries once more.
       setNotice({ kind: 'save', text: SAVE_FAILED });
     }
   }, []);

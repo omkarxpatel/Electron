@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LANES } from '../director';
-import type { PerformApi } from '../perform/usePerform';
+import { resolveTarget } from '../mixer';
+import { emptyTargetLine, type PerformApi } from '../perform/usePerform';
 import { newTakeIdentity, writeAiCues, type ShowRuntime } from '../showRuntime';
 import { activeTake } from '../songs';
 import type { SongsApi } from '../songStore';
@@ -9,7 +10,7 @@ import {
   type BeatGrid, type Block, type Snap,
 } from '../takeEdit';
 import { trackTimeAt } from '../trackClock';
-import type { CueLook, LaneId, PadCue, SongDoc, SongMeta, Take, TakeEvent } from '../types';
+import type { CueLook, LaneId, PadCue, SongDoc, SongMeta, Stage, Take, TakeEvent } from '../types';
 import type { LiveShowState } from '../useLiveShow';
 import {
   drawPlayhead, drawTimeline, hitTimeline, labelWidthFor, LANES_Y_PX, msOfX, ROW_H_PX, timelineHeightPx, xOfMs, type TimelineView,
@@ -67,6 +68,8 @@ const newSpan = (): string => `tl-${Date.now().toString(36)}-${(++spanSeq).toStr
 
 export interface TimelineDockProps {
   rt: ShowRuntime;
+  /** For what a picked cue's group or item still names on this stage. */
+  stage: Stage;
   songs: SongsApi;
   perform: PerformApi;
   show: LiveShowState;
@@ -74,7 +77,7 @@ export interface TimelineDockProps {
   hidden: boolean;
 }
 
-export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockProps) {
+export function TimelineDock({ rt, stage, songs, perform, show, hidden }: TimelineDockProps) {
   // ── Which song ─────────
   const meta = rt.meta;
   const currentId = meta?.trackId ?? null;
@@ -108,6 +111,8 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
   const [dragBlocks, setDragBlocks] = useState<readonly Block[] | null>(null);
   const shown = dragBlocks ?? blocks;
   const selBlock = sel === null ? null : shown.find((b) => b.span === sel) ?? null;
+  // A cue whose group or item is gone lights nothing; the pads' own line says why.
+  const selWhy = selBlock ? emptyTargetLine(selBlock.cue.target, resolveTarget(stage, selBlock.cue.target, LANES)) : null;
   const [addLane, setAddLane] = useState<LaneId | null>(null);
   const [addPadId, setAddPadId] = useState<string | null>(null);
   const [undo, setUndo] = useState<Undo>(NO_UNDO);
@@ -243,13 +248,15 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
     return () => cancelAnimationFrame(raf);
   }, [hidden, playing]);
 
-  // The preview is of the song that is playing, and only while the dock shows it.
+  // The preview is of the song that is playing, and only while the dock shows
+  // it. Held through Output mode (which hides the dock) or onto the next track,
+  // it reached the projector: a paused song showing a moment nobody chose.
   useEffect(() => {
-    if (!isCurrent) rt.previewMs = null;
-  }, [isCurrent, rt]);
+    if (!isCurrent || hidden) rt.previewMs = null;
+  }, [isCurrent, hidden, rt]);
   useEffect(() => () => {
     rt.previewMs = null;
-  }, [rt]);
+  }, [rt, currentId]);
 
   // ── Edits ─────────
   const pushStep = (step: UndoStep): void =>
@@ -573,7 +580,7 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
           <canvas className="tl-ph" ref={overlayRef} aria-hidden="true" style={{ height: HEIGHT_PX }} />
         </div>
         <Inspector
-          block={selBlock} title={title} artist={artist} doc={doc} take={take} grid={grid}
+          block={selBlock} why={selWhy} title={title} artist={artist} doc={doc} take={take} grid={grid}
           onTime={onTime} onLook={onLook} onDelete={deleteSel}
           onForget={doc ? () => {
             songs.forget(doc.trackId);

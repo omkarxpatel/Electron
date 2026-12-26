@@ -135,23 +135,25 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
   // Blackout left on by accident reads as a crashed show.
   useEffect(() => {
     const onKey = (down: boolean) => (e: KeyboardEvent): void => {
-      const k = e.key.toLowerCase();
+      // By code, as RESERVED_CODES reserves them and pads bind them: matched by
+      // e.key, on Dvorak or AZERTY the key no pad could take and the key that
+      // fired the blinder were two different keys.
+      const c = e.code;
       // Releasing always lets go, whatever is held: press X, hold Cmd, release X
       // must not leave Blackout on, and in a live set a stuck blackout reads as
       // a crashed show.
       if (!down) {
-        if (k === 'b') onToggles({ blinder: false });
-        else if (k === 'x') onToggles({ blackout: false });
+        if (c === 'KeyB') onToggles({ blinder: false });
+        else if (c === 'KeyX') onToggles({ blackout: false });
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || isTextEntry(e.target)) return;
-      if (k === 'b') onToggles({ blinder: true });
-      else if (k === 'x') onToggles({ blackout: true });
-      else if (k === 'f') toggleOutput();
-      // By code, as RESERVED_CODES reserves it, so on another layout it is the
-      // key no pad can bind. Also not from a focused select or slider: those
-      // own their letters, and a select's type-ahead would toggle the dock.
-      else if (e.code === 'KeyT' && !blocksPadKeys(document.activeElement as HTMLElement | null)) setTimeline((v) => !v);
+      if (c === 'KeyB') onToggles({ blinder: true });
+      else if (c === 'KeyX') onToggles({ blackout: true });
+      else if (c === 'KeyF') toggleOutput();
+      // Also not from a focused select or slider: those own their letters, and
+      // a select's type-ahead would toggle the dock.
+      else if (c === 'KeyT' && !blocksPadKeys(document.activeElement as HTMLElement | null)) setTimeline((v) => !v);
     };
     const kd = onKey(true), ku = onKey(false);
     // A key released while the window was not focused never sends its keyup.

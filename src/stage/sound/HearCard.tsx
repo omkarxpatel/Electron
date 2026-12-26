@@ -37,7 +37,9 @@ export function HearCard({ hearing }: { hearing: Hearing }) {
               <Fragment key={b}>{i > 0 && ' · '}<span>{`${BAND_NAMES[b]} ${Math.round(hearing.db[b])} dB`}</span></Fragment>
             ))} (estimate)
           </p>
-          {first && <p id="hear-first">First to arrive: {first.name}, {Math.round(first.ms)} ms</p>}
+          {/* "First you hear", not "first to arrive": it is the first within 15 dB of
+              the loudest (firstId), so it can sit below an earlier, fainter arrival in the list. */}
+          {first && <p id="hear-first">First you hear: {first.name}, {Math.round(first.ms)} ms</p>}
           <ol className="arrivals" aria-label="Arrivals, earliest first">
             {hearing.arrivals.slice(0, MAX_ARRIVALS).map((a) => {
               const b = loudest(a.db);

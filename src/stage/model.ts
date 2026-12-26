@@ -84,8 +84,19 @@ export const FIELDS: Record<ItemKind, FieldSpec[]> = {
   barrier: [RG('w', 'Length', 2, 60, 0.5, ' m')],
   truss: [RG('w', 'Length', 2, 60, 0.5, ' m'), { key: 'legs', label: 'Legs to the floor', type: 'check' }],
   crowd: [RG('w', 'Width', 4, 70, 1, ' m'), RG('d', 'Depth', 4, 70, 1, ' m'), RG('density', 'People per m²', 0.1, 1.2, 0.05, '')],
-  speaker: [RG('count', 'Boxes', 1, 16, 1, ''), RG('tilt', 'Curve', 0, 20, 1, '°'), ...AIMED],
-  sub: [RG('count', 'Subs', 1, 16, 1, ''), RG('gap', 'Gap', 0.8, 3, 0.1, ' m'), LEVEL, DELAY, { key: 'invert', label: 'Flip polarity', type: 'check', hint: 'Makes these subs pull while the others push, so where they arrive together the bass cancels.' }],
+  // Curve says it is looks only: the acoustic model ignores it, beside an Aim that matters.
+  speaker: [
+    { ...RG('count', 'Boxes', 1, 16, 1, ''), hint: 'More boxes play louder: twice as many is 3 dB more.' },
+    { ...RG('tilt', 'Curve', 0, 20, 1, '°'), hint: 'Bends the hang for the look only. What you hear follows Aim up or down.' },
+    ...AIMED,
+  ],
+  sub: [
+    { ...RG('count', 'Subs', 1, 16, 1, ''), hint: 'How many subs stand in the row. They add up where they arrive together.' },
+    { ...RG('gap', 'Gap', 0.8, 3, 0.1, ' m'), hint: 'The space between subs. A wider row makes the bass stronger in some places and weaker in others.' },
+    LEVEL,
+    DELAY,
+    { key: 'invert', label: 'Flip polarity', type: 'check', hint: 'Makes these subs pull while the others push, so where they arrive together the bass cancels.' },
+  ],
   laser: [SEL('pattern', 'Own pattern', PATTERNS), RG('beams', 'Beams', 1, 48, 1, ''), RG('spread', 'Spread', 2, 60, 1, '°'), RG('tilt', 'Tilt', -80, 80, 1, '°'), RG('speed', 'Speed', 0.25, 4, 0.25, '×'), ...COLF],
   heads: [SEL('pattern', 'Own movement', HPATTERNS), RG('count', 'Heads', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 6, 0.5, ' m'), RG('spread', 'Beam angle', 2, 30, 1, '°'), RG('tilt', 'Tilt', -85, 85, 1, '°'), RG('speed', 'Speed', 0.25, 4, 0.25, '×'), ...COLF],
   tubes: [SEL('pattern', 'Own pattern', TPATTERNS), RG('count', 'Tubes', 1, 16, 1, ''), RG('gap', 'Gap', 0.3, 3, 0.1, ' m'), RG('h', 'Tube height', 1, 12, 0.5, ' m'), ...COLF],

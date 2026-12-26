@@ -3488,6 +3488,16 @@ console.log('Sound');
     if (sound !== 'speaker:Line array,sub:Subs,frontfill:Front fill,delaytower:Delay tower') bad.push(`Sound offers ${sound}`);
     return { ok: bad.length === 0, detail: bad.join(' | ') };
   });
+
+  // M4: every control has a visible one-line description. Curve most of all:
+  // the acoustic model ignores it, beside an Aim that changes what you hear,
+  // so with no line a person tunes the one that does nothing.
+  checkTry('model: every sound field says what it does, and Curve says it is looks only', () => {
+    const bare = SOUND_KINDS.flatMap((k) => (FIELDS[k] ?? []).filter((f) => !(typeof f.hint === 'string' && f.hint.trim())).map((f) => `${k}.${f.key}`));
+    const curve = FIELDS.speaker?.find((f) => f.key === 'tilt')?.hint ?? '';
+    const ok = bare.length === 0 && /look only/.test(curve) && /Aim/.test(curve);
+    return { ok, detail: bare.length ? `no hint: ${bare.join(', ')}` : curve };
+  });
 }
 
 cleanup();
