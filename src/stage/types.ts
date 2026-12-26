@@ -174,6 +174,7 @@ export interface BeamState {
  * their intensity is folded into the colour. A tube's pixel 0 is its bottom.
  * A screen's `edge` is null when it has no edge strip, and black when the
  * strip is there but dark, so the frame's shape follows the stage, not the show.
+ * Its `blast` (0 to 1) is the Blinder's white wash over the picture.
  */
 export type FixtureState =
   | { kind: 'laser'; id: string; beams: BeamState[] }
@@ -182,7 +183,7 @@ export type FixtureState =
   | { kind: 'strobe' | 'blinder'; id: string; units: { dimmer: number; color: Rgb }[] }
   /** `firing` is a request, never a command: hardware must add arming and interlocks first. */
   | { kind: 'co2' | 'flame' | 'spark'; id: string; units: { firing: boolean; ageS: number | null }[] }
-  | { kind: 'screen'; id: string; content: string; dimmer: number; palette: [Rgb, Rgb, Rgb]; edge: Rgb | null };
+  | { kind: 'screen'; id: string; content: string; dimmer: number; blast: number; palette: [Rgb, Rgb, Rgb]; edge: Rgb | null };
 
 export interface FixtureFrame {
   tS: number;

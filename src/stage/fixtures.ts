@@ -365,6 +365,8 @@ function fillScreen(s: ScreenState, it: StageItem, look: LaneLook, x: FixtureInp
   const P = lanePal(look, x.palette) ?? x.palette;
   s.content = content;
   s.dimmer = lit ? br : 0;
+  // The Blinder whites out the screens as it does the rig (BL, L1952); Blackout wins.
+  s.blast = x.toggles.blinder && !x.toggles.blackout ? 1 : 0;
   for (let k = 0; k < 3; k++) hexInto(s.palette[k], P[k]);
   if (s.edge) {
     const I = lit ? look.lvl * (0.4 + 0.6 * x.features.kick) : 0;
@@ -391,7 +393,7 @@ function blank(kind: FixtureKind, it: StageItem): FixtureState {
     case 'co2':
     case 'flame':
     case 'spark': return { kind, id, units: times(unitCount(it), () => ({ firing: false, ageS: null })) };
-    case 'screen': return { kind, id, content: 'off', dimmer: 0, palette: [rgb0(), rgb0(), rgb0()], edge: it.edge ? rgb0() : null };
+    case 'screen': return { kind, id, content: 'off', dimmer: 0, blast: 0, palette: [rgb0(), rgb0(), rgb0()], edge: it.edge ? rgb0() : null };
   }
 }
 

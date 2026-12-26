@@ -711,6 +711,13 @@ check('fixtures follow stage.items order, with the structure left out',
   const held = frameAt(festival, { beat: 10, toggles: { ...TOGGLES, blinder: true } });
   const flashers = (f) => [...unitsOf(f, 'strobe'), ...unitsOf(f, 'blinder')].map((u) => u.dimmer);
   check('Blinder held puts every strobe and blinder unit at full', flashers(off).every((x) => x === 0) && flashers(held).length === 12 && flashers(held).every((x) => x === 1));
+  // The Blinder's white wash over the screens is part of the show, so it is
+  // in the frame (D10): an LED wall output reads it from there, as the preview does.
+  const blasts = (f) => f.fixtures.filter((x) => x.kind === 'screen').map((x) => x.blast);
+  const dark = frameAt(festival, { beat: 10, toggles: { ...TOGGLES, blinder: true, blackout: true } });
+  check('Blinder held sets every screen\'s blast to 1, none otherwise, and Blackout wins',
+    blasts(held).length > 0 && blasts(held).every((x) => x === 1) && blasts(off).every((x) => x === 0) && blasts(dark).every((x) => x === 0),
+    `held ${blasts(held)}, off ${blasts(off)}, blackout ${blasts(dark)}`);
 }
 
 // Freeze holds movement at the beat of the frame being refilled (mockup frozenMb).

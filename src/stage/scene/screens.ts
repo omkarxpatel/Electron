@@ -37,8 +37,6 @@ export interface ScreenInputs {
   kick: number;
   bass: number;
   energy: number;
-  /** The Blinder button's white wash, 0 to 1. */
-  blast: number;
   /** 32 bands, 0 to 1. */
   bands: Float32Array;
   /** 128 samples, -1 to 1. */
@@ -208,7 +206,7 @@ export function createScreens(scene: THREE.Scene): ScreenSet {
     s.mesh.position.set(it.x, it.y, it.z);
     s.mesh.rotation.set(0, it.yaw * DEG, 0);
     s.mesh.scale.set(it.w ?? 1, it.h ?? 1, 1);
-    const content = st.content, br = st.dimmer, BL = x.blast;
+    const content = st.content, br = st.dimmer, BL = st.blast;
     const cx = s.cx, W = s.cv.width, H = s.cv.height, A = Math.min(1, br);
     if ((br <= SCREEN_MIN_LEVEL || content === 'off') && BL <= 0) {
       if (!s.dark) {

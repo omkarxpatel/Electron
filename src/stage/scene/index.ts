@@ -94,7 +94,7 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
   const bgc = [BG[0], BG[1], BG[2]];
   let energy = 0, energyFresh = true;
   const bands = new Float32Array(BANDS), wave = new Float32Array(WAVE_POINTS);
-  const sx: ScreenInputs = { dtS: 0, tS: 0, beat: 0, kick: 0, bass: 0, energy: 0, blast: 0, bands, wave, title: '' };
+  const sx: ScreenInputs = { dtS: 0, tS: 0, beat: 0, kick: 0, bass: 0, energy: 0, bands, wave, title: '' };
   // Reduced motion: the crowd and the camera hold still, and views cut rather than glide.
   const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const hexCache = new Map<string, readonly [number, number, number]>();
@@ -176,7 +176,8 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
       energy = F.level;
       energyFresh = false;
     } else energy += (F.level - energy) * Math.min(1, dtS * ENERGY_RATE_PER_S);
-    // Blinder whites out the screens and the room as the mockup's did; Blackout wins (spec).
+    // Blinder whites out the flares and the room as the mockup's did; Blackout wins (spec).
+    // The screens' wash is in the frame (`blast`), so an LED wall output gets it too.
     const BL = T.blinder && !T.blackout ? 1 : 0;
 
     // Screen pictures. The feed's spectrum is already 32 bands from 0 to 1;
@@ -199,7 +200,6 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
     sx.kick = F.kick;
     sx.bass = F.bass;
     sx.energy = energy;
-    sx.blast = BL;
 
     updateCamera(dtS, f.beat);
     paint.begin(stage.room, haze, BL);
