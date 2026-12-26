@@ -8,6 +8,7 @@ import { createShowRuntime, recordPadEdges, startRecording, stopRecording } from
 import { useSongs } from './songStore';
 import { StageView } from './StageView';
 import { useStageStore } from './store';
+import { TimelineDock } from './timeline/TimelineDock';
 import { trackTimeAt } from './trackClock';
 import type { Toggles } from './types';
 import type { LiveShowState } from './useLiveShow';
@@ -93,10 +94,14 @@ export function StageApp() {
     ) : (
       <button className="btn side-open" aria-expanded={false} onClick={() => setOpen(true)}>{tab === 'build' ? 'Build the stage' : 'Perform'}</button>
     );
+  // The one songs store and pad list, the same ones the loop and the Perform tab use.
+  const bottom = (output: boolean, show: LiveShowState) => (
+    <TimelineDock rt={rt} songs={songs} perform={perform} show={show} hidden={output} />
+  );
   return (
     <StageView
       stage={stage} toggles={toggles} onToggles={onToggles} onHaze={onHaze} onHazeEnd={api.endEdit}
-      view={api.store.view} onView={api.setView} side={side} rt={rt} songs={songs}
+      view={api.store.view} onView={api.setView} side={side} bottom={bottom} rt={rt} songs={songs}
     />
   );
 }

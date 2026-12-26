@@ -68,6 +68,48 @@ function lookFor(lane: LaneId, look: CueLook): CueLook {
   return { ...look, pat, content: 'fixture' };
 }
 
+// ── Look fields ─────────
+export interface LookFieldsProps {
+  lane: LaneId;
+  look: CueLook;
+  /** 'pad-' here, 'ev-' in the timeline's Inspector: both can be on screen at once, and ids must not repeat. */
+  idPrefix: string;
+  onLook: (patch: Partial<CueLook>) => void;
+}
+
+/** A lane's look fields, shared with the timeline's Inspector so a cue there reads and edits as its pad does. */
+export function LookFields({ lane, look, idPrefix, onLook }: LookFieldsProps) {
+  return (
+    <>
+      {CUEF[lane].map((f) => {
+        const v = look[f.key];
+        const value = f.opts.some(([o]) => o === v) ? v : f.fallback;
+        return (
+          <label className="f" key={f.key + f.label}>
+            <span>{f.label}</span>
+            <select id={idPrefix + f.key} value={value} onChange={(e) => onLook({ [f.key]: e.target.value } as Partial<CueLook>)}>
+              {f.opts.map(([o, l]) => <option key={o} value={o}>{l}</option>)}
+            </select>
+            <small className="hint">{f.hint}</small>
+          </label>
+        );
+      })}
+      <label className="f">
+        <span>Level<output id={idPrefix + 'lvl-now'}>{Math.round(look.lvl * 100)}%</output></span>
+        <input type="range" id={idPrefix + 'lvl'} min="0" max="1" step="0.05" value={look.lvl} onChange={(e) => onLook({ lvl: +e.target.value })} />
+        <small className="hint">How bright the pad’s look is, from off to full.</small>
+      </label>
+      {SPEED_LANES.includes(lane) && (
+        <label className="f">
+          <span>Speed<output id={idPrefix + 'speed-now'}>{look.speed}×</output></span>
+          <input type="range" id={idPrefix + 'speed'} min={SPEED_RANGE[0]} max={SPEED_RANGE[1]} step="0.25" value={look.speed} onChange={(e) => onLook({ speed: +e.target.value })} />
+          <small className="hint">Multiplies how fast the lights move. 1× is each fixture’s own speed.</small>
+        </label>
+      )}
+    </>
+  );
+}
+
 // ── Editor ─────────
 export interface PadEditorProps {
   pad: PadCue;
@@ -131,7 +173,6 @@ export function PadEditor({ pad, bank, stage, api }: PadEditorProps) {
 
   // A stored length that is not on the list (sanitize allows any in range) is still shown, not replaced.
   const lengths = LENGTHS_BEATS.includes(pad.lengthBeats) ? LENGTHS_BEATS : [...LENGTHS_BEATS, pad.lengthBeats].sort((a, b) => a - b);
-  const speedOn = SPEED_LANES.includes(lane);
   const shotOk = SHOT_LANES.includes(lane);
 
   return (
@@ -197,31 +238,7 @@ export function PadEditor({ pad, bank, stage, api }: PadEditorProps) {
       {targetWhy && <p className="hint warn" id="pad-target-why">{targetWhy}</p>}
 
       <h3 className="sub">Look</h3>
-      {CUEF[lane].map((f) => {
-        const v = pad.look[f.key];
-        const value = f.opts.some(([o]) => o === v) ? v : f.fallback;
-        return (
-          <label className="f" key={f.key + f.label}>
-            <span>{f.label}</span>
-            <select id={'pad-' + f.key} value={value} onChange={(e) => setLook({ [f.key]: e.target.value } as Partial<CueLook>)}>
-              {f.opts.map(([o, l]) => <option key={o} value={o}>{l}</option>)}
-            </select>
-            <small className="hint">{f.hint}</small>
-          </label>
-        );
-      })}
-      <label className="f">
-        <span>Level<output id="pad-lvl-now">{Math.round(pad.look.lvl * 100)}%</output></span>
-        <input type="range" id="pad-lvl" min="0" max="1" step="0.05" value={pad.look.lvl} onChange={(e) => setLook({ lvl: +e.target.value })} />
-        <small className="hint">How bright the pad’s look is, from off to full.</small>
-      </label>
-      {speedOn && (
-        <label className="f">
-          <span>Speed<output id="pad-speed-now">{pad.look.speed}×</output></span>
-          <input type="range" id="pad-speed" min={SPEED_RANGE[0]} max={SPEED_RANGE[1]} step="0.25" value={pad.look.speed} onChange={(e) => setLook({ speed: +e.target.value })} />
-          <small className="hint">Multiplies how fast the lights move. 1× is each fixture’s own speed.</small>
-        </label>
-      )}
+      <LookFields lane={lane} look={pad.look} idPrefix="pad-" onLook={setLook} />
 
       <label className="f">
         <span>Trigger</span>

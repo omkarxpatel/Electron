@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createStageScene, type StageScene } from './scene';
 import { audienceZones } from './fixtures';
+import { blocksPadKeys } from './perform';
 import { useLiveShow, type LiveShowState } from './useLiveShow';
 import type { ShowRuntime } from './showRuntime';
 import type { SongsApi } from './songStore';
@@ -35,6 +36,12 @@ export interface StageViewProps {
    * `show` is the HUD's state, so the pads and the record bar follow the show at 4 Hz.
    */
   side?: (output: boolean, show: LiveShowState) => ReactNode;
+  /**
+   * The timeline dock, under the stage while it is open (T, or the Timeline
+   * button). Handed `output` like `side`: it stays mounted but hidden in
+   * Output mode, so its zoom and undo outlive a trip to the projector.
+   */
+  bottom?: (output: boolean, show: LiveShowState) => ReactNode;
   /** The window's one show runtime: the loop writes the beat into it, the pads read it. */
   rt: ShowRuntime;
   /** The window's one songs store: the loop replays its takes and saves the one a track change stops. */
@@ -68,10 +75,11 @@ function zoneLine(stage: Stage, scene: StageScene): { text: string; ok: boolean 
   return { text: `All ${total} laser beams stay above 3 m over the crowd`, ok: true };
 }
 
-export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side, rt, songs }: StageViewProps) {
+export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side, bottom, rt, songs }: StageViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = useState<StageScene | null>(null);
   const [output, setOutput] = useState(false);
+  const [timeline, setTimeline] = useState(false);
   const [zone, setZone] = useState<{ text: string; ok: boolean } | null>(null);
   const show = useLiveShow(scene, stage, toggles, NO_OUTPUTS, rt, songs);
 
@@ -127,6 +135,10 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
       if (k === 'b') onToggles({ blinder: true });
       else if (k === 'x') onToggles({ blackout: true });
       else if (k === 'f') toggleOutput();
+      // By code, as RESERVED_CODES reserves it, so on another layout it is the
+      // key no pad can bind. Also not from a focused select or slider: those
+      // own their letters, and a select's type-ahead would toggle the dock.
+      else if (e.code === 'KeyT' && !blocksPadKeys(document.activeElement as HTMLElement | null)) setTimeline((v) => !v);
     };
     const kd = onKey(true), ku = onKey(false);
     // A key released while the window was not focused never sends its keyup.
@@ -241,7 +253,8 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
                 <button key={v.id} className="btn" aria-pressed={v.id === view} onClick={() => onView(v.id)}>{v.name}</button>
               ))}
             </div>
-            <button className="btn out" onClick={toggleOutput}>Output</button>
+            <button className="btn out" id="timeline-btn" aria-pressed={timeline} onClick={() => setTimeline((v) => !v)}>Timeline</button>
+            <button className="btn" onClick={toggleOutput}>Output</button>
           </div>
           <div className="bar toggles">
             <button className="btn" aria-pressed={toggles.freeze} onClick={() => onToggles({ freeze: !toggles.freeze })}>Freeze movement</button>
@@ -251,8 +264,9 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
             <label className="rng">Haze <input type="range" min="0" max="1" step="0.01" value={stage.haze} onChange={(e) => onHaze(+e.target.value)} onPointerUp={onHazeEnd} onKeyUp={onHazeEnd} onBlur={onHazeEnd} /></label>
             <label className="chk"><input type="checkbox" checked={toggles.fullStrobe} onChange={(e) => onToggles({ fullStrobe: e.target.checked })} /> Full-speed strobes</label>
           </div>
-          <p className="hint">Drag the view to look around; double-click to reset it. Strobes are held to three flashes a second unless you turn on full speed. Hold B for the blinder, X for blackout, F for output. Pads fire from their keys unless you're typing in a field.</p>
+          <p className="hint">Drag the view to look around; double-click to reset it. Strobes are held to three flashes a second unless you turn on full speed. Hold B for the blinder, X for blackout, F for output, T for the timeline. Pads fire from their keys unless you're typing in a field.</p>
         </div>
+        {timeline && bottom?.(output, show)}
       </div>
       {side?.(output, show)}
     </div>

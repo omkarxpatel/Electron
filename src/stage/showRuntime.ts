@@ -4,7 +4,7 @@ import { armRecorder, createRecorder, createReplay, recordEdges, stopRecorder, t
 import { normalizeEvents, trackBeat } from './songs';
 import type { SongsApi } from './songStore';
 import { createTrackClock, trackTimeAt, type TrackClockState, type TrackJump } from './trackClock';
-import type { LaneModes, PadEdge, SongGrid, SongMeta, Take } from './types';
+import type { LaneModes, PadEdge, SongDoc, SongGrid, SongMeta, Take } from './types';
 
 // ── Constants ─────────
 const LANE_IDS = LANES.map((l) => l.id);
@@ -51,6 +51,12 @@ export interface ShowRuntime {
   recGrid: SongGrid | null;
   /** The armed take has hit 4000 events and refuses new presses. */
   recFull: boolean;
+  /**
+   * A song time the timeline is previewing, set by a click on its ruler while
+   * the song is paused. The loop shows the take there instead of where the
+   * song stopped; it clears this when the song plays, and the dock when it closes.
+   */
+  previewMs: number | null;
 }
 
 export function createShowRuntime(): ShowRuntime {
@@ -59,7 +65,7 @@ export function createShowRuntime(): ShowRuntime {
   return {
     now: { tS: 0, beat: 0, bpm: 120 }, live: createLive(), modes, onEdges: null, track: createTrackClock(), jumps: [],
     replay: createReplay(), recorder: createRecorder(), take: null, recording: false, meta: null, lastPositionMs: 0,
-    recGrid: null, recFull: false,
+    recGrid: null, recFull: false, previewMs: null,
   };
 }
 
@@ -98,6 +104,18 @@ function lastTakeNumber(takes: readonly Take[]): number {
 }
 
 /**
+ * A new take's id and name, as Record makes them: an id none of the song's
+ * takes has, and "Take N" past the highest N. The timeline uses it too, for a
+ * first cue added to a song that has no take.
+ */
+export function newTakeIdentity(doc: SongDoc | null, nowMs: number): { id: string; name: string } {
+  const taken = new Set(doc?.takes.map((x) => x.id) ?? []);
+  let id: string;
+  do id = `take-${nowMs.toString(36)}-${(++takeSeq).toString(36)}`; while (taken.has(id));
+  return { id, name: `Take ${lastTakeNumber(doc?.takes ?? []) + 1}` };
+}
+
+/**
  * Arms a take for the playing song. Replace starts empty and the old take
  * stops playing while it records; Add starts from the take that is playing
  * and keeps playing it. Returns false when there is nothing to record against.
@@ -109,12 +127,10 @@ export function startRecording(rt: ShowRuntime, songs: SongsApi, mode: RecorderM
   const grid = doc && doc.bpm !== null && doc.beatPhaseMs !== null
     ? { bpm: doc.bpm, beatPhaseMs: doc.beatPhaseMs }
     : clockGrid(t.positionMs, rt.now.beat, rt.now.bpm);
-  const taken = new Set(doc?.takes.map((x) => x.id) ?? []);
-  let id: string;
-  do id = `take-${nowMs.toString(36)}-${(++takeSeq).toString(36)}`; while (taken.has(id));
+  const { id, name } = newTakeIdentity(doc, nowMs);
   // Add records over the take you can hear; one that is not playing (none, or
   // another version's) is nothing to add to, so it starts empty like Replace.
-  armRecorder(rt.recorder, mode, mode === 'overdub' ? rt.take : null, id, `Take ${lastTakeNumber(doc?.takes ?? []) + 1}`, nowMs);
+  armRecorder(rt.recorder, mode, mode === 'overdub' ? rt.take : null, id, name, nowMs);
   rt.recording = true;
   rt.recGrid = grid;
   rt.recFull = false;

@@ -558,3 +558,271 @@ h3.sub {
   opacity: 0.55;
   pointer-events: none;
 }
+
+/* ── Timeline dock ───────── */
+.tl-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+  container-type: inline-size;
+}
+
+/* The display above beats the hidden attribute's own; Output mode hides the dock with it. */
+.tl-dock[hidden] {
+  display: none;
+}
+
+.tl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: end;
+}
+
+.tl-f {
+  display: grid;
+  gap: 3px;
+}
+
+.tl-f > span {
+  color: var(--mute);
+  font-size: 13px;
+}
+
+.tl-song select {
+  min-width: 260px;
+}
+
+.tl-pad select {
+  min-width: 200px;
+}
+
+.tl-dock select,
+.tl-dock input[type='text'] {
+  min-height: 40px;
+  font: 15px Inter, system-ui, sans-serif;
+  background: var(--p2);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 10px;
+  box-sizing: border-box;
+}
+
+.tl-dock select:disabled {
+  opacity: 0.55;
+}
+
+.tl-dock select:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+.tl-f .seg .btn {
+  min-width: 42px;
+  min-height: 40px;
+  padding: 0;
+  justify-content: center;
+  font-size: 19px;
+}
+
+.tl-dock .tl-undo {
+  min-height: 40px;
+}
+
+/* A control's name, then what it does: every control in the bar says so on screen. */
+.tl-hints {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 1px 20px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--mute);
+}
+
+.tl-hints div {
+  display: flex;
+  gap: 6px;
+}
+
+.tl-hints dt {
+  flex: none;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.tl-hints dd {
+  margin: 0;
+}
+
+.tl-dock .tl-empty {
+  margin: 0;
+  color: #ffd45e;
+}
+
+.tl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 12px;
+  align-items: start;
+}
+
+.tl-box {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0c1016;
+}
+
+/* The box clips an outline, so its border is the focus ring. */
+.tl-box:has(#tl:focus-visible) {
+  border-color: var(--acc);
+}
+
+#tl {
+  display: block;
+  width: 100%;
+  touch-action: none;
+  outline: none;
+}
+
+.tl-ph {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  pointer-events: none;
+}
+
+/* As tall as the lanes, and scrolls: a cue's look fields must not push the stage off screen. */
+.insp {
+  box-sizing: border-box;
+  height: var(--tl-h);
+  overflow-y: auto;
+  background: var(--p1);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 14px 12px;
+}
+
+@container (max-width: 760px) {
+  .tl-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .insp {
+    height: auto;
+    max-height: 320px;
+  }
+}
+
+.insp .ihead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.insp h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.insp h3.sub {
+  margin: 14px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.insp .sw {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex: none;
+}
+
+.insp .hint.top {
+  margin-top: 2px;
+}
+
+.badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--p2);
+  color: var(--mute);
+}
+
+.badge.you {
+  background: var(--acc);
+  color: var(--accInk);
+}
+
+/* Hatched like an AI block on the canvas, so the badge and the block read as one thing. */
+.badge.ai {
+  background: repeating-linear-gradient(135deg, #2c3646 0 4px, #1b222c 4px 8px);
+  color: var(--ink);
+}
+
+.insp .two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 10px;
+  align-items: start;
+}
+
+/* Top-aligned rows: stretched to a taller neighbour, a field spread its label and input apart. */
+.insp .two .f {
+  margin: 8px 0 0;
+  align-content: start;
+}
+
+.insp input[type='text'] {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.insp select {
+  width: 100%;
+}
+
+.insp input[type='range'] {
+  accent-color: var(--acc);
+  height: 30px;
+  width: 100%;
+  margin: 0;
+}
+
+.insp .acts {
+  margin-top: 12px;
+}
+
+.facts {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.facts li {
+  background: var(--p2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 10px;
+  font-size: 13px;
+  color: var(--mute);
+}
+
+.facts b {
+  color: var(--ink);
+  font-weight: 600;
+}

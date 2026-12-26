@@ -114,7 +114,9 @@ export function deleteBlock(blocks: readonly Block[], span: string): Block[] {
 /** `lengthMs: null` keeps the length. A shot ignores it. */
 export function setBlockTime(blocks: readonly Block[], span: string, startMs: number, lengthMs: number | null, durationMs: number): Block[] {
   return edit(blocks, span, (b) => {
-    const len = b.shot ? 0 : clamp(lengthMs ?? b.endMs - b.startMs, 0, durationMs);
+    // Never under MIN_BLOCK_MS, as a resize is held: a typed 0 made a
+    // zero-length hold, which the timeline draws and replays as a shot.
+    const len = b.shot ? 0 : clamp(lengthMs ?? b.endMs - b.startMs, MIN_BLOCK_MS, durationMs);
     const start = clamp(startMs, 0, Math.max(0, durationMs - len));
     return { ...b, startMs: start, endMs: start + len };
   });

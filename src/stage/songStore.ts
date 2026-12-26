@@ -29,9 +29,11 @@ export interface SongsApi {
   /**
    * The saved take becomes active and keeps `meta.durationMs`, the length it
    * was recorded and normalized against; the song's grid is set if still
-   * null; past 10 takes the oldest inactive one goes.
+   * null; past 10 takes the oldest inactive one goes. `grid` is null for a
+   * take the timeline starts on a song with no grid: a made-up one would
+   * become the song's grid for good.
    */
-  saveTake(meta: SongMeta, take: Take, grid: SongGrid): void;
+  saveTake(meta: SongMeta, take: Take, grid: SongGrid | null): void;
   /** Null is "None": the AI and the pads only. */
   setActiveTake(trackId: string, takeId: string | null): void;
   renameTake(trackId: string, takeId: string, name: string): void;
@@ -155,14 +157,14 @@ export function useSongs(): SongsApi {
 
   const touch = useCallback((meta: SongMeta) => commit((s) => touchSong(s, meta, Date.now()), false), [commit]);
 
-  const saveTake = useCallback((meta: SongMeta, take: Take, grid: SongGrid) => {
+  const saveTake = useCallback((meta: SongMeta, take: Take, grid: SongGrid | null) => {
     // Its own length, not the song's: touchSong never moves the song's, so a
     // take recorded on a new version was matched against the old one and never played.
     const own: Take = { ...take, durationMs: meta.durationMs };
     commit((s) => withDoc(touchSong(s, meta, Date.now()), meta.trackId, (d) => ({
       ...d,
-      bpm: d.bpm ?? grid.bpm,
-      beatPhaseMs: d.beatPhaseMs ?? grid.beatPhaseMs,
+      bpm: d.bpm ?? grid?.bpm ?? null,
+      beatPhaseMs: d.beatPhaseMs ?? grid?.beatPhaseMs ?? null,
       takes: capTakes([...d.takes, own], own.id),
       activeTakeId: own.id,
     })), true);

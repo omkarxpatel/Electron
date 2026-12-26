@@ -2497,6 +2497,21 @@ console.log('Take editing');
       && added.map((b) => b.span).join() === 'z,a' && bs.length === 1 && del.map((b) => b.span).join() === 'z');
   }
   {
+    // The Inspector's length field hands setBlockTime whatever was typed: a 0
+    // made a zero-length hold, which reads as a shot on the timeline.
+    const bs = [hold('a', 1000, 3000)];
+    const len = (b) => b.endMs - b.startMs;
+    const zero = T.setBlockTime(bs, 'a', 1000, 0, DUR)[0];
+    const neg = T.setBlockTime(bs, 'a', 1000, -40, DUR)[0];
+    const tiny = T.setBlockTime(bs, 'a', 1000, 10, DUR)[0];
+    const atEnd = T.setBlockTime(bs, 'a', DUR, 0, DUR)[0];
+    const sh = T.setBlockTime([shot('s', 100)], 's', 700, 0, DUR)[0];
+    check('takeEdit: a typed length never goes under MIN_BLOCK_MS',
+      len(zero) === T.MIN_BLOCK_MS && len(neg) === T.MIN_BLOCK_MS && len(tiny) === T.MIN_BLOCK_MS
+      && atEnd.endMs === DUR && len(atEnd) === T.MIN_BLOCK_MS && !zero.shot && sh.startMs === 700 && sh.endMs === 700,
+      `${len(zero)} ${len(neg)} ${len(tiny)} ${atEnd.startMs},${atEnd.endMs}`);
+  }
+  {
     let st = [];
     for (let i = 0; i < 60; i++) st = T.pushUndo(st, i);
     const before = [1, 2];

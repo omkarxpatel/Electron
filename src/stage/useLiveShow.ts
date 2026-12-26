@@ -9,13 +9,13 @@ import { computeFixtures, type FixtureInput } from './fixtures';
 import { createMixer, handbackBeat, resetMixer, resolveTarget, SHOT_BEATS, stepMixer, type MixerInput } from './mixer';
 import { createLive, liveCues, pruneLive } from './perform';
 import { pickPalette } from './palette';
-import { recorderJump, stepReplay, type ReplayConfig } from './replay';
+import { recorderJump, spansActiveAt, stepReplay, type ReplayConfig, type ReplaySpan } from './replay';
 import type { StageScene } from './scene';
 import { stopRecording, type ShowRuntime } from './showRuntime';
 import { activeTake, SHOT_WINDOW_MS, takeMatches } from './songs';
 import type { SongsApi } from './songStore';
 import { noteTrackPosition, SEEK_THRESHOLD_MS, trackTimeAt, type TrackJump, type TrackTime } from './trackClock';
-import type { ActiveCue, Features, FeedMessage, FixtureFrame, SectionId, ShowOutput, SongDoc, Stage, Toggles } from './types';
+import type { ActiveCue, Features, FeedMessage, FixtureFrame, SectionId, ShowOutput, SongDoc, Stage, Take, Toggles } from './types';
 
 // ── Constants ─────────
 const MAX_FPS = 60;
@@ -225,6 +225,35 @@ export function useLiveShow(
     let takeHidden = false;
     let takeBlocked: 'version' | null = null;
 
+    /**
+     * A take's span as a cue, begun at the beat it started, which a seek or a
+     * preview can put well behind `beat`. Replay and the preview share it, so
+     * a previewed cue looks exactly as the replayed one will.
+     */
+    const takeCue = (x: ReplaySpan, stg: Stage, positionMs: number, beat: number, bpm: number): ActiveCue => {
+      const startBeat = beat - (positionMs - x.startMs) * bpm / 60000;
+      return {
+        key: x.span, source: 'take', padId: x.cue.padId, lane: x.cue.target.lane,
+        itemIds: resolveTarget(stg, x.cue.target, LANES), look: x.cue.look, shot: x.shot, startBeat,
+        // A shot has no `off`: without its own end, one on a state lane would win Mix forever.
+        endBeat: x.shot ? startBeat + SHOT_BEATS : Infinity,
+      };
+    };
+
+    // ── Preview ─────────
+    /**
+     * What the take shows at `rt.previewMs`, standing in for the replay's cues
+     * while the song is paused. Rebuilt only when the time, the take or the
+     * stage changes, so a held preview allocates nothing per frame, and a shot
+     * in it fires once rather than every frame.
+     */
+    const previewCues: ActiveCue[] = [];
+    let previewAt: number | null = null;
+    let previewTake: Take | null = null;
+    let previewStage: Stage | null = null;
+    /** Read by the HUD tick too, so the pads ring what the stage shows. */
+    let previewing = false;
+
     /** The playing track's meta, replaced only when the feed says something new about it, so no frame allocates one. */
     const syncMeta = (R: ShowRuntime): void => {
       const tr = R.track, id = tr.heard ? tr.trackId : null, m = R.meta;
@@ -336,18 +365,29 @@ export function useLiveShow(
         }
         for (let i = 0; i < step.starts.length; i++) {
           const x = step.starts[i];
-          // At the beat the span began, which a seek can put well behind now.
-          const startBeat = clk.beat - (pos.positionMs - x.startMs) * clk.bpm / 60000;
-          const c: ActiveCue = {
-            key: x.span, source: 'take', padId: x.cue.padId, lane: x.cue.target.lane,
-            itemIds: resolveTarget(stg, x.cue.target, LANES), look: x.cue.look, shot: x.shot, startBeat,
-            // A shot has no `off`: without its own end, one on a state lane would win Mix forever.
-            endBeat: x.shot ? startBeat + SHOT_BEATS : Infinity,
-          };
+          const c = takeCue(x, stg, pos.positionMs, clk.beat, clk.bpm);
           takeLive.cues.push(c);
           if (!x.shot) takeOpen.set(x.span, c);
         }
         R.lastPositionMs = pos.positionMs;
+      }
+      // Playing ends a preview: the song is the clock again. So does losing the song.
+      if (R.previewMs !== null && (!pos || pos.isPlaying)) R.previewMs = null;
+      previewing = R.previewMs !== null;
+      if (!previewing) {
+        // Forgotten, so the same time previewed again later starts afresh and fires its shots.
+        previewAt = null;
+        previewTake = null;
+      } else if (R.previewMs !== previewAt || R.take !== previewTake || stg !== previewStage) {
+        const at = R.previewMs!;
+        previewAt = at;
+        previewTake = R.take;
+        previewStage = stg;
+        previewCues.length = 0;
+        if (R.take) {
+          const xs = spansActiveAt(R.take, at, SHOT_WINDOW_MS);
+          for (let i = 0; i < xs.length; i++) previewCues.push(takeCue(xs[i], stg, at, clk.beat, clk.bpm));
+        }
       }
 
       mIn.tS = tS;
@@ -355,7 +395,7 @@ export function useLiveShow(
       mIn.bpm = clk.bpm;
       mIn.ai = ai;
       // Read every frame: pruneLive replaces the arrays the last frame saw.
-      const lc = liveCues(R.live), tc = takeLive.cues;
+      const lc = liveCues(R.live), tc = previewing ? previewCues : takeLive.cues;
       mixCues.length = 0;
       for (let i = 0; i < lc.length; i++) mixCues.push(lc[i]);
       for (let i = 0; i < tc.length; i++) mixCues.push(tc[i]);
@@ -408,7 +448,7 @@ export function useLiveShow(
       pruneLive(R.live, R.now.beat);
       pruneLive(takeLive, R.now.beat);
       const padsLive = padsLit(liveCues(R.live), R.now.beat);
-      const padsReplay = padsLit(takeLive.cues, R.now.beat);
+      const padsReplay = padsLit(previewing ? previewCues : takeLive.cues, R.now.beat);
       const bpm = L.bpm === null ? null : Math.round(L.bpm);
       const track = L.hasTrack ? { title: L.title, artist: L.artist } : null;
       const time = trackTimeAt(R.track, Date.now());
