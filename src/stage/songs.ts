@@ -13,6 +13,15 @@ export const MAX_TAKES_PER_SONG = 10;
 /** A take recorded against one length is refused on a track more than this longer or shorter: a relinked id or a remaster. */
 export const DURATION_MATCH_MS = 2000;
 /**
+ * The most the store may take of localStorage, counted on its JSON. Chromium
+ * counts localStorage in UTF-16, two bytes a char, so this is about 4 MB of
+ * the origin's ~10 MB. The main window's settings, EQ, track memory and
+ * Spotify sign-in share that origin: capped only by count (300 songs of 10
+ * takes of 4000 events), the songs filled it, and from then on every one of
+ * the main window's writes failed with nothing said.
+ */
+export const SONGS_BUDGET_CHARS = 2_000_000;
+/**
  * A copy of director.FIRE_WINDOW_S in ms, for callers to hand replay.ts,
  * which imports nothing. A check case pins it to the director's frame.
  */
@@ -91,8 +100,78 @@ export function touchSong(store: SongsStore, meta: SongMeta, nowMs: number): Son
   return cap({ v: 1, songs: { ...store.songs, [meta.trackId]: doc } }, meta.trackId);
 }
 
+// ── Byte budget ─────────
+export interface BudgetKeep {
+  /** Songs whose active take never goes: the one playing and the one the timeline shows. */
+  activeOf: readonly string[];
+  /** Takes saved since the last write: they go only once every other take has. */
+  fresh: readonly { trackId: string; takeId: string }[];
+}
+
+export interface BudgetFit {
+  store: SongsStore;
+  /** `store` as JSON: the save writes this, so a store is stringified once when it fits. */
+  json: string;
+  /** The songs that lost a take. */
+  songIds: string[];
+  takes: number;
+}
+
+/**
+ * The store cut to `budgetChars` of JSON, by taking whole takes away from the
+ * least recently played songs first (the rule the 300-song cap uses), the
+ * oldest inactive take of a song before its active one. A take saved since
+ * the last write goes only after every other, and the active take of a song
+ * in `keep.activeOf` never does: if those alone are over, it stays over. A
+ * song left with no take has none active. Returns the same store when it fits.
+ */
+export function fitSongsBudget(store: SongsStore, keep: BudgetKeep, budgetChars: number = SONGS_BUDGET_CHARS): BudgetFit {
+  const json = JSON.stringify(store);
+  if (json.length <= budgetChars) return { store, json, songIds: [], takes: 0 };
+  const held = new Set(keep.activeOf);
+  const fresh = new Map<string, Set<string>>();
+  for (const f of keep.fresh) fresh.set(f.trackId, (fresh.get(f.trackId) ?? new Set()).add(f.takeId));
+
+  const order: { trackId: string; takeId: string; tier: number; playedAt: number; rank: number }[] = [];
+  for (const [trackId, d] of Object.entries(store.songs)) {
+    // Within a song, inactive takes oldest first, then the active one.
+    const takes = [...d.takes].sort((a, b) => Number(a.id === d.activeTakeId) - Number(b.id === d.activeTakeId) || a.createdAt - b.createdAt);
+    takes.forEach((t, rank) => {
+      if (t.id === d.activeTakeId && held.has(trackId)) return;
+      order.push({ trackId, takeId: t.id, tier: fresh.get(trackId)?.has(t.id) ? 1 : 0, playedAt: d.playedAt, rank });
+    });
+  }
+  order.sort((a, b) => a.tier - b.tier || a.playedAt - b.playedAt || (a.trackId < b.trackId ? -1 : a.trackId > b.trackId ? 1 : 0) || a.rank - b.rank);
+
+  const songs: Record<string, SongDoc> = { ...store.songs };
+  const songIds: string[] = [];
+  let over = json.length - budgetChars, takes = 0;
+  for (const c of order) {
+    if (over <= 0) break;
+    const d = songs[c.trackId];
+    const t = d.takes.find((x) => x.id === c.takeId);
+    if (!t) continue;
+    const active = d.activeTakeId === t.id;
+    // Exactly what its JSON loses: the take, the comma that joined it to a
+    // neighbour, and an active id that becomes null. Re-stringifying the
+    // song after each take would cost a frame on a song of 10 full takes.
+    over -= JSON.stringify(t).length + (d.takes.length > 1 ? 1 : 0) + (active ? JSON.stringify(t.id).length - 'null'.length : 0);
+    songs[c.trackId] = { ...d, takes: d.takes.filter((x) => x !== t), activeTakeId: active ? null : d.activeTakeId };
+    takes++;
+    if (!songIds.includes(c.trackId)) songIds.push(c.trackId);
+  }
+  const out: SongsStore = { v: 1, songs };
+  return { store: out, json: JSON.stringify(out), songIds, takes };
+}
+
+/** What the Stage says when a save had to remove takes to fit. */
+export function evictionNotice(songs: number, takes: number): string {
+  const whose = songs === 1 ? 'the song' : `the ${songs} songs`;
+  return `Storage was nearly full, so ${count(takes, 'take')} from ${whose} you played longest ago ${takes === 1 ? 'was' : 'were'} removed.`;
+}
+
 // ── Sanitize ─────────
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isObj =(v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const text = (v: unknown, max: number, fallback: string) => (typeof v === 'string' ? v.slice(0, max) : fallback);

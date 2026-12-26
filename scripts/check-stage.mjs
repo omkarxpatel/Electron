@@ -2709,6 +2709,57 @@ console.log('Takes, songs and replay');
       check('songs: activeTake', S.activeTake(withTakes).id === 'k2' && S.activeTake({ ...withTakes, activeTakeId: null }) === null
         && S.activeTake({ ...withTakes, activeTakeId: 'gone' }) === null);
     }
+    // C1: the songs store shares its origin's ~10 MB with the main window's
+    // settings and Spotify sign-in. Capped only by count, it filled the
+    // origin, and then the main window's writes failed with nothing said.
+    checkTry('songs: over the byte budget, takes go from the least recently played songs first, never a protected one, and the count is reported', () => {
+      const N = 40, B = S.SONGS_BUDGET_CHARS;
+      const takeOf = (song, id, createdAt) => ({
+        ...mkTake(Array.from({ length: 130 }, (_, i) => ev(`${song}-${id}-${i}`, 1000 + i * 1000, 'shot', 'co2')), id), createdAt,
+      });
+      // playedAt is a shuffle of 0..39, so key order is not play order.
+      const store = { v: 1, songs: {} };
+      for (let i = 0; i < N; i++) {
+        const id = `s${i}`;
+        store.songs[id] = doc(id, { playedAt: (i * 17) % N, takes: [takeOf(id, 'x', 1), takeOf(id, 'y', 2)], activeTakeId: 'y' });
+      }
+      const byPlayed = Object.keys(store.songs).sort((a, b) => store.songs[a].playedAt - store.songs[b].playedAt);
+      const oldest = byPlayed[0], second = byPlayed[1], newest = byPlayed[N - 1];
+      const before = JSON.stringify(store);
+      // The oldest song is the one the timeline shows; a take on the second was saved since the last write.
+      const keep = { activeOf: [newest, oldest], fresh: [{ trackId: second, takeId: 'x' }] };
+      const fit = S.fitSongsBudget(store, keep);
+      // The size is counted, not re-measured per take: a budget of exactly the
+      // result's length must stop on the same take, and one char less one take later.
+      const exact = S.fitSongsBudget(store, keep, fit.json.length), tighter = S.fitSongsBudget(store, keep, fit.json.length - 1);
+      const out = fit.store.songs;
+      const lost = byPlayed.filter((id) => out[id].takes.length < 2);
+      const lostTakes = byPlayed.reduce((n, id) => n + 2 - out[id].takes.length, 0);
+      const plain = byPlayed.filter((id) => id !== oldest && id !== second);
+      // LRU: every song that lost a take was played before every untouched one.
+      const lruOk = plain.findIndex((id) => out[id].takes.length === 2) > 0
+        && plain.every((id, i) => out[id].takes.length === 2 || plain.slice(0, i).every((p) => out[p].takes.length === 0));
+      const small = S.fitSongsBudget({ v: 1, songs: { a: doc('a', { takes: [mkTake(EVENTS, 'k')], activeTakeId: 'k' }) } }, { activeOf: [], fresh: [] });
+      const stuck = S.fitSongsBudget({ v: 1, songs: { a: doc('a', { takes: [mkTake(EVENTS, 'k')], activeTakeId: 'k' }) } }, { activeOf: ['a'], fresh: [] }, 100);
+      const ok = before.length > B && fit.json.length <= B && fit.json === JSON.stringify(fit.store)
+        && JSON.stringify(store) === before
+        && lruOk
+        && out[oldest].takes.map((t) => t.id).join() === 'y' && out[oldest].activeTakeId === 'y'
+        && out[second].takes.some((t) => t.id === 'x')
+        && out[newest].takes.length === 2
+        && exact.json === fit.json && exact.takes === fit.takes && tighter.takes === fit.takes + 1
+        && plain.filter((id) => out[id].takes.length === 0).every((id) => out[id].activeTakeId === null)
+        && fit.takes === lostTakes && fit.songIds.length === lost.length && fit.songIds.every((id) => lost.includes(id))
+        && S.evictionNotice(3, 7) === 'Storage was nearly full, so 7 takes from the 3 songs you played longest ago were removed.'
+        && S.evictionNotice(1, 1) === 'Storage was nearly full, so 1 take from the song you played longest ago was removed.'
+        && small.json.length <= B && small.takes === 0 && small.songIds.length === 0 && small.store.songs.a.takes.length === 1
+        && stuck.json.length > 100 && stuck.takes === 0 && stuck.store.songs.a.takes.length === 1;
+      return {
+        ok,
+        detail: `${before.length} -> ${fit.json.length} chars of ${B}; ${fit.takes} takes from ${fit.songIds.length} songs (counted ${lostTakes} from ${lost.length}); exact ${exact.takes}, one char less ${tighter.takes}; `
+          + `oldest keeps ${out[oldest].takes.map((t) => t.id).join()}, fresh ${out[second].takes.map((t) => t.id).join()}, newest ${out[newest].takes.length}`,
+      };
+    });
   }
 }
 

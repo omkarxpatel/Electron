@@ -11,7 +11,12 @@ import type { CueTarget, LaneModes, PadCue, PadEdge, PerformStore, Stage } from 
 // ── Constants ─────────
 const SAVE_DEBOUNCE_MS = 500;
 const LANE_IDS = LANES.map((l) => l.id);
-const SAVE_FAILED = "Couldn't save: storage is full";
+/**
+ * Word for word songStore's, so StageApp shows one line when both fail at
+ * once. The pads are a few KB: when this fails, the songs filled the storage
+ * the main window shares, and deleting takes is what frees it.
+ */
+const SAVE_FAILED = "Couldn't save: storage is full. The main window's settings may not save either until you delete some takes.";
 /** Held alone while binding, these are half a chord, not the key someone means to bind. */
 const MODIFIER_CODES: ReadonlySet<string> = new Set([
   'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'CapsLock', 'Fn',

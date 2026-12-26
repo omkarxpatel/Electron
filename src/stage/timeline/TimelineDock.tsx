@@ -91,6 +91,12 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
   const title = isCurrent && meta?.title ? meta.title : doc?.title ?? '';
   const artist = isCurrent && meta?.artist ? meta.artist : doc?.artist ?? '';
   const others = Object.values(songs.store.songs).filter((d) => d.trackId !== currentId).sort((a, b) => b.playedAt - a.playedAt);
+  // A save that must make room never removes the take on screen; another song picked here is usually an old one, first in line.
+  const { setShown } = songs;
+  useEffect(() => {
+    setShown(shownId);
+  }, [setShown, shownId]);
+  useEffect(() => () => setShown(null), [setShown]);
 
   // ── Editing state ─────────
   const [snap, setSnap] = useState<Snap>('beat');

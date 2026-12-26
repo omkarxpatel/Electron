@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LANES } from './director';
 import { mergeSongMap } from './songMap';
-import { MAX_TAKES_PER_SONG, sanitizeSongs, SONGS_KEY, takeSource, touchSong } from './songs';
+import { evictionNotice, fitSongsBudget, MAX_TAKES_PER_SONG, sanitizeSongs, SONGS_KEY, takeSource, touchSong } from './songs';
 import type { SongDoc, SongGrid, SongMapResult, SongMeta, SongsStore, Take, TakeEvent } from './types';
 
 // ── Constants ─────────
 const SAVE_DEBOUNCE_MS = 500;
+/**
+ * The debounce restarts on every change, and a stream of them (a drag, the
+ * learner merging while someone edits) could put the save off for as long as
+ * it lasts, with only the pagehide flush between that work and a crash.
+ * Never later than this after the first unsaved change.
+ */
+const SAVE_MAX_WAIT_MS = 2000;
 const LANE_IDS = LANES.map((l) => l.id);
-const SAVE_FAILED = "Couldn't save: storage is full";
+/**
+ * The first sentence is the one the Stage has always said. The second is
+ * there because the main window shares this storage, and its settings and
+ * Spotify sign-in fail to save too, where nothing says so.
+ */
+const SAVE_FAILED = "Couldn't save: storage is full. The main window's settings may not save either until you delete some takes.";
 /** Mirrors songs.ts's sanitize limit, so a rename is never cut shorter on the next load than it looks now. */
 const TAKE_NAME_MAX_CHARS = 40;
 
@@ -16,9 +28,11 @@ const TAKE_NAME_MAX_CHARS = 40;
  * A load notice says the saved shows were cleared or cut, and must outlive
  * the store being written back: every new track touches its song, so clearing
  * it on any save would show it for half a second. Only a save of something
- * the person did clears it. A save notice goes when a save works.
+ * the person did clears it. A save notice goes when a save works. An evict
+ * notice says takes were removed to make room, which is work lost, so it
+ * stays for the session and counts every removal in it.
  */
-type Notice = { kind: 'load' | 'save'; text: string };
+type Notice = { kind: 'load' | 'save' | 'evict'; text: string };
 
 export interface SongsApi {
   store: SongsStore;
@@ -42,6 +56,8 @@ export interface SongsApi {
   /** Recomputes the take's source, so an edited AI take stops claiming to be the AI's. */
   setEvents(trackId: string, takeId: string, events: TakeEvent[]): void;
   forget(trackId: string): void;
+  /** The song the timeline shows: a save that must make room never takes its active take. */
+  setShown(trackId: string | null): void;
   /**
    * Saves what a listen learned: sections inside the stretches heard, and the
    * grid. A song with no doc yet gets one first, so a song only ever learned
@@ -113,21 +129,47 @@ export function useSongs(): SongsApi {
 
   // ── Saving ─────────
   const timer = useRef(0);
+  /** When the first change since the last save was made, for SAVE_MAX_WAIT_MS; 0 when nothing is waiting. */
+  const firstDirtyMs = useRef(0);
   const dirty = useRef(false);
   const byPerson = useRef(false);
+  // What a save that must make room keeps (songs.fitSongsBudget): the song
+  // playing (the last one touched), the one the timeline shows, and the
+  // takes saved since the last write, which would otherwise be written and
+  // removed in the same breath.
+  const playingId = useRef<string | null>(null);
+  const shownId = useRef<string | null>(null);
+  const fresh = useRef<{ trackId: string; takeId: string }[]>([]);
+  const evictedSongs = useRef(new Set<string>());
+  const evictedTakes = useRef(0);
   const write = useCallback(() => {
     timer.current = 0;
+    firstDirtyMs.current = 0;
     if (!dirty.current) return;
+    const activeOf = [playingId.current, shownId.current].filter((id): id is string => id !== null);
+    const fit = fitSongsBudget(storeRef.current, { activeOf, fresh: fresh.current });
     try {
-      localStorage.setItem(SONGS_KEY, JSON.stringify(storeRef.current));
-      dirty.current = false;
-      const clearLoad = byPerson.current;
-      byPerson.current = false;
-      setNotice((n) => (n?.kind === 'save' || (clearLoad && n?.kind === 'load') ? null : n));
+      localStorage.setItem(SONGS_KEY, fit.json);
     } catch {
       // Quota or a disabled store: the takes last until the window closes,
       // and the person is told so. Still dirty, so pagehide tries once more.
+      // Nothing was removed from memory: a write that fails anyway must not
+      // also cost this session the takes it cut.
       setNotice({ kind: 'save', text: SAVE_FAILED });
+      return;
+    }
+    dirty.current = false;
+    fresh.current = [];
+    const clearLoad = byPerson.current;
+    byPerson.current = false;
+    if (fit.takes > 0) {
+      storeRef.current = fit.store;
+      setStore(fit.store);
+      for (const id of fit.songIds) evictedSongs.current.add(id);
+      evictedTakes.current += fit.takes;
+      setNotice({ kind: 'evict', text: evictionNotice(evictedSongs.current.size, evictedTakes.current) });
+    } else {
+      setNotice((n) => (n?.kind === 'save' || (clearLoad && n?.kind === 'load') ? null : n));
     }
   }, []);
   const flush = useCallback(() => {
@@ -152,8 +194,10 @@ export function useSongs(): SongsApi {
     setStore(next);
     dirty.current = true;
     if (byPersonEdit) byPerson.current = true;
+    const now = Date.now();
+    if (!firstDirtyMs.current) firstDirtyMs.current = now;
     if (timer.current) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(write, SAVE_DEBOUNCE_MS);
+    timer.current = window.setTimeout(write, Math.min(SAVE_DEBOUNCE_MS, Math.max(0, firstDirtyMs.current + SAVE_MAX_WAIT_MS - now)));
   }, [write]);
 
   // ── Songs ─────────
@@ -162,12 +206,17 @@ export function useSongs(): SongsApi {
     return Object.prototype.hasOwnProperty.call(s, trackId) ? s[trackId] : null;
   }, []);
 
-  const touch = useCallback((meta: SongMeta) => commit((s) => touchSong(s, meta, Date.now()), false), [commit]);
+  // Every new track touches its song, so the last one touched is the one playing.
+  const touch = useCallback((meta: SongMeta) => {
+    playingId.current = meta.trackId;
+    commit((s) => touchSong(s, meta, Date.now()), false);
+  }, [commit]);
 
   const saveTake = useCallback((meta: SongMeta, take: Take, grid: SongGrid | null) => {
     // Its own length, not the song's: touchSong never moves the song's, so a
     // take recorded on a new version was matched against the old one and never played.
     const own: Take = { ...take, durationMs: meta.durationMs };
+    fresh.current = [...fresh.current, { trackId: meta.trackId, takeId: own.id }];
     commit((s) => withDoc(touchSong(s, meta, Date.now()), meta.trackId, (d) => ({
       ...d,
       bpm: d.bpm ?? grid?.bpm ?? null,
@@ -216,6 +265,10 @@ export function useSongs(): SongsApi {
     }, true);
   }, [commit]);
 
+  const setShown = useCallback((trackId: string | null) => {
+    shownId.current = trackId;
+  }, []);
+
   // Not a person's edit: it saves on its own while a song plays, like touch.
   const mergeMap = useCallback((meta: SongMeta, map: SongMapResult) => {
     commit((s) => {
@@ -227,6 +280,6 @@ export function useSongs(): SongsApi {
 
   return {
     store, notice: notice?.text ?? null,
-    doc, touch, saveTake, setActiveTake, renameTake, deleteTake, setEvents, forget, mergeMap, flush,
+    doc, touch, saveTake, setActiveTake, renameTake, deleteTake, setEvents, forget, setShown, mergeMap, flush,
   };
 }
