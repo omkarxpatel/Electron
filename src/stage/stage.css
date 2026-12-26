@@ -991,3 +991,77 @@ h3.sub {
   color: var(--ink);
   font-weight: 600;
 }
+
+/* ── Sound panel ───────── */
+.hear {
+  margin-top: 14px;
+  padding: 10px 12px 12px;
+  background: var(--p2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.hear h3.sub {
+  margin-top: 0;
+}
+
+.hear p {
+  margin: 6px 0 0;
+  font-size: 14px;
+}
+
+.hear #hear-levels {
+  font-variant-numeric: tabular-nums;
+}
+
+.hear #hear-levels span {
+  white-space: nowrap;
+}
+
+/* Name, time, loudest band: columns, so the times line up and read as a sequence. */
+.arrivals {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  font-size: 13px;
+  color: var(--mute);
+}
+
+.arrivals li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 92px;
+  gap: 8px;
+  padding: 2px 0;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.arrivals li span:first-child {
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arrivals li span:not(:first-child) {
+  text-align: right;
+}
+
+.hear .notes {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 14px;
+  color: #ffd38a;
+}
+
+.hear .notes li + li {
+  margin-top: 4px;
+}
+
+.hear > .hint {
+  font-size: 13px;
+}
+
+.acts.align {
+  margin-top: 14px;
+}

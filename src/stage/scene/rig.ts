@@ -1,6 +1,6 @@
 // Everything in the room that does not light up: floor, back wall, deck,
-// booth with its DJ, barrier, truss, risers, catwalks, towers, speakers, subs
-// and the fixture bodies.
+// booth with its DJ, barrier, truss, risers, catwalks, towers, speakers, subs,
+// front fills, delay towers and the fixture bodies.
 // The mockup's syncStatic (L885-L924). Rebuilt whole on every setStage; it is
 // a few hundred plain meshes over shared geometry and materials, so a rebuild
 // costs nothing worth caching and leaks nothing when the old group is dropped.
@@ -15,6 +15,14 @@ const AUDIENCE_SAFE_HEIGHT_M = 3;
 const TOWER_LEG_M = 0.15;
 const TOWER_RAIL_M = 0.08;
 const TOWER_DECK_M = 0.2;
+/** A front fill's box, low and wide so it sits in the deck lip under the sightline. */
+const FILL_W_M = 0.6;
+const FILL_H_M = 0.3;
+const FILL_D_M = 0.4;
+/** A delay tower's one box, the size of a line array's, on a square mast with a foot. */
+const DELAY_BOX_H_M = 0.8;
+const DELAY_MAST_M = 0.2;
+const DELAY_FOOT_M = 1.4;
 
 export interface Rig {
   /** The silhouette material, shared with the crowd so the room reads as one. */
@@ -186,6 +194,24 @@ void main(){gl_FragColor=vec4(uBase+uLight*max(dot(normalize(vN),uDir),0.0),1.0)
         case 'sub': {
           const q = grp(it.x, 0, it.z, it.yaw), n = Math.max(1, (it.count ?? 0) | 0);
           for (let k = 0; k < n; k++) box(q, (k - (n - 1) / 2) * (it.gap ?? 0), 0.375, 0, 1.1, 0.75, 0.9, MAT.spk);
+          break;
+        }
+        // Each box is centred where the acoustic model hears it from, and its
+        // Aim tips it, so a fill aimed into the front rows is seen to be.
+        case 'frontfill': {
+          const q = grp(it.x, it.y, it.z, it.yaw);
+          box(q, 0, 0, 0, FILL_W_M, FILL_H_M, FILL_D_M, MAT.spk, -(it.aim ?? 0) * DEG);
+          break;
+        }
+        case 'delaytower': {
+          // A tower set lower than its own box is the box alone: a mast of negative height would draw inside out.
+          const mast = it.y - DELAY_BOX_H_M / 2;
+          if (mast > 0) {
+            box(top, it.x, mast / 2, it.z, DELAY_MAST_M, mast, DELAY_MAST_M, MAT.truss);
+            box(top, it.x, 0.05, it.z, DELAY_FOOT_M, 0.1, DELAY_FOOT_M, MAT.truss);
+          }
+          const q = grp(it.x, it.y, it.z, it.yaw);
+          box(q, 0, 0, 0, 0.95, DELAY_BOX_H_M, 0.6, MAT.spk, -(it.aim ?? 0) * DEG);
           break;
         }
         case 'laser': {

@@ -7,20 +7,24 @@ import { usePerform } from './perform/usePerform';
 import type { RecorderMode } from './replay';
 import { createShowRuntime, recordPadEdges, startRecording, stopRecording } from './showRuntime';
 import { useSongs } from './songStore';
+import { SoundPanel } from './sound/SoundPanel';
 import { StageView } from './StageView';
 import { useStageStore } from './store';
 import { TimelineDock } from './timeline/TimelineDock';
 import { trackTimeAt } from './trackClock';
 import type { StageItem, Toggles } from './types';
 import type { LiveShowState } from './useLiveShow';
+import type { StageScene } from './scene';
 
 // Full-speed strobes lives here and nowhere else: it is never persisted, so a
 // reload is always back inside the 3-flashes-a-second cap (spec D8). Only the
 // StageStore is ever written to storage.
 const INITIAL_TOGGLES: Toggles = { freeze: false, blinder: false, blackout: false, safety: false, fullStrobe: false };
 
-type Tab = 'build' | 'perform';
-const TABS: readonly (readonly [Tab, string])[] = [['build', 'Build'], ['perform', 'Perform']];
+type Tab = 'build' | 'perform' | 'sound';
+const TABS: readonly (readonly [Tab, string])[] = [['build', 'Build'], ['perform', 'Perform'], ['sound', 'Sound']];
+/** What the button that opens a hidden panel says, by the tab it opens on. */
+const OPEN_NAMES: Record<Tab, string> = { build: 'Build the stage', perform: 'Perform', sound: 'Sound' };
 
 // ── Solo and mute ─────────
 const NONE: ReadonlySet<string> = new Set();
@@ -115,9 +119,9 @@ export function StageApp() {
   const previewApi: Preview = { solo, mute, hidden, toggle: togglePreview };
   // Both stores can fail to save at once; one line saying so is enough.
   const notices = [...new Set([perform.notice, songs.notice].filter((n): n is string => n !== null))];
-  const side = (output: boolean, show: LiveShowState) =>
+  const side = (output: boolean, show: LiveShowState, scene: StageScene | null) =>
     output ? null : open ? (
-      <aside className="side" aria-label="Build and perform">
+      <aside className="side" aria-label="Build, perform and sound">
         <div className="side-head">
           <div className="tabs" role="tablist" aria-label="Panel">
             {TABS.map(([id, name]) => (
@@ -128,18 +132,18 @@ export function StageApp() {
         </div>
         {notices.map((n) => <p key={n} className="notice" role="status">{n}</p>)}
         <div className="in" role="tabpanel" aria-labelledby={'tab-' + tab}>
-          {tab === 'build'
-            ? <BuildPanel api={api} view={api.store.view} preview={previewApi} />
-            : (
-              <PerformPanel
-                api={perform} stage={stage} padsLive={show.padsLive} padsReplay={show.padsReplay} lanesReplay={show.lanesReplay}
-                record={<RecordBar show={show} songs={songs} mode={recMode} onMode={setRecMode} onRecord={toggleRecord} />}
-              />
-            )}
+          {tab === 'build' && <BuildPanel api={api} view={api.store.view} preview={previewApi} />}
+          {tab === 'perform' && (
+            <PerformPanel
+              api={perform} stage={stage} padsLive={show.padsLive} padsReplay={show.padsReplay} lanesReplay={show.lanesReplay}
+              record={<RecordBar show={show} songs={songs} mode={recMode} onMode={setRecMode} onRecord={toggleRecord} />}
+            />
+          )}
+          {tab === 'sound' && <SoundPanel api={api} view={api.store.view} scene={scene} />}
         </div>
       </aside>
     ) : (
-      <button className="btn side-open" aria-expanded={false} onClick={() => setOpen(true)}>{tab === 'build' ? 'Build the stage' : 'Perform'}</button>
+      <button className="btn side-open" aria-expanded={false} onClick={() => setOpen(true)}>{OPEN_NAMES[tab]}</button>
     );
   // The one songs store and pad list, the same ones the loop and the Perform tab use.
   const bottom = (output: boolean, show: LiveShowState) => (

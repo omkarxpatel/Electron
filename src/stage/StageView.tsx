@@ -35,8 +35,9 @@ export interface StageViewProps {
   /**
    * The side panel. It is dropped in Output mode, which keeps only the canvas.
    * `show` is the HUD's state, so the pads and the record bar follow the show at 4 Hz.
+   * `scene` is the 3D view, for the Sound tab's listener that follows the camera.
    */
-  side?: (output: boolean, show: LiveShowState) => ReactNode;
+  side?: (output: boolean, show: LiveShowState, scene: StageScene | null) => ReactNode;
   /**
    * The timeline dock, under the stage while it is open (T, or the Timeline
    * button). Handed `output` like `side`: it stays mounted but hidden in
@@ -280,7 +281,7 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
         </div>
         {timeline && bottom?.(output, show)}
       </div>
-      {side?.(output, show)}
+      {side?.(output, show, scene)}
     </div>
   );
 }

@@ -42,6 +42,12 @@ export interface StageScene {
   setHidden(ids: ReadonlySet<string>): void;
   /** How many of the frame's fixture states the last `render` drew, lit or dark. Hidden ones never count. */
   drawnFixtures(): number;
+  /**
+   * Where the camera stands, on the plan, for the Sound tab's listener that
+   * follows it. Dragging the view turns the camera and never moves it, so
+   * this is the camera's own position: mid-glide while a view change runs.
+   */
+  listenerPos(): { x: number; z: number };
   dispose(): void;
 }
 
@@ -288,6 +294,9 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
       hidden = ids;
     },
     drawnFixtures: () => paint.drawn,
+    // cam.pos, not camera.position: the camera is only placed by a render, and
+    // before the first one it stands at the origin, which is no view at all.
+    listenerPos: () => ({ x: cam.pos.x, z: cam.pos.z }),
     dispose() {
       layers.dispose();
       crowd.dispose();

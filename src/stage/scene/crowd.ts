@@ -13,8 +13,12 @@ const MAX_PEOPLE = 1200;
 const HIDE_NEAR_SQ_M = 0.9;
 /** People keep this far from a deck or booth, so nobody stands inside one. */
 const BLOCK_CLEARANCE_M = 1.2;
-/** What people stand clear of. A catwalk runs out into the crowd, so without it here people stood inside the walk. */
-const BLOCK_KINDS: ReadonlySet<string> = new Set(['deck', 'booth', 'riser', 'catwalk', 'tower']);
+/**
+ * What people stand clear of. A catwalk runs out into the crowd, so without it
+ * here people stood inside the walk; a delay tower's mast stands in the crowd
+ * too, and has no size of its own, so the clearance alone keeps its foot clear.
+ */
+const BLOCK_KINDS: ReadonlySet<string> = new Set(['deck', 'booth', 'riser', 'catwalk', 'tower', 'delaytower']);
 const DEG = Math.PI / 180;
 const WALL_CLEARANCE_M = 0.4;
 

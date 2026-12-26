@@ -60,11 +60,15 @@ const RG = (key: string, label: string, min: number, max: number, step: number, 
 const SEL = (key: string, label: string, options: Opts): FieldSpec => ({ key, label, type: 'select', options });
 // What the acoustic model reads off a speaker, front fill or delay tower. Aim
 // is the whole box's vertical aim; a line array's own splay is its Curve.
+// Each says what it does to what you hear: Delay and Flip polarity read as
+// studio jargon on their own, and they are the two that fix what a note asks.
+const LEVEL: FieldSpec = { ...RG('levelDb', 'Level', -20, 6, 0.5, ' dB'), hint: 'Turns it up or down against the rest of the speakers.' };
+const DELAY: FieldSpec = { ...RG('delayMs', 'Delay', 0, 300, 0.1, ' ms'), hint: 'Holds its sound back, so it arrives in step with speakers farther away.' };
 const AIMED: FieldSpec[] = [
-  RG('aim', 'Aim up or down', -30, 15, 1, '°'),
-  RG('coverage', 'Coverage', 30, 120, 5, '°'),
-  RG('levelDb', 'Level', -20, 6, 0.5, ' dB'),
-  RG('delayMs', 'Delay', 0, 300, 0.1, ' ms'),
+  { ...RG('aim', 'Aim up or down', -30, 15, 1, '°'), hint: 'Tips the whole box up or down, toward the ears it should reach.' },
+  { ...RG('coverage', 'Coverage', 30, 120, 5, '°'), hint: 'How wide it spreads, edge to edge, before it is 6 dB quieter.' },
+  LEVEL,
+  DELAY,
 ];
 const COLF: FieldSpec[] = [
   SEL('colorMode', 'Own colors', CMODES),
@@ -81,7 +85,7 @@ export const FIELDS: Record<ItemKind, FieldSpec[]> = {
   truss: [RG('w', 'Length', 2, 60, 0.5, ' m'), { key: 'legs', label: 'Legs to the floor', type: 'check' }],
   crowd: [RG('w', 'Width', 4, 70, 1, ' m'), RG('d', 'Depth', 4, 70, 1, ' m'), RG('density', 'People per m²', 0.1, 1.2, 0.05, '')],
   speaker: [RG('count', 'Boxes', 1, 16, 1, ''), RG('tilt', 'Curve', 0, 20, 1, '°'), ...AIMED],
-  sub: [RG('count', 'Subs', 1, 16, 1, ''), RG('gap', 'Gap', 0.8, 3, 0.1, ' m'), RG('levelDb', 'Level', -20, 6, 0.5, ' dB'), RG('delayMs', 'Delay', 0, 300, 0.1, ' ms'), { key: 'invert', label: 'Flip polarity', type: 'check' }],
+  sub: [RG('count', 'Subs', 1, 16, 1, ''), RG('gap', 'Gap', 0.8, 3, 0.1, ' m'), LEVEL, DELAY, { key: 'invert', label: 'Flip polarity', type: 'check', hint: 'Makes these subs pull while the others push, so where they arrive together the bass cancels.' }],
   laser: [SEL('pattern', 'Own pattern', PATTERNS), RG('beams', 'Beams', 1, 48, 1, ''), RG('spread', 'Spread', 2, 60, 1, '°'), RG('tilt', 'Tilt', -80, 80, 1, '°'), RG('speed', 'Speed', 0.25, 4, 0.25, '×'), ...COLF],
   heads: [SEL('pattern', 'Own movement', HPATTERNS), RG('count', 'Heads', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 6, 0.5, ' m'), RG('spread', 'Beam angle', 2, 30, 1, '°'), RG('tilt', 'Tilt', -85, 85, 1, '°'), RG('speed', 'Speed', 0.25, 4, 0.25, '×'), ...COLF],
   tubes: [SEL('pattern', 'Own pattern', TPATTERNS), RG('count', 'Tubes', 1, 16, 1, ''), RG('gap', 'Gap', 0.3, 3, 0.1, ' m'), RG('h', 'Tube height', 1, 12, 0.5, ' m'), ...COLF],
@@ -278,7 +282,7 @@ const BUILT_IN_IDS: ReadonlySet<string> = new Set(BUILT_IN.map((s) => s.id));
 export const BUILT_IN_INFO: Record<string, { blurb: string; list: string[] }> = {
   festival: {
     blurb: 'An outdoor main stage: a 20 m LED wall, side screens showing the song title, two truss lines of lasers and moving heads, and flames, CO2 and sparks along the deck.',
-    list: ['34 m deck with the booth center stage', '8 lasers, 18 moving heads, 12 tubes, 8 strobes, 4 blinders', '6 CO2 jets, 6 flame heads, 8 spark fountains', 'Hung line arrays, a sub row and a barrier pit'],
+    list: ['34 m deck with the booth center stage', '8 lasers, 18 moving heads, 12 tubes, 8 strobes, 4 blinders', '6 CO2 jets, 6 flame heads, 8 spark fountains', 'Hung line arrays, a sub row, two delay towers and a barrier pit'],
   },
   club: {
     blurb: 'A low club: beams end on the ceiling a few meters away, which is why clubs feel dense. Ground-stacked speakers, CO2 on the booth.',

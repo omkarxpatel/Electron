@@ -51,6 +51,7 @@ export function ItemFields({ item, room, onChange, onEnd, groups = [] }: ItemFie
             <label className="f" key={f.key}>
               <span>{f.label}<output id={'o-' + f.key}>{show(f, n)}</output></span>
               <input type="range" id={id} min={f.min} max={f.max} step={f.step} value={n} onChange={(e) => onChange(f.key, +e.target.value, true)} {...gesture} />
+              {f.hint && <small className="hint">{f.hint}</small>}
             </label>
           );
         }
@@ -61,6 +62,7 @@ export function ItemFields({ item, room, onChange, onEnd, groups = [] }: ItemFie
               <select id={id} value={typeof v === 'string' ? v : ''} onChange={(e) => onChange(f.key, e.target.value, false)}>
                 {f.options.map(([val, label]) => <option key={val} value={val}>{label}</option>)}
               </select>
+              {f.hint && <small className="hint">{f.hint}</small>}
             </label>
           );
         }
@@ -74,11 +76,13 @@ export function ItemFields({ item, room, onChange, onEnd, groups = [] }: ItemFie
           );
         }
         if (f.type === 'check') {
-          return (
+          const box = (
             <label className="chk" key={f.key}>
               <input type="checkbox" id={id} checked={v === true} onChange={(e) => onChange(f.key, e.target.checked, false)} /> {f.label}
             </label>
           );
+          // Under the box, not inside its label: .chk is one row, and the line would squeeze in beside the label.
+          return f.hint ? <div className="f" key={f.key}>{box}<small className="hint">{f.hint}</small></div> : box;
         }
         if (f.key === 'group') {
           return (
@@ -94,6 +98,7 @@ export function ItemFields({ item, room, onChange, onEnd, groups = [] }: ItemFie
           <label className="f" key={f.key}>
             <span>{f.label}</span>
             <input type="text" id={id} maxLength={TEXT_MAX_CHARS} value={typeof v === 'string' ? v : ''} onChange={(e) => onChange(f.key, e.target.value, true)} onBlur={onEnd} />
+            {f.hint && <small className="hint">{f.hint}</small>}
           </label>
         );
       })}
