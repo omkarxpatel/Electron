@@ -53,6 +53,7 @@ async function loadModules() {
       'src/stage/sections.ts',
       'src/stage/director.ts',
       'src/stage/fixtures.ts',
+      'src/stage/mixer.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -69,7 +70,8 @@ async function loadModules() {
   const sections = await import(pathToFileURL(join(out, 'stage/sections.js')).href);
   const director = await import(pathToFileURL(join(out, 'stage/director.js')).href);
   const fixtures = await import(pathToFileURL(join(out, 'stage/fixtures.js')).href);
-  return { model, palette, features, beatClock, sections, director, fixtures, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const mixer = await import(pathToFileURL(join(out, 'stage/mixer.js')).href);
+  return { model, palette, features, beatClock, sections, director, fixtures, mixer, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -79,7 +81,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, sections, director, fixtures, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, fixtures, mixer, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -1111,6 +1113,241 @@ const MOCK = (() => {
   const intro = frameAt(festival, { beat: 2, section: 'intro' }).fixtures.find((s) => s.kind === 'screen');
   const off = frameAt(festival, { beat: 2, section: 'break', edit: (l) => { l.screens.on = false; } }).fixtures.find((s) => s.kind === 'screen');
   check('the intro shows the song title; a screen whose lane is off shows nothing', intro.content === 'title' && off.content === 'off' && off.dimmer === 0 && off.edge.r === 0);
+}
+
+// ── Mixer: pads over the AI, lane by lane ─────────
+// The director's lanes are what the AI is doing; stepMixer lays what a person
+// is doing over them before computeFixtures. It runs every frame, and the
+// failures here are silent: a pad that never wins, a hit lane that eats the
+// AI's shot, or a strobe the 3-a-second cap (D8) never sees.
+console.log('Mixer');
+const { createMixer, stepMixer, resolveTarget, lookToCue, cueToLook, handbackBeat, SHOT_BEATS } = mixer;
+const { capFlash, createFlashCap, createFlashGate } = director;
+const mixDeps = { lanes: LANES, resolveLanes, capFlash, createFlashCap, createFlashGate };
+const modesOf = (m, over = {}) => ({ ...Object.fromEntries(LANES.map((l) => [l.id, m])), ...over });
+const aiAt = (beat, section = 'groove', bpm = 124) =>
+  stepDirector(createDirector(), { tS: beat * 60 / bpm, beat, bpm, section, startBeat: 0, dropIndex: 0, fullStrobe: false });
+const mLook = (o = {}) => ({ pat: 'fixture', pal: 'song', lvl: 1, content: 'fixture', speed: 1, ...o });
+const mCue = (o = {}) => ({ key: 'k', source: 'live', padId: null, lane: 'lasers', itemIds: null, look: mLook(), shot: false, startBeat: 0, endBeat: Infinity, ...o });
+const mixAt = (m, beat, ai, cues, modes, { bpm = 124, full = false } = {}) =>
+  stepMixer(m, { tS: beat * 60 / bpm, beat, bpm, ai, cues, modes, fullStrobe: full });
+const near = (a, b) => Math.abs(a - b) < 1e-9;
+
+{
+  const ai = aiAt(10), copy = structuredClone(ai), m = createMixer(mixDeps);
+  const r = mixAt(m, 10, ai, [], modesOf('mix'));
+  check('mixer: Mix with no human cue passes the AI through', isDeepStrictEqual(r.lanes, copy) && r.overrides.size === 0);
+  check('mixer: the AI starts as lasers fixture 0.6', ai.lasers.pat === 'fixture' && ai.lasers.lvl === 0.6);
+}
+{
+  const cues = [mCue({ look: mLook({ pat: 'sheet' }), startBeat: 8 })];
+  const m = createMixer(mixDeps), ai = aiAt(10);
+  const r = mixAt(m, 10, ai, cues, modesOf('mix'));
+  check("mixer: Mix, a lasers lane cue (pat 'sheet') wins while active", r.lanes.lasers.pat === 'sheet' && ai.lasers.pat === 'fixture' && r.lanes.lasers.on && r.lanes.beams === ai.beams, r.lanes.lasers.pat);
+}
+{
+  const cues = [mCue({ look: mLook({ pat: 'sheet' }), startBeat: 8, endBeat: 10.3 })];
+  const at = (beat) => mixAt(createMixer(mixDeps), beat, aiAt(beat), cues, modesOf('mix')).lanes.lasers.pat;
+  check('mixer: Mix, released at beat 10.3, the human look holds at 10.9 and the AI is back at 11.0', at(10.9) === 'sheet' && at(11) === 'fixture', `${at(10.9)} ${at(11)}`);
+  const exact = [mCue({ look: mLook({ pat: 'sheet' }), startBeat: 8, endBeat: 12 })];
+  const atE = (beat) => mixAt(createMixer(mixDeps), beat, aiAt(beat), exact, modesOf('mix')).lanes.lasers.pat;
+  check('mixer: Mix, released on beat 12.0, the AI is back at 12.0', atE(11.99) === 'sheet' && atE(12) === 'fixture', `${atE(11.99)} ${atE(12)}`);
+  check('mixer: handbackBeat is ceil(end - 1e-9)', handbackBeat(12) === 12 && handbackBeat(10.3) === 11 && handbackBeat(Infinity) === Infinity && SHOT_BEATS === 1);
+}
+{
+  const m = createMixer(mixDeps), ai = aiAt(10);
+  const r0 = mixAt(m, 10, ai, [], modesOf('you'));
+  check('mixer: You with no cues: every lane is off', LANES.every((l) => r0.lanes[l.id].on === false && r0.lanes[l.id].fires.length === 0));
+  const r1 = mixAt(m, 10, ai, [mCue({ look: mLook({ pat: 'sheet' }), startBeat: 8 })], modesOf('you'));
+  check('mixer: You, a lasers cue lights lasers and nothing else',
+    r1.lanes.lasers.on && r1.lanes.lasers.pat === 'sheet' && LANES.filter((l) => l.id !== 'lasers').every((l) => !r1.lanes[l.id].on));
+  check('mixer: You never writes into the AI lanes', ai.lasers.on && ai.lasers.pat === 'fixture');
+  const r2 = mixAt(m, 10, ai, [mCue({ look: mLook({ pat: 'sheet' }), startBeat: 8 })], modesOf('mix', { lasers: 'ai' }));
+  check('mixer: AI mode ignores a human cue on the lane', r2.lanes.lasers.pat === 'fixture' && r2.lanes === ai);
+}
+
+// A test copy of festival with groups to aim at.
+const festG = {
+  ...festival,
+  items: (() => {
+    let firstStrobe = true;
+    return festival.items.map((it) => {
+      if (it.id === 'laser-1' || it.id === 'laser-2') return { ...it, group: 'Outer' };
+      if (it.id === 'co2-1') return { ...it, group: 'Jets' };
+      if (it.kind === 'strobe' || it.kind === 'blinder') { const g = firstStrobe ? 'A' : 'B'; firstStrobe = false; return { ...it, group: g }; }
+      return it;
+    });
+  })(),
+};
+{
+  const ai = aiAt(10), copy = structuredClone(ai), m = createMixer(mixDeps);
+  const ids = resolveTarget(festG, { kind: 'group', lane: 'lasers', group: 'Outer' }, LANES);
+  const r = mixAt(m, 10, ai, [mCue({ itemIds: ids, look: mLook({ pat: 'sheet' }), startBeat: 8 })], modesOf('mix'));
+  check('mixer: a group cue overrides only its items', isDeepStrictEqual([...r.overrides.keys()].sort(), ['laser-1', 'laser-2']) && isDeepStrictEqual(r.lanes.lasers, copy.lasers) && r.overrides.get('laser-1').pat === 'sheet', [...r.overrides.keys()].join());
+}
+{
+  const ai = aiAt(10), m = createMixer(mixDeps);
+  const early = mCue({ key: 'e', look: mLook({ pat: 'scan' }), startBeat: 4 }), late = mCue({ key: 'l', look: mLook({ pat: 'zigzag' }), startBeat: 6 });
+  const a = mixAt(m, 10, ai, [early, late], modesOf('mix')).lanes.lasers.pat;
+  const b = mixAt(m, 10, ai, [late, early], modesOf('mix')).lanes.lasers.pat;
+  check('mixer: of two lane cues, the later start wins', a === 'zigzag' && b === 'zigzag', `${a} ${b}`);
+}
+{
+  // An AI CO2 fire at beat 0 (the drop's), a human shot at beat 1.
+  const ai = aiAt(1.5, 'drop'), m = createMixer(mixDeps);
+  const shot = mCue({ lane: 'co2', look: mLook({ pat: 'once' }), startBeat: 1, endBeat: 1 + SHOT_BEATS, shot: true });
+  const cues = [shot];
+  const nMix = mixAt(m, 1.5, ai, cues, modesOf('mix')).lanes.co2.fires.length;
+  const nYou = mixAt(m, 1.5, ai, cues, modesOf('you')).lanes.co2.fires.length;
+  const nAi = mixAt(m, 1.5, ai, cues, modesOf('ai')).lanes.co2.fires.length;
+  check('mixer: hit lanes add', ai.co2.fires.length === 1 && nMix === 2 && nYou === 1 && nAi === 1, `mix ${nMix} you ${nYou} ai ${nAi}`);
+  const mf = mixAt(m, 1.5, ai, cues, modesOf('mix')).lanes.co2.fires;
+  check('mixer: the AI shot comes first, then the human one', near(mf[0], 1.5 * 60 / 124) && near(mf[1], 0.5 * 60 / 124), mf.join());
+  const g = mixAt(m, 1.5, ai, [mCue({ lane: 'co2', itemIds: ['co2-1'], look: mLook({ pat: 'once' }), startBeat: 1, endBeat: 2, shot: true })], modesOf('mix'));
+  const o = g.overrides.get('co2-1');
+  check('mixer: a CO2 group cue in Mix keeps the AI\'s fires on that item',
+    o && o.fires.length === 2 && near(o.fires[0], 1.5 * 60 / 124) && near(o.fires[1], 0.5 * 60 / 124) && g.lanes.co2.fires.length === 1, o && o.fires.join());
+}
+{
+  const ai = aiAt(10), m = createMixer(mixDeps);
+  const sp = mixAt(m, 10, ai, [mCue({ look: mLook({ pat: 'scan', speed: 2 }), startBeat: 8 })], modesOf('mix')).lanes.lasers.speed;
+  const none = mixAt(m, 10, ai, [mCue({ look: mLook({ pat: 'scan' }), startBeat: 8 })], modesOf('mix')).lanes.lasers.speed;
+  check("mixer: a human cue's speed reaches LaneLook.speed", sp === 2 && none === 1 && ai.lasers.speed === 1, `${sp} ${none}`);
+}
+{
+  const ai = aiAt(10), m = createMixer(mixDeps);
+  const cues = [mCue({ look: mLook({ pat: 'sheet' }), startBeat: 8 }), mCue({ key: 'g', itemIds: ['laser-3'], look: mLook({ pat: 'scan' }), startBeat: 9 })];
+  const r1 = mixAt(m, 10, ai, cues, modesOf('mix'));
+  const o1 = r1.overrides, l1 = r1.lanes, n1 = o1.size;
+  const r2 = mixAt(m, 10.5, ai, cues.slice(0, 1), modesOf('mix'));
+  check('mixer: stepMixer returns the same overrides Map every call, cleared and refilled',
+    n1 === 1 && r2.overrides === o1 && o1.size === 0 && r2.lanes === l1 && r2 === r1);
+}
+{
+  const ai = aiAt(8), m = createMixer(mixDeps);
+  const first = mCue({ key: 'p', look: mLook({ pat: 'scan' }), startBeat: 4 });
+  const repress = mCue({ key: 'p', look: mLook({ pat: 'zigzag' }), startBeat: 6, endBeat: 7 });
+  const dup = mixAt(m, 6.5, ai, [first, repress], modesOf('mix')).lanes.lasers.pat;
+  // Past the re-press's handback, a duplicate would let the first hold the lane again.
+  const gone = mixAt(m, 8, ai, [first, repress], modesOf('mix')).lanes.lasers.pat;
+  check('mixer: a cue replaces the cue with its own key', dup === 'zigzag' && gone === 'fixture', `${dup} ${gone}`);
+}
+
+// The 3-a-second cap through pads: every strobe output goes through one gate.
+function padStrobeEdges(fullStrobe) {
+  const bpm = 174, HZ = 240, spb = 60 / bpm, m = createMixer(mixDeps), d = createDirector();
+  const toggles = { ...TOGGLES, fullStrobe };
+  const strobeIds = festG.items.filter((it) => it.kind === 'strobe' || it.kind === 'blinder').map((it) => it.group);
+  const A = resolveTarget(festG, { kind: 'group', lane: 'strobes', group: 'A' }, LANES);
+  const B = resolveTarget(festG, { kind: 'group', lane: 'strobes', group: 'B' }, LANES);
+  const cues = [
+    mCue({ key: 'A', lane: 'strobes', itemIds: A, look: mLook({ pat: '16th' }), startBeat: 0.5 }),
+    mCue({ key: 'B', lane: 'strobes', itemIds: B, look: mLook({ pat: '16th' }), startBeat: 0.75 }),
+  ];
+  for (let k = 0; k * 0.1 < 4; k++) {
+    const sb = k * 0.1 / spb;
+    cues.push(mCue({ key: `hit${k}`, lane: 'strobes', look: mLook({ pat: 'hit' }), startBeat: sb, endBeat: sb + SHOT_BEATS, shot: true }));
+  }
+  // The strobes' own max dimmer, and the blinders' flash starts (they decay too slowly to fall through 0.5 between flashes).
+  // 'any' is either one's flash start: the gate is shared, so the rig as a whole is held to 3, not each output alone.
+  const series = new Map([['max', []], ['blinder', []], ['any', []]]);
+  let f, prevBlind = 0, prevMax = 0;
+  for (let n = 0; n < 4 * HZ; n++) {
+    const tS = n / HZ, beat = tS / spb;
+    const ai = stepDirector(d, { tS, beat, bpm, section: 'drop', startBeat: 0, dropIndex: 0, fullStrobe });
+    const r = stepMixer(m, { tS, beat, bpm, ai, cues, modes: modesOf('mix'), fullStrobe });
+    f = computeFixtures(festG, { tS, beat, bpm, features: FEAT, lanes: r.lanes, overrides: r.overrides, palette: NEON, toggles }, f);
+    let max = 0, blind = 0;
+    for (const s of f.fixtures) {
+      if (s.kind === 'strobe') for (const u of s.units) max = Math.max(max, u.dimmer);
+      if (s.kind === 'blinder') for (const u of s.units) blind = Math.max(blind, u.dimmer);
+    }
+    series.get('max').push(max);
+    const jump = blind - prevBlind >= 0.3 ? 1 : 0;
+    series.get('blinder').push(jump);
+    series.get('any').push(jump || (prevMax < 0.5 && max >= 0.5) ? 1 : 0);
+    prevBlind = blind;
+    prevMax = max;
+  }
+  // B starts a quarter beat behind A, so the shared gate drops every one of its flashes (dropped, never delayed): only the strobes must show some.
+  return { worst: edgeStats(series, HZ).worst, strobeFlashes: edgeStats(new Map([['max', series.get('max')]]), HZ).fewest, groups: strobeIds.join('') };
+}
+{
+  const capped = padStrobeEdges(false), full = padStrobeEdges(true);
+  check('mixer: strobe cap through pads, at most 3 flashes in any 1 s (174 BPM, festival, a drop)', capped.worst <= 3 && capped.strobeFlashes >= 8, `worst ${capped.worst}/s, ${capped.strobeFlashes} strobe flashes in 4 s, groups ${capped.groups}`);
+  check('mixer: the same pads with Full-speed strobes exceed 3 a second', full.worst > 3, `worst ${full.worst}/s`);
+}
+
+// Targets
+check('targets: a group nobody is in resolves to []', isDeepStrictEqual(resolveTarget(festG, { kind: 'group', lane: 'lasers', group: 'Nobody' }, LANES), []));
+check('targets: a deleted item resolves to []', isDeepStrictEqual(resolveTarget(festG, { kind: 'item', lane: 'lasers', itemId: 'laser-99' }, LANES), []));
+check('targets: an item on another lane resolves to []', isDeepStrictEqual(resolveTarget(festG, { kind: 'item', lane: 'beams', itemId: 'laser-1' }, LANES), []) &&
+  isDeepStrictEqual(resolveTarget(festG, { kind: 'item', lane: 'lasers', itemId: 'laser-1' }, LANES), ['laser-1']));
+check('targets: a lane resolves to null', resolveTarget(festG, { kind: 'lane', lane: 'lasers' }, LANES) === null);
+check('targets: a group lists only that lane\'s members, in stage order',
+  isDeepStrictEqual(resolveTarget(festG, { kind: 'group', lane: 'lasers', group: 'Outer' }, LANES), ['laser-1', 'laser-2']) &&
+  isDeepStrictEqual(resolveTarget(festG, { kind: 'group', lane: 'beams', group: 'Outer' }, LANES), []));
+{
+  const ai = aiAt(10), copy = structuredClone(ai), m = createMixer(mixDeps);
+  const r = mixAt(m, 10, ai, [mCue({ itemIds: [], look: mLook({ pat: 'sheet' }), startBeat: 8 })], modesOf('mix'));
+  check('targets: a cue whose itemIds is [] lights nothing and does not throw', r.overrides.size === 0 && isDeepStrictEqual(r.lanes, copy));
+}
+
+// Fixture overrides
+{
+  const FI = (extra) => ({ tS: 4, beat: 10, bpm: 124, features: FEAT, lanes: aiAt(10), palette: NEON, toggles: TOGGLES, ...extra });
+  const base = computeFixtures(festG, FI({}));
+  const sheet = { ...aiAt(10).lasers, pat: 'sheet' };
+  const over = computeFixtures(festG, FI({ overrides: new Map([['laser-1', sheet]]) }));
+  const diff = base.fixtures.filter((s, k) => !isDeepStrictEqual(s, over.fixtures[k])).map((s) => s.id);
+  check('fixtures: an override changes only its item', isDeepStrictEqual(diff, ['laser-1']), diff.join());
+  const mixedOv = new Map([['laser-1', sheet], ['co2-1', aiAt(10, 'drop').co2], ['strobe-1', aiAt(10, 'drop').strobes], ['screen-1', aiAt(10).screens]]);
+  const shaped = computeFixtures(festG, FI({ overrides: mixedOv }));
+  const shape = (f) => f.fixtures.map((s) => `${s.kind}:${s.id}:${s.beams?.length ?? s.heads?.length ?? s.tubes?.length ?? s.units?.length ?? 0}`).join();
+  check('fixtures: overrides keep the frame\'s shape', shape(shaped) === shape(base), `${shaped.fixtures.length} fixtures`);
+  const ghost = computeFixtures(festG, FI({ overrides: new Map([['nope', sheet]]) }));
+  check('fixtures: an override for an unknown id is ignored', isDeepStrictEqual(ghost, base));
+
+  const scanStage = { ...festG, items: festG.items.map((it) => (it.id === 'laser-1' ? { ...it, pattern: 'scan', colorMode: 'solid' } : it)) };
+  const at = (beat, speed) => {
+    const lanes = aiAt(10);
+    lanes.lasers = { ...lanes.lasers, speed };
+    const f = computeFixtures(scanStage, { tS: 0, beat, bpm: 124, features: FEAT, lanes, palette: NEON, toggles: TOGGLES });
+    return f.fixtures.find((s) => s.id === 'laser-1').beams.map((b) => [b.pan, b.tilt]);
+  };
+  const s2 = at(3, 2), s1 = at(6, 1);
+  check('fixtures: look speed 2 at beat 3 equals speed 1 at beat 6', isDeepStrictEqual(s2, s1) && !isDeepStrictEqual(s1, at(3, 1)));
+}
+
+// lookToCue and cueToLook
+{
+  const hitOf = (id) => !!LANES.find((l) => l.id === id).hit;
+  const rate = (pat) => lookToCue('strobes', mLook({ pat }), 0, 4, false, 'x').rate;
+  const fire = (pat) => lookToCue('co2', mLook({ pat }), 0, 4, true, 'x').fire;
+  check("lookToCue: strobes '16th' → rate '16th'; co2 'bar' → fire 'bar'; strobes 'nope' → rate 'beat'", rate('16th') === '16th' && fire('bar') === 'bar' && rate('nope') === 'beat' && fire('nope') === 'once');
+  check("lookToCue: strobes 'ramp' → rate 'ramp'", rate('ramp') === 'ramp' && ['hit', 'beat', '8th', '16th'].every((r) => rate(r) === r));
+  const looks = {
+    screens: mLook({ pat: 'fixture', content: 'spectrum', lvl: 0.7, pal: 'songAlt' }),
+    lasers: mLook({ pat: 'scan', speed: 2, lvl: 0.5 }),
+    beams: mLook({ pat: 'ballyhoo', pal: 'fixture' }),
+    tubes: mLook({ pat: 'chase', lvl: 0.3 }),
+    strobes: mLook({ pat: '8th', lvl: 0.9 }),
+    co2: mLook({ pat: 'bar' }),
+    flame: mLook({ pat: 'beat', lvl: 0.8 }),
+    spark: mLook({ pat: 'fixture' }),
+  };
+  const bad = LANES.filter((l) => !isDeepStrictEqual(cueToLook(lookToCue(l.id, looks[l.id], 1, 5, hitOf(l.id), 'id'), hitOf(l.id)), looks[l.id])).map((l) => l.id);
+  check('lookToCue: cueToLook(lookToCue(x)) deep-equals x for one look per lane, speed 2 included', bad.length === 0, bad.join());
+  check('cueToLook: a Cue with no speed reads as 1', cueToLook({ ...CUE_DEFAULTS, id: 'a', lane: 'lasers', s: 0, e: 1 }, false).speed === 1);
+}
+
+// Model
+{
+  const mk = (group) => sanitizeStage({ id: 's', items: [{ kind: 'laser', id: 'l1', group }] }).items[0];
+  check('model: group is trimmed, cut to 40, dropped when not a string or empty',
+    mk('  Truss left  ').group === 'Truss left' && mk('x'.repeat(50)).group === 'x'.repeat(40) && mk('  ' + 'y'.repeat(45)).group === 'y'.repeat(40) &&
+    !('group' in mk('   ')) && !('group' in mk('')) && !('group' in mk(7)) && !('group' in mk(null)) && !('group' in mk(undefined)));
+  check('model: built-ins pass sanitizeStage unchanged', BUILT_IN.every((s) => isDeepStrictEqual(sanitizeStage(JSON.parse(JSON.stringify(s))), s)));
 }
 
 // ── The Stage window, against a stubbed electron ─────────────────────────────

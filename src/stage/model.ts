@@ -86,6 +86,7 @@ const MAX_USER_STAGES = 50;
 const NAME_MAX_CHARS = 60;
 const STAGE_NAME_MAX_CHARS = 40;
 const TEXT_MAX_CHARS = 24;
+export const GROUP_MAX_CHARS = 40;
 const POS_LIMIT_M = 200;
 const YAW_LIMIT_DEG = 180;
 const HEIGHT_LIMIT_M = 80;
@@ -298,6 +299,11 @@ function cleanItem(raw: unknown, taken: Set<string>): StageItem | null {
   }
   // Mirroring sets this on kinds that don't declare it, and it is not a field.
   if (typeof raw.flip === 'boolean') out.flip = raw.flip;
+  // Not a field of any kind: it is a label pads target, so it is cleaned here and dropped when blank.
+  if (typeof raw.group === 'string') {
+    const g = raw.group.trim().slice(0, GROUP_MAX_CHARS);
+    if (g) out.group = g;
+  }
 
   const wanted = typeof raw.id === 'string' ? raw.id.slice(0, 40) : '';
   out.kind = k;

@@ -152,7 +152,7 @@ function flashAge(c: Cue, beat: number, bpm: number, fullStrobe: boolean): numbe
 
 // ── Resolve ─────────
 function offLook(): LaneLook {
-  return { on: false, lvl: 0, pat: 'fixture', pal: null, content: 'fixture', age: 0, fires: [], flashAge: NOT_FLASHING_S };
+  return { on: false, lvl: 0, pat: 'fixture', pal: null, content: 'fixture', age: 0, fires: [], flashAge: NOT_FLASHING_S, speed: 1 };
 }
 
 function offLanes(): Lanes {
@@ -185,6 +185,7 @@ export function resolveLanes(cues: readonly Cue[], beat: number, bpm: number, fu
         look.lvl = c.lvl;
         look.pat = c.pat; look.pal = c.pal; look.content = c.content;
         look.age = (beat - c.s) * spb;
+        look.speed = c.speed ?? 1;
       }
       continue;
     }
@@ -202,6 +203,7 @@ export function resolveLanes(cues: readonly Cue[], beat: number, bpm: number, fu
     look.pal = c.pal;
     look.content = c.content;
     look.age = (beat - c.s) * spb;
+    look.speed = c.speed ?? 1;
   }
   if (lanes.strobes.on && best.strobes) lanes.strobes.flashAge = flashAge(best.strobes.c, beat, bpm, fullStrobe);
   return lanes;
@@ -216,21 +218,16 @@ export interface DirectorState {
   /** Last start beat and beat seen, to notice a track change that nobody reported. */
   lastStartBeat: number;
   lastBeat: number;
-  /** Beat the newest flash the strobe lane asked for began on; a later one is a new flash. */
-  flashBeat: number;
-  /** Wall-clock seconds the flash being shown began, by the beat grid. It decays from here. */
-  flashFromS: number;
-  /**
-   * Wall-clock seconds the last flash was let through. Not cleared by a reset:
-   * D8 counts seconds, and a track change 0.1 s after a flash is still 0.1 s.
-   */
-  flashLetS: number;
+  /** The strobe lane's onset state. Its beats go with a reset; its wall-clock times stay. */
+  cap: FlashCap;
+  /** Not cleared by a reset: D8 counts seconds, and a track change 0.1 s after a flash is still 0.1 s. */
+  gate: FlashGate;
 }
 
 export function createDirector(): DirectorState {
   return {
     cues: [], key: '', lastCo2Beat: null, lastStartBeat: -Infinity, lastBeat: -Infinity,
-    flashBeat: -Infinity, flashFromS: -Infinity, flashLetS: -Infinity,
+    cap: createFlashCap(), gate: createFlashGate(),
   };
 }
 
@@ -246,10 +243,24 @@ export function resetDirector(s: DirectorState): void {
   s.lastStartBeat = -Infinity;
   s.lastBeat = -Infinity;
   // In beats, so it goes with them; the wall-clock flash times stay.
-  s.flashBeat = -Infinity;
+  s.cap.flashBeat = -Infinity;
 }
 
 // ── Strobe cap in seconds ─────────
+/** One strobe output's onset state: the director's lane, or a mixer override. */
+export interface FlashCap {
+  /** Beat the newest flash this output asked for began on; a later one is a new flash. */
+  flashBeat: number;
+  /** Wall-clock seconds the flash being shown began, by the beat grid. It decays from here. */
+  flashFromS: number;
+}
+/** When the last flash was let through, shared by every output the cap must hold together. */
+export interface FlashGate {
+  letS: number;
+}
+export const createFlashCap = (): FlashCap => ({ flashBeat: -Infinity, flashFromS: -Infinity });
+export const createFlashGate = (): FlashGate => ({ letS: -Infinity });
+
 /**
  * resolveLanes spaces flashes 1/3 s apart in BEATS, which is 1/3 s only while
  * the beat advances at exactly `bpm`. The live clock jumps: an acquisition
@@ -264,17 +275,17 @@ export function resetDirector(s: DirectorState): void {
  * stays on the beat. And a flash decays in seconds from when it began, so a
  * jump cannot age the one being shown and bring it back up a moment later.
  */
-function capFlashes(s: DirectorState, look: LaneLook, tS: number, beat: number, bpm: number, fullStrobe: boolean): void {
+export function capFlash(cap: FlashCap, gate: FlashGate, look: LaneLook, tS: number, beat: number, bpm: number, fullStrobe: boolean): void {
   if (!look.on) return;
   const startBeat = beat - (look.flashAge * bpm) / 60;
-  if (startBeat > s.flashBeat + SAME_FLASH_BEATS) {
-    s.flashBeat = startBeat;
-    if (fullStrobe || tS - s.flashLetS >= MIN_FLASH_GAP_S - FLASH_GAP_SLACK_S) {
-      s.flashLetS = tS;
-      s.flashFromS = tS - look.flashAge;
+  if (startBeat > cap.flashBeat + SAME_FLASH_BEATS) {
+    cap.flashBeat = startBeat;
+    if (fullStrobe || tS - gate.letS >= MIN_FLASH_GAP_S - FLASH_GAP_SLACK_S) {
+      gate.letS = tS;
+      cap.flashFromS = tS - look.flashAge;
     }
   }
-  look.flashAge = tS - s.flashFromS;
+  look.flashAge = tS - cap.flashFromS;
 }
 
 /**
@@ -322,6 +333,6 @@ export function stepDirector(
     s.cues = kept;
   }
   const lanes = resolveLanes(s.cues, i.beat, bpm, i.fullStrobe);
-  capFlashes(s, lanes.strobes, i.tS, i.beat, bpm, i.fullStrobe);
+  capFlash(s.cap, s.gate, lanes.strobes, i.tS, i.beat, bpm, i.fullStrobe);
   return lanes;
 }

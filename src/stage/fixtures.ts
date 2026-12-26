@@ -53,6 +53,11 @@ export interface FixtureInput {
   /** The song's palette, already picked (key, then album, then the stage's own). */
   palette: [string, string, string];
   toggles: Toggles;
+  /**
+   * A look for one item instead of its lane's: how a pad lights a group or a
+   * single fixture. Keyed by item id; an id that is not on the stage is ignored.
+   */
+  overrides?: ReadonlyMap<string, LaneLook>;
 }
 type Pal = readonly [string, string, string];
 type FixtureKind = FixtureState['kind'];
@@ -171,7 +176,7 @@ function fillLaser(s: LaserState, it: StageItem, look: LaneLook, x: FixtureInput
   const n = s.beams.length;
   const I0 = look.on && !x.toggles.blackout ? look.lvl * drive(it, x.features) : 0;
   const sp = Math.min(60, it.spread ?? 0) * DEG, h = sp / 2, base = (it.tilt ?? 0) * DEG;
-  const b = mb * (it.speed ?? 1), seed = hashStr(it.id), pat = patOf(look, it), pal = lanePal(look, x.palette);
+  const b = mb * (it.speed ?? 1) * look.speed, seed = hashStr(it.id), pat = patOf(look, it), pal = lanePal(look, x.palette);
   const I = I0 < BEAM_MIN_LEVEL ? 0 : pat === 'sheet' ? I0 * SHEET_LEVEL : I0;
   for (let i = 0; i < n; i++) {
     const u = n > 1 ? i / (n - 1) - 0.5 : 0;
@@ -234,7 +239,7 @@ function fillLaser(s: LaserState, it: StageItem, look: LaneLook, x: FixtureInput
 function fillHeads(s: HeadsState, it: StageItem, look: LaneLook, x: FixtureInput, mb: number): void {
   const n = s.heads.length;
   const I0 = look.on && !x.toggles.blackout ? look.lvl * drive(it, x.features) : 0;
-  const base = (it.tilt ?? 0) * DEG, b = mb * (it.speed ?? 1), pat = patOf(look, it), pal = lanePal(look, x.palette);
+  const base = (it.tilt ?? 0) * DEG, b = mb * (it.speed ?? 1) * look.speed, pat = patOf(look, it), pal = lanePal(look, x.palette);
   const dimmer = I0 < BEAM_MIN_LEVEL ? 0 : I0;
   for (let i = 0; i < n; i++) {
     // Unit i keeps its place in the row; flip only changes which part of the
@@ -275,7 +280,7 @@ function fillTubes(s: TubesState, it: StageItem, look: LaneLook, x: FixtureInput
     const k = it.flip ? n - 1 - i : i;
     let I = on ? look.lvl : 0;
     if (pat === 'chase') {
-      const ph = (((Math.max(0, mb) / 2 - k / n) % 1) + 1) % 1;
+      const ph = (((Math.max(0, mb * look.speed) / 2 - k / n) % 1) + 1) % 1;
       I *= dv * (0.2 + 0.8 * Math.exp(-ph * 4));
     } else if (pat === 'pulse') I *= 0.25 + 0.75 * x.features.kick;
     else I *= 0.8;
@@ -427,23 +432,25 @@ export function computeFixtures(stage: Stage, i: FixtureInput, reuse?: FixtureFr
   f.beat = mb;
   // Haze lives on the stage (ruling R1): the slider edits stage.haze.
   f.haze = stage.haze;
-  const list = f.fixtures, L = i.lanes;
+  const list = f.fixtures, L = i.lanes, ov = i.overrides;
   let n = 0;
   for (const it of stage.items) {
     const kind = it.kind;
     if (!isFixture(kind)) continue;
     let s = list[n];
     if (s === undefined || !fits(s, it)) list[n] = s = blank(kind, it);
+    // An item's own look beats its lane's: that is how a pad lights one fixture or a group.
+    const o = ov?.get(it.id);
     switch (s.kind) {
-      case 'laser': fillLaser(s, it, L.lasers, i, mb); break;
-      case 'heads': fillHeads(s, it, L.beams, i, mb); break;
-      case 'tubes': fillTubes(s, it, L.tubes, i, mb); break;
+      case 'laser': fillLaser(s, it, o ?? L.lasers, i, mb); break;
+      case 'heads': fillHeads(s, it, o ?? L.beams, i, mb); break;
+      case 'tubes': fillTubes(s, it, o ?? L.tubes, i, mb); break;
       case 'strobe':
-      case 'blinder': fillFlash(s, it, L.strobes, i.toggles); break;
+      case 'blinder': fillFlash(s, it, o ?? L.strobes, i.toggles); break;
       case 'co2':
       case 'flame':
-      case 'spark': fillEffect(s, L[s.kind], i.toggles.blackout); break;
-      case 'screen': fillScreen(s, it, L.screens, i); break;
+      case 'spark': fillEffect(s, o ?? L[s.kind], i.toggles.blackout); break;
+      case 'screen': fillScreen(s, it, o ?? L.screens, i); break;
     }
     n++;
   }

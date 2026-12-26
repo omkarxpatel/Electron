@@ -53,6 +53,8 @@ export interface StageItem {
   driver?: Driver;
   content?: string;
   text?: string;
+  /** A name a pad can target to light several items together, like "Truss left". */
+  group?: string;
 }
 
 export interface Stage {
@@ -108,6 +110,8 @@ export interface Cue {
   content: string;
   rate: 'hit' | 'beat' | '8th' | '16th' | 'ramp';
   fire: 'once' | 'bar' | 'beat';
+  /** A human look's movement multiplier; absent means 1 (each fixture's own). */
+  speed?: number;
 }
 
 /** What one lane is doing right now, after the cues are resolved. */
@@ -123,8 +127,57 @@ export interface LaneLook {
   fires: number[];
   /** Seconds since the last strobe flash began (9 when the lane is not flashing). */
   flashAge: number;
+  /** Multiplies the movement of every fixture on the lane; 1 means each fixture's own. */
+  speed: number;
 }
 export type Lanes = Record<LaneId, LaneLook>;
+
+// ── Performing ─────────
+/** Who runs a lane: the AI director, the person, or both with the person winning while they hold a pad. */
+export type LaneMode = 'ai' | 'mix' | 'you';
+export type LaneModes = Record<LaneId, LaneMode>;
+
+/**
+ * What a pad lights. Every target names its lane, because a pad's look is read
+ * per lane and the timeline has one row per lane; `group` and `item` narrow it
+ * to that lane's fixtures.
+ */
+export type CueTarget =
+  | { kind: 'lane'; lane: LaneId }
+  | { kind: 'group'; lane: LaneId; group: string }
+  | { kind: 'item'; lane: LaneId; itemId: string };
+
+/**
+ * A human look. `pat` is read per lane: the pattern for lasers, heads and
+ * tubes; the flash rate ('hit' | 'beat' | '8th' | '16th') for strobes; the
+ * fire mode ('once' | 'bar' | 'beat') for hit lanes. `content` is for screens.
+ */
+export interface CueLook {
+  pat: string;
+  pal: Cue['pal'];
+  lvl: number;
+  content: string;
+  speed: number;
+}
+
+/**
+ * A human cue that is on now. `itemIds` is null for the whole lane and is
+ * resolved when the cue starts (a group's members at that moment). `endBeat`
+ * is Infinity while held or toggled on, and always startBeat + SHOT_BEATS for
+ * a shot. `key` is the span that started it: at most one cue per key is live,
+ * so a re-press replaces its cue instead of stacking a second.
+ */
+export interface ActiveCue {
+  key: string;
+  source: 'live' | 'take';
+  padId: string | null;
+  lane: LaneId;
+  itemIds: readonly string[] | null;
+  look: CueLook;
+  shot: boolean;
+  startBeat: number;
+  endBeat: number;
+}
 
 export interface Toggles {
   freeze: boolean;

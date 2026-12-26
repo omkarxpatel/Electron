@@ -1,4 +1,4 @@
-import { FIELDS } from '../model';
+import { FIELDS, GROUP_MAX_CHARS } from '../model';
 import type { FieldSpec, Room, StageItem } from '../types';
 
 // Kinds with no height or no turn: the mockup's NOY and NOYAW (L463).
@@ -13,6 +13,7 @@ const range = (key: string, label: string, min: number, max: number, step: numbe
 function commonFields(it: StageItem, r: Room): FieldSpec[] {
   const f: FieldSpec[] = [
     { key: 'name', label: 'Name', type: 'text' },
+    { key: 'group', label: 'Group', type: 'text' },
     range('x', 'Left to right', -r.w / 2, r.w / 2, 0.5, ' m'),
     range('z', 'Front to back', r.z0, r.z0 + r.d, 0.5, ' m'),
   ];
@@ -31,9 +32,11 @@ export interface ItemFieldsProps {
   /** `live` is a slider or text move: it joins one undo step until `onEnd`. */
   onChange: (key: string, value: number | string | boolean, live: boolean) => void;
   onEnd: () => void;
+  /** Every group name on this stage, offered as suggestions so one is spelled one way. */
+  groups?: readonly string[];
 }
 
-export function ItemFields({ item, room, onChange, onEnd }: ItemFieldsProps) {
+export function ItemFields({ item, room, onChange, onEnd, groups = [] }: ItemFieldsProps) {
   const rec = item as unknown as Record<string, unknown>;
   const gesture = { onPointerUp: onEnd, onKeyUp: onEnd, onBlur: onEnd };
   return (
@@ -72,6 +75,16 @@ export function ItemFields({ item, room, onChange, onEnd }: ItemFieldsProps) {
           return (
             <label className="chk" key={f.key}>
               <input type="checkbox" id={id} checked={v === true} onChange={(e) => onChange(f.key, e.target.checked, false)} /> {f.label}
+            </label>
+          );
+        }
+        if (f.key === 'group') {
+          return (
+            <label className="f" key={f.key}>
+              <span>{f.label}</span>
+              <input type="text" id={id} list="p-group-list" maxLength={GROUP_MAX_CHARS} value={typeof v === 'string' ? v : ''} onChange={(e) => onChange(f.key, e.target.value, true)} onBlur={onEnd} />
+              <datalist id="p-group-list">{groups.map((g) => <option key={g} value={g} />)}</datalist>
+              <small className="hint">Name a group to light these together from a pad, like Truss left.</small>
             </label>
           );
         }

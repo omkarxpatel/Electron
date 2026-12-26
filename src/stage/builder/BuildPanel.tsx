@@ -119,6 +119,7 @@ export function BuildPanel({ api, view }: { api: StageStoreApi; view: ViewId }) 
           <ItemFields
             item={item}
             room={stage.room}
+            groups={[...new Set(stage.items.flatMap((it) => (it.group ? [it.group] : [])))]}
             onChange={(key, value, live) => edit((s) => patchItem(s, item.id, { [key]: value }), live)}
             onEnd={endEdit}
           />
