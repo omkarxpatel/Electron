@@ -9,7 +9,7 @@ import {
   type BeatGrid, type Block, type Snap,
 } from '../takeEdit';
 import { trackTimeAt } from '../trackClock';
-import type { CueLook, LaneId, PadCue, SongMeta, Take, TakeEvent } from '../types';
+import type { CueLook, LaneId, PadCue, SongDoc, SongMeta, Take, TakeEvent } from '../types';
 import type { LiveShowState } from '../useLiveShow';
 import {
   drawPlayhead, drawTimeline, hitTimeline, labelWidthFor, LANES_Y_PX, msOfX, ROW_H_PX, timelineHeightPx, xOfMs, type TimelineView,
@@ -298,16 +298,21 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
   // ── Write AI cues ─────────
   // On the song shown, which need not be the one playing. A new take, so the
   // take someone made is kept; Undo removes it, as it does a first cue's take.
+  /** The doc a bake came back empty for: a click that did nothing must say so, until the song learns more. */
+  const [noBakeFor, setNoBakeFor] = useState<SongDoc | null>(null);
   const writeAi = (): void => {
     const d = shownId === null ? null : songs.doc(shownId), m = songMeta();
     if (!d || !m) return;
     const t = writeAiCues(songs, m, d, Date.now());
-    if (!t) return;
+    if (!t) {
+      setNoBakeFor(d);
+      return;
+    }
     pushStep({ kind: 'created', takeId: t.id, wasActive: d.activeTakeId });
     lastCoalesce.current = null;
     setSel(null);
   };
-  const canWriteAi = doc !== null && grid !== null && doc.sections.length > 0;
+  const canWriteAi = doc !== null && grid !== null && doc.sections.length > 0 && doc !== noBakeFor;
 
   // ── Adding ─────────
   const allPads = perform.store.banks.flatMap((b) => b.pads);

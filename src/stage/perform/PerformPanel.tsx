@@ -15,7 +15,10 @@ export interface PerformPanelProps {
   padsLive: readonly string[];
   /** Pad ids the song's take is playing now, from the same tick. */
   padsReplay: readonly string[];
-  /** Lanes a cue the AI wrote into the take is playing now: every pad on one gets the take's ring. */
+  /**
+   * Lanes a cue the AI wrote into the take is playing now. Every pad on one
+   * gets a fainter, dashed ring: the take is driving its lane, not playing it.
+   */
   lanesReplay: readonly LaneId[];
   /** The record bar, above the banks: arm a take, then play. */
   record?: ReactNode;
@@ -101,7 +104,7 @@ export function PerformPanel({ api, stage, padsLive, padsReplay, lanesReplay, re
             <button
               key={p.id}
               className={'pad' + (editing && p.id === selId ? ' sel' : '')
-                + (padsReplay.includes(p.id) || lanesReplay.includes(p.target.lane) ? ' rep' : '')}
+                + (padsReplay.includes(p.id) ? ' rep' : lanesReplay.includes(p.target.lane) ? ' rep-lane' : '')}
               data-pad={p.id}
               aria-pressed={padsLive.includes(p.id)}
               style={{ '--pad': p.color } as React.CSSProperties}

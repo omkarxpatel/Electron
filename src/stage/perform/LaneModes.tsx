@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { LANES } from '../director';
 import { LANE_COLORS } from '../perform';
 import type { LaneId, LaneMode, LaneModes as Modes } from '../types';
@@ -27,6 +28,16 @@ export function LaneModes({ api }: { api: PerformApi }) {
     if (modes[lane] !== mode) api.setModes({ ...modes, [lane]: mode });
   };
 
+  // ── Lane by lane, folded ─────────
+  // Folded by default: open, the rows pushed the pads below the fold of a
+  // 900 px window, and the pads are what is played. Lanes set apart open it,
+  // on load too, so a lane left on its own mode is never hidden from view.
+  const mixed = !ALL_MODES.some((m) => everyLane(modes, m.mode));
+  const [open, setOpen] = useState(mixed);
+  useEffect(() => {
+    if (mixed) setOpen(true);
+  }, [mixed]);
+
   return (
     <section className="modes" aria-labelledby="modes-h">
       <h3 className="sub" id="modes-h">Who runs the show</h3>
@@ -41,23 +52,26 @@ export function LaneModes({ api }: { api: PerformApi }) {
         ))}
       </div>
       <p className="hint">Set who runs each kind of light on its own.</p>
-      <div className="lane-modes">
-        {LANES.map((l) => (
-          <div key={l.id} className="lane-mode" data-lane-mode={l.id}>
-            <span className="lm-name" id={'lm-' + l.id}>
-              <i style={{ background: LANE_COLORS[l.id] }} />
-              {l.name}
-            </span>
-            <div className="seg" role="group" aria-labelledby={'lm-' + l.id}>
-              {LANE_MODES.map(([mode, name]) => (
-                <button key={mode} className="btn" data-mode={mode} aria-pressed={modes[l.id] === mode} onClick={() => setLane(l.id, mode)}>
-                  {name}
-                </button>
-              ))}
+      <details className="lane-more" id="lane-modes-more" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary>Set each kind of light</summary>
+        <div className="lane-modes">
+          {LANES.map((l) => (
+            <div key={l.id} className="lane-mode" data-lane-mode={l.id}>
+              <span className="lm-name" id={'lm-' + l.id}>
+                <i style={{ background: LANE_COLORS[l.id] }} />
+                {l.name}
+              </span>
+              <div className="seg" role="group" aria-labelledby={'lm-' + l.id}>
+                {LANE_MODES.map(([mode, name]) => (
+                  <button key={mode} className="btn" data-mode={mode} aria-pressed={modes[l.id] === mode} onClick={() => setLane(l.id, mode)}>
+                    {name}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      </details>
     </section>
   );
 }

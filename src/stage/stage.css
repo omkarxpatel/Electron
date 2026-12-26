@@ -570,6 +570,11 @@ h3.sub {
   flex: none;
 }
 
+/* The fold for the per-lane rows. Its summary is styled as the builder's are (.side details summary). */
+.lane-more {
+  margin-top: 2px;
+}
+
 /* Compact rows: one per lane must still leave the record bar and pads near the top. */
 .lane-mode .seg {
   gap: 4px;
@@ -618,6 +623,14 @@ h3.sub {
    pad the take is playing never reads as one your hands are holding. */
 .pad.rep {
   box-shadow: 0 0 0 2px var(--pad);
+}
+
+/* A lane the AI's written take is driving: fainter and dashed, so it never
+   reads as the take playing this pad's own cue. Not over a focus ring or the
+   edit selection, which use the same outline. */
+.pad.rep-lane:not(:focus-visible):not(.sel) {
+  outline: 1px dashed color-mix(in srgb, var(--pad) 70%, transparent);
+  outline-offset: 1px;
 }
 
 /* Output mode's recording tally: small and dim, so it marks an armed take
