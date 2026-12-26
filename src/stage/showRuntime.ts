@@ -1,13 +1,24 @@
-import { LANES } from './director';
-import { createLive, type LiveState } from './perform';
+import { CO2_COOLDOWN_BEATS, LANES, sectionCues } from './director';
+import { cueToLook } from './mixer';
+import { createLive, LANE_COLORS, type LiveState } from './perform';
 import { armRecorder, createRecorder, createReplay, recordEdges, stopRecorder, type RecorderMode, type RecorderState, type ReplayState } from './replay';
 import { normalizeEvents, trackBeat } from './songs';
+import { bakeAiTake, songMapResult, type BakeAi, type SongMapState } from './songMap';
 import type { SongsApi } from './songStore';
 import { createTrackClock, trackTimeAt, type TrackClockState, type TrackJump } from './trackClock';
-import type { LaneModes, PadEdge, SongDoc, SongGrid, SongMeta, Take } from './types';
+import type { LaneId, LaneModes, PadEdge, SongDoc, SongGrid, SongMeta, Take } from './types';
 
 // ── Constants ─────────
 const LANE_IDS = LANES.map((l) => l.id);
+/** What the bake needs from the director, the mixer and the pads: songMap.ts is import-free and cannot reach them. */
+const BAKE_AI: BakeAi = {
+  sectionCues,
+  cueToLook,
+  hitLanes: new Set(LANES.filter((l) => l.hit).map((l) => l.id)),
+  co2CooldownBeats: CO2_COOLDOWN_BEATS,
+  laneNames: Object.fromEntries(LANES.map((l) => [l.id, l.name])) as Record<LaneId, string>,
+  laneColors: LANE_COLORS,
+};
 
 /**
  * What the frame loop and the person's hands share, one per Stage window. It
@@ -22,6 +33,14 @@ export interface ShowRuntime {
   live: LiveState;
   /** Mirrors the perform store's modes, so the loop reads them without a render. */
   modes: LaneModes;
+  /** Mirrors the perform store's Learn while it plays, for the same reason. */
+  learn: boolean;
+  /**
+   * What this listen to the playing track has taught so far. The loop starts
+   * one for each track and steps it while Learn is on and the song's take is
+   * not blocked; null otherwise. Dropped unsaved when Learn goes off.
+   */
+  learner: SongMapState | null;
   /** Every non-empty batch of pad edges, for a recorder. Null while nothing listens. */
   onEdges: ((e: readonly PadEdge[]) => void) | null;
   /** Where the song is, from the feed's position messages. */
@@ -63,7 +82,7 @@ export function createShowRuntime(): ShowRuntime {
   const modes = {} as LaneModes;
   for (const l of LANES) modes[l.id] = 'mix';
   return {
-    now: { tS: 0, beat: 0, bpm: 120 }, live: createLive(), modes, onEdges: null, track: createTrackClock(), jumps: [],
+    now: { tS: 0, beat: 0, bpm: 120 }, live: createLive(), modes, learn: true, learner: null, onEdges: null, track: createTrackClock(), jumps: [],
     replay: createReplay(), recorder: createRecorder(), take: null, recording: false, meta: null, lastPositionMs: 0,
     recGrid: null, recFull: false, previewMs: null,
   };
@@ -163,4 +182,31 @@ export function recordPadEdges(rt: ShowRuntime, edges: readonly PadEdge[], nowMs
     beatOf: (tMs) => trackBeat(tMs, grid.bpm, grid.beatPhaseMs),
   });
   if (r === 'full') rt.recFull = true;
+}
+
+// ── Learning ─────────
+/**
+ * Saves what the learner has heard into its song. The loop picks the moment:
+ * a new section, a track change (before `meta` moves on, so the listen lands
+ * on the song it was heard on) and pagehide. Never every frame: each save is
+ * a new store and a render of everything that reads it.
+ */
+export function mergeLearned(rt: ShowRuntime, songs: SongsApi): void {
+  const l = rt.learner, meta = rt.meta;
+  // A learner left over from another track would write its sections into this one.
+  if (!l || !meta || l.trackId !== meta.trackId) return;
+  const r = songMapResult(l);
+  if (r) songs.mergeMap(meta, r);
+}
+
+/**
+ * Bakes the AI's show for `doc` into a new take and makes it the song's
+ * active one, on the song's own grid. Null, and nothing saved, while the
+ * song has no grid or no sections: there is nothing to bake against.
+ */
+export function writeAiCues(songs: SongsApi, meta: SongMeta, doc: SongDoc, nowMs: number): Take | null {
+  if (doc.bpm === null || doc.beatPhaseMs === null) return null;
+  const take = bakeAiTake(doc, BAKE_AI, { takeId: newTakeIdentity(doc, nowMs).id, nowMs });
+  if (take) songs.saveTake(meta, take, { bpm: doc.bpm, beatPhaseMs: doc.beatPhaseMs });
+  return take;
 }

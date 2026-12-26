@@ -111,10 +111,13 @@ export function usePerform(rt: ShowRuntime, stage: Stage, onRecord: () => void):
   const onRecordRef = useRef(onRecord);
   onRecordRef.current = onRecord;
 
-  // The loop reads modes from the runtime, so a mode change needs no render of the show.
+  // The loop reads modes and Learn from the runtime, so changing one needs no render of the show.
   useEffect(() => {
     rt.modes = store.modes;
   }, [rt, store.modes]);
+  useEffect(() => {
+    rt.learn = store.learn;
+  }, [rt, store.learn]);
 
   // ── Saving ─────────
   const timer = useRef(0);

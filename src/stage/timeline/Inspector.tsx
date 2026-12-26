@@ -77,6 +77,11 @@ export interface InspectorProps {
   onDelete: () => void;
   /** Null when there is nothing kept for this song to forget. */
   onForget: (() => void) | null;
+  /** Learn while it plays: one setting for every song, kept with the pads. */
+  learn: boolean;
+  onLearn: (on: boolean) => void;
+  /** Null while the song has no beat grid or no sections, which is all the AI's show is written from. */
+  onWriteAi: (() => void) | null;
 }
 
 export function Inspector(p: InspectorProps) {
@@ -154,7 +159,7 @@ function CueDetails({ block: b, grid, onTime, onLook, onDelete }: InspectorProps
   );
 }
 
-function SongDetails({ title, artist, doc, take, onForget }: InspectorProps) {
+function SongDetails({ title, artist, doc, take, onForget, learn, onLearn, onWriteAi }: InspectorProps) {
   // ── Two-step forget ─────────
   const [armed, setArmed] = useState(false);
   const armTimer = useRef(0);
@@ -185,6 +190,15 @@ function SongDetails({ title, artist, doc, take, onForget }: InspectorProps) {
         <li>{take ? <b>{take.name}</b> : 'No take yet'}</li>
       </ul>
       <p className="hint">Click a cue to change it, drag it to move it, or drag its ends to resize it. Double-click an empty spot in a lane to add one.</p>
+      <label className="chk learn">
+        <input type="checkbox" id="learn" checked={learn} onChange={(e) => onLearn(e.target.checked)} /> Learn while it plays
+      </label>
+      <p className="hint top">Saves each song's sections, tempo and beat as it plays, so the timeline can show them.</p>
+      <div className="acts">
+        <button className="btn" id="write-ai" disabled={!onWriteAi} onClick={() => onWriteAi?.()}>Write AI cues</button>
+      </div>
+      <p className="hint top">Turns the AI's show for this song's sections into cues you can edit, as a new take.</p>
+      {!onWriteAi && <p className="hint warn" id="write-ai-why">Play the song once with Learn while it plays on first.</p>}
       <div className="acts">
         <button className="btn danger" id="tl-forget" disabled={!onForget} onClick={onClick}>
           {armed ? 'Click again to forget it' : 'Forget this song'}

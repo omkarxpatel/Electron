@@ -11,11 +11,12 @@ import { createLive, liveCues, pruneLive } from './perform';
 import { pickPalette } from './palette';
 import { recorderJump, spansActiveAt, stepReplay, type ReplayConfig, type ReplaySpan } from './replay';
 import type { StageScene } from './scene';
-import { stopRecording, type ShowRuntime } from './showRuntime';
+import { mergeLearned, stopRecording, type ShowRuntime } from './showRuntime';
+import { createSongMap, stepSongMap } from './songMap';
 import { activeTake, SHOT_WINDOW_MS, takeMatches } from './songs';
 import type { SongsApi } from './songStore';
 import { noteTrackPosition, SEEK_THRESHOLD_MS, trackTimeAt, type TrackJump, type TrackTime } from './trackClock';
-import type { ActiveCue, Features, FeedMessage, FixtureFrame, SectionId, ShowOutput, SongDoc, Stage, Take, Toggles } from './types';
+import type { ActiveCue, Features, FeedMessage, FixtureFrame, LaneId, SectionId, ShowOutput, SongDoc, Stage, Take, Toggles } from './types';
 
 // ── Constants ─────────
 const MAX_FPS = 60;
@@ -55,6 +56,8 @@ export interface LiveShowState {
   recording: boolean;
   /** The pads the song's take is playing now, from a span's start to its hand back. */
   padsReplay: readonly string[];
+  /** The lanes a cue the AI wrote into the take is playing now: it has no pad of its own. */
+  lanesReplay: readonly LaneId[];
   /** The take replaying for this song, or null with none. */
   take: { name: string } | null;
   /** Why the song's active take is not playing: it was recorded against another length of the track. */
@@ -64,9 +67,10 @@ export interface LiveShowState {
 }
 
 const NO_PADS: readonly string[] = [];
+const NO_LANES: readonly LaneId[] = [];
 const START: LiveShowState = {
   section: 'idle', bpm: null, locked: false, track: null, waiting: true, padsLive: NO_PADS, time: null,
-  recording: false, padsReplay: NO_PADS, take: null, takeBlocked: null, takeFull: false,
+  recording: false, padsReplay: NO_PADS, lanesReplay: NO_LANES, take: null, takeBlocked: null, takeFull: false,
 };
 
 /** The pad ids `cues` light at `beat`, for the HUD tick: 4 Hz, so the array is not a per-frame cost. */
@@ -78,6 +82,21 @@ function padsLit(cues: readonly ActiveCue[], beat: number): readonly string[] {
     if (!out.includes(c.padId)) out.push(c.padId);
   }
   return out ?? NO_PADS;
+}
+
+/**
+ * The lanes that pad-less cues in `cues` light at `beat`: the ones Write AI
+ * cues baked, which name no pad. Without them a take the AI wrote drives the
+ * rig while the grid shows nothing, and a person can't see which lanes it holds.
+ */
+function lanesLit(cues: readonly ActiveCue[], beat: number): readonly LaneId[] {
+  let out: LaneId[] | null = null;
+  for (const c of cues) {
+    if (c.padId !== null || c.startBeat > beat || beat >= handbackBeat(c.endBeat)) continue;
+    if (out === null) out = [];
+    if (!out.includes(c.lane)) out.push(c.lane);
+  }
+  return out ?? NO_LANES;
 }
 
 const samePads = (a: readonly string[], b: readonly string[]): boolean =>
@@ -254,6 +273,22 @@ export function useLiveShow(
     /** Read by the HUD tick too, so the pads ring what the stage shows. */
     let previewing = false;
 
+    // ── Learner state ─────────
+    /** The learner's input, refilled every frame. */
+    const lIn = {
+      tS: 0, trackMs: 0, isPlaying: false, beat: 0, bpm: 120, locked: false, section: 'idle' as SectionId | 'idle', startBeat: 0,
+    };
+    /**
+     * Where listening began, for a learner started mid-track: Learn turned
+     * on, or a blocked take swapped for one that plays. No track jump comes
+     * for it, and a learner only counts from one, so it would wait for the
+     * next track and learn nothing from this one.
+     */
+    const learnFrom = { kind: 'track' as const, prevId: null as string | null, prevEnded: false, toMs: 0 };
+    const learnFromJumps: readonly TrackJump[] = [learnFrom];
+    /** The learner's newest boundary at the last save, by identity: a new one is a new section to save. */
+    let lastBoundary: object | null = null;
+
     /** The playing track's meta, replaced only when the feed says something new about it, so no frame allocates one. */
     const syncMeta = (R: ShowRuntime): void => {
       const tr = R.track, id = tr.heard ? tr.trackId : null, m = R.meta;
@@ -334,6 +369,10 @@ export function useLiveShow(
           // Before `meta` moves on: the take belongs to the track it was
           // played over, and ends where that track was last seen.
           stopRecording(R, songsApi, R.lastPositionMs);
+          // The same for what was learned since the last section. A repeat-one
+          // restart is a new listen too, with a learner of its own.
+          mergeLearned(R, songsApi);
+          R.learner = null;
           newTrack = true;
         }
       }
@@ -353,6 +392,42 @@ export function useLiveShow(
         // A take recorded against another length would replay out of time: a relinked id or a remaster.
         takeBlocked = active && doc && !takeMatches(doc, durMs) ? 'version' : null;
         R.take = active && !takeBlocked && !hidden ? active : null;
+      }
+
+      // ── Learn ─────────
+      // Not while the song's take is blocked: that take was made on another
+      // version, the song's grid and sections are that version's, and this
+      // one's would be saved over them, putting the take out of time for good.
+      if (R.learn && R.meta && pos && takeBlocked === null) {
+        let jumps: readonly TrackJump[] = frameJumps;
+        if (R.learner === null || R.learner.trackId !== R.meta.trackId) {
+          R.learner = createSongMap(R.meta.trackId);
+          lastBoundary = null;
+          if (!newTrack) {
+            learnFrom.toMs = pos.positionMs;
+            jumps = learnFromJumps;
+          }
+        }
+        // Stepped through idle frames too, as section 'idle': that is how a
+        // silence breaks what was heard, and a track jump that lands in one
+        // must still reach the learner or it waits for the next track.
+        lIn.tS = tS;
+        lIn.trackMs = pos.positionMs;
+        lIn.isPlaying = pos.isPlaying;
+        lIn.beat = clk.beat;
+        lIn.bpm = clk.bpm;
+        lIn.locked = clk.locked;
+        lIn.section = section;
+        lIn.startBeat = dIn.startBeat;
+        stepSongMap(R.learner, lIn, jumps);
+        const b = R.learner.sections, last = b.length > 0 ? b[b.length - 1] : null;
+        if (last !== lastBoundary) {
+          lastBoundary = last;
+          if (last !== null) mergeLearned(R, songsApi);
+        }
+      } else {
+        // Learn off, no song, or a blocked take: dropped unsaved, as Learn off promises.
+        R.learner = null;
       }
       if (pos) {
         const step = stepReplay(R.replay, R.take, pos, frameJumps, REPLAY_CFG);
@@ -449,6 +524,7 @@ export function useLiveShow(
       pruneLive(takeLive, R.now.beat);
       const padsLive = padsLit(liveCues(R.live), R.now.beat);
       const padsReplay = padsLit(previewing ? previewCues : takeLive.cues, R.now.beat);
+      const lanesReplay = lanesLit(previewing ? previewCues : takeLive.cues, R.now.beat);
       const bpm = L.bpm === null ? null : Math.round(L.bpm);
       const track = L.hasTrack ? { title: L.title, artist: L.artist } : null;
       const time = trackTimeAt(R.track, Date.now());
@@ -460,22 +536,37 @@ export function useLiveShow(
         prev.time?.isPlaying === time?.isPlaying && prev.time?.durationMs === time?.durationMs &&
         prev.section === L.section && prev.bpm === bpm && prev.locked === L.locked && prev.waiting === L.waiting &&
         prev.track?.title === track?.title && prev.track?.artist === track?.artist && samePads(prev.padsLive, padsLive) &&
-        prev.recording === R.recording && samePads(prev.padsReplay, padsReplay) && (prev.take?.name ?? null) === takeName &&
+        prev.recording === R.recording && samePads(prev.padsReplay, padsReplay) && samePads(prev.lanesReplay, lanesReplay) &&
+        (prev.take?.name ?? null) === takeName &&
         prev.takeBlocked === takeBlocked && prev.takeFull === takeFull
       ) return;
       const next: LiveShowState = {
         section: L.section, bpm, locked: L.locked, track, waiting: L.waiting, padsLive, time,
-        recording: R.recording, padsReplay, take: takeName === null ? null : { name: takeName }, takeBlocked, takeFull,
+        recording: R.recording, padsReplay, lanesReplay, take: takeName === null ? null : { name: takeName }, takeBlocked, takeFull,
       };
       hudRef.current = next;
       setHud(next);
     }, HUD_INTERVAL_MS);
 
+    // A reload or a closed window keeps what this listen learned since its
+    // last section. Flushed here rather than left to the store's own pagehide
+    // listener, which the browser may call first.
+    const onPageHide = (): void => {
+      mergeLearned(rtRef.current, songsRef.current);
+      songsRef.current.flush();
+    };
+    window.addEventListener('pagehide', onPageHide);
+
     return () => {
       offFeed();
       document.removeEventListener('visibilitychange', start);
+      window.removeEventListener('pagehide', onPageHide);
       if (raf !== 0) cancelAnimationFrame(raf);
       window.clearInterval(hudTimer);
+      // The next run starts a new beat clock and section detector, and a
+      // learner kept across would read their restart as a section boundary.
+      mergeLearned(rtRef.current, songsRef.current);
+      rtRef.current.learner = null;
     };
   }, [scene]);
 

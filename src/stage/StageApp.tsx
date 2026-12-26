@@ -85,7 +85,7 @@ export function StageApp() {
             ? <BuildPanel api={api} view={api.store.view} />
             : (
               <PerformPanel
-                api={perform} stage={stage} padsLive={show.padsLive} padsReplay={show.padsReplay}
+                api={perform} stage={stage} padsLive={show.padsLive} padsReplay={show.padsReplay} lanesReplay={show.lanesReplay}
                 record={<RecordBar show={show} songs={songs} mode={recMode} onMode={setRecMode} onRecord={toggleRecord} />}
               />
             )}

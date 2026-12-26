@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LANES } from './director';
+import { mergeSongMap } from './songMap';
 import { MAX_TAKES_PER_SONG, sanitizeSongs, SONGS_KEY, takeSource, touchSong } from './songs';
-import type { SongDoc, SongGrid, SongMeta, SongsStore, Take, TakeEvent } from './types';
+import type { SongDoc, SongGrid, SongMapResult, SongMeta, SongsStore, Take, TakeEvent } from './types';
 
 // ── Constants ─────────
 const SAVE_DEBOUNCE_MS = 500;
@@ -41,6 +42,12 @@ export interface SongsApi {
   /** Recomputes the take's source, so an edited AI take stops claiming to be the AI's. */
   setEvents(trackId: string, takeId: string, events: TakeEvent[]): void;
   forget(trackId: string): void;
+  /**
+   * Saves what a listen learned: sections inside the stretches heard, and the
+   * grid. A song with no doc yet gets one first, so a song only ever learned
+   * (no take) still has its map kept.
+   */
+  mergeMap(meta: SongMeta, map: SongMapResult): void;
   /**
    * Writes now. The recorder holds a take in memory until it stops, so a
    * pagehide must stop it and save it BEFORE the write, whichever listener
@@ -209,8 +216,17 @@ export function useSongs(): SongsApi {
     }, true);
   }, [commit]);
 
+  // Not a person's edit: it saves on its own while a song plays, like touch.
+  const mergeMap = useCallback((meta: SongMeta, map: SongMapResult) => {
+    commit((s) => {
+      // Touched only when missing: touching marks it played, and a merge is not a play.
+      const t = Object.prototype.hasOwnProperty.call(s.songs, meta.trackId) ? s : touchSong(s, meta, Date.now());
+      return withDoc(t, meta.trackId, (d) => mergeSongMap(d, map));
+    }, false);
+  }, [commit]);
+
   return {
     store, notice: notice?.text ?? null,
-    doc, touch, saveTake, setActiveTake, renameTake, deleteTake, setEvents, forget, flush,
+    doc, touch, saveTake, setActiveTake, renameTake, deleteTake, setEvents, forget, mergeMap, flush,
   };
 }

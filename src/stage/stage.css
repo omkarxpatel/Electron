@@ -510,6 +510,81 @@ h3.sub {
   font-size: 13px;
 }
 
+/* ── Who runs the show ───────── */
+.modes {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.modes h3.sub {
+  margin-top: 0;
+}
+
+/* Each one-click mode beside what it does, so the line reads as that button's own. */
+.mode-opt {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.mode-opt .btn {
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 8px;
+  font-size: 14px;
+}
+
+.mode-opt .hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.lane-modes {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.lane-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lm-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.lm-name i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+
+/* Compact rows: one per lane must still leave the record bar and pads near the top. */
+.lane-mode .seg {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.lane-mode .btn {
+  min-height: 32px;
+  min-width: 48px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  justify-content: center;
+}
+
 /* ── Record and replay ───────── */
 #hrec {
   color: #ff8a98;
@@ -802,6 +877,12 @@ h3.sub {
 
 .insp .acts {
   margin-top: 12px;
+}
+
+.insp .chk.learn {
+  min-height: 36px;
+  margin-top: 10px;
+  font-size: 14px;
 }
 
 .facts {

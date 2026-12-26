@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LANES } from '../director';
 import type { PerformApi } from '../perform/usePerform';
-import { newTakeIdentity, type ShowRuntime } from '../showRuntime';
+import { newTakeIdentity, writeAiCues, type ShowRuntime } from '../showRuntime';
 import { activeTake } from '../songs';
 import type { SongsApi } from '../songStore';
 import {
@@ -41,8 +41,12 @@ const SNAPS: readonly (readonly [Snap, string])[] = [['beat', 'Beat'], ['bar', '
 const NON_TEXT_INPUT_TYPES = new Set(['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image']);
 
 // ── Types ─────────
-/** `created` is a first cue that made the take: undoing it removes the take, back to "no take". */
-type UndoStep = { kind: 'events'; takeId: string; events: TakeEvent[] } | { kind: 'created'; takeId: string };
+/**
+ * `created` is a take the timeline made, by a first cue or by Write AI cues:
+ * undoing it removes the take and puts back the one that was active, so
+ * undoing an AI show leaves the take you had playing, not "no take".
+ */
+type UndoStep = { kind: 'events'; takeId: string; events: TakeEvent[] } | { kind: 'created'; takeId: string; wasActive: string | null };
 type Drag =
   | { kind: 'block'; mode: 'move' | 'start' | 'end'; span: string; x0: number; base: readonly Block[]; moved: boolean }
   | { kind: 'preview' };
@@ -260,7 +264,7 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
       const now = Date.now();
       const created: Take = { ...newTakeIdentity(d, now), source: 'human', events, createdAt: now };
       songs.saveTake(m, created, grid);
-      pushStep({ kind: 'created', takeId: created.id });
+      pushStep({ kind: 'created', takeId: created.id, wasActive: null });
     }
     lastCoalesce.current = coalesce;
   };
@@ -271,7 +275,10 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
     setUndo({ trackId: shownId, steps: steps.slice(0, -1) });
     lastCoalesce.current = null;
     if (step.kind === 'events') songs.setEvents(shownId, step.takeId, step.events);
-    else songs.deleteTake(shownId, step.takeId);
+    else {
+      songs.deleteTake(shownId, step.takeId);
+      songs.setActiveTake(shownId, step.wasActive);
+    }
   };
 
   const onTime = (startMs: number, lengthMs: number | null): void => {
@@ -287,6 +294,20 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
     commit(deleteBlock(blocks, sel));
     setSel(null);
   };
+
+  // ── Write AI cues ─────────
+  // On the song shown, which need not be the one playing. A new take, so the
+  // take someone made is kept; Undo removes it, as it does a first cue's take.
+  const writeAi = (): void => {
+    const d = shownId === null ? null : songs.doc(shownId), m = songMeta();
+    if (!d || !m) return;
+    const t = writeAiCues(songs, m, d, Date.now());
+    if (!t) return;
+    pushStep({ kind: 'created', takeId: t.id, wasActive: d.activeTakeId });
+    lastCoalesce.current = null;
+    setSel(null);
+  };
+  const canWriteAi = doc !== null && grid !== null && doc.sections.length > 0;
 
   // ── Adding ─────────
   const allPads = perform.store.banks.flatMap((b) => b.pads);
@@ -533,6 +554,7 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
             // Its steps name takes that are gone; the song playing on keeps its id, so they would linger.
             setUndo({ trackId: null, steps: NO_STEPS });
           } : null}
+          learn={perform.store.learn} onLearn={perform.setLearn} onWriteAi={canWriteAi ? writeAi : null}
         />
       </div>
     </section>

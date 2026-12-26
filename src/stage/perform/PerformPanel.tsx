@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { keyLabel, PADS_PER_BANK } from '../perform';
-import type { PadCue, PadTrigger, Stage } from '../types';
+import type { LaneId, PadCue, PadTrigger, Stage } from '../types';
+import { everyLane, LaneModes } from './LaneModes';
 import { PadEditor } from './PadEditor';
 import type { PerformApi } from './usePerform';
 
@@ -14,11 +15,13 @@ export interface PerformPanelProps {
   padsLive: readonly string[];
   /** Pad ids the song's take is playing now, from the same tick. */
   padsReplay: readonly string[];
+  /** Lanes a cue the AI wrote into the take is playing now: every pad on one gets the take's ring. */
+  lanesReplay: readonly LaneId[];
   /** The record bar, above the banks: arm a take, then play. */
   record?: ReactNode;
 }
 
-export function PerformPanel({ api, stage, padsLive, padsReplay, record }: PerformPanelProps) {
+export function PerformPanel({ api, stage, padsLive, padsReplay, lanesReplay, record }: PerformPanelProps) {
   const { store, pads } = api;
   const [editing, setEditing] = useState(false);
   const [selId, setSelId] = useState<string | null>(null);
@@ -79,6 +82,7 @@ export function PerformPanel({ api, stage, padsLive, padsReplay, record }: Perfo
 
   return (
     <div id="pane-perform">
+      <LaneModes api={api} />
       {record}
       <div className="seg banks" role="group" aria-label="Banks">
         {store.banks.map((b, i) => (
@@ -88,13 +92,16 @@ export function PerformPanel({ api, stage, padsLive, padsReplay, record }: Perfo
         ))}
       </div>
       <p className="hint">Four banks of up to 16 pads. Keys fire the bank you're on.</p>
+      {/* The mixer ignores every human cue in Autopilot; a grid that still lit up under your hands would say otherwise. */}
+      {everyLane(store.modes, 'ai') && <p className="hint warn" id="pads-autopilot">Autopilot is on, so pads light nothing.</p>}
 
       {pads.length > 0 ? (
         <div className={editing ? 'pads editing' : 'pads'} role="group" aria-label={`Pads in bank ${BANK_LETTERS[store.bank]}`}>
           {pads.map((p) => (
             <button
               key={p.id}
-              className={'pad' + (editing && p.id === selId ? ' sel' : '') + (padsReplay.includes(p.id) ? ' rep' : '')}
+              className={'pad' + (editing && p.id === selId ? ' sel' : '')
+                + (padsReplay.includes(p.id) || lanesReplay.includes(p.target.lane) ? ' rep' : '')}
               data-pad={p.id}
               aria-pressed={padsLive.includes(p.id)}
               style={{ '--pad': p.color } as React.CSSProperties}
