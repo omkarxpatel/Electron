@@ -544,3 +544,17 @@ h3.sub {
 .pad.rep {
   box-shadow: 0 0 0 2px var(--pad);
 }
+
+/* Output mode's recording tally: small and dim, so it marks an armed take
+   for whoever runs the show without reading as part of the picture. */
+.rec-dot {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff3b4f;
+  opacity: 0.55;
+  pointer-events: none;
+}

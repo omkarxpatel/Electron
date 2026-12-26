@@ -228,6 +228,11 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
             </div>
           )}
           {!output && zone && <div className={zone.ok ? 'hud z ok' : 'hud z'} id="hzone">{zone.text}</div>}
+          {/* The one thing Output mode shows besides the show: R still arms a
+              take there, and a Replace take silences the song's take, so an
+              armed take with no sign of it would go unnoticed in front of an
+              audience. A dim dot and no text, so the projected picture stays clean. */}
+          {output && show.recording && <div className="rec-dot" id="hrec-dot" role="img" aria-label="Recording" />}
         </div>
         <div className="chrome">
           <div className="bar">

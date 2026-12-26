@@ -84,6 +84,20 @@ function clockGrid(positionMs: number, beat: number, bpm: number): SongGrid {
 let takeSeq = 0;
 
 /**
+ * The highest N among takes named "Take N", or 0. Numbered past it rather
+ * than by count: after deleting Take 1 of two, a count names the next one a
+ * second "Take 2", and the take list cannot tell them apart.
+ */
+function lastTakeNumber(takes: readonly Take[]): number {
+  let n = 0;
+  for (const t of takes) {
+    const m = /^Take (\d+)$/.exec(t.name);
+    if (m) n = Math.max(n, Number(m[1]));
+  }
+  return n;
+}
+
+/**
  * Arms a take for the playing song. Replace starts empty and the old take
  * stops playing while it records; Add starts from the take that is playing
  * and keeps playing it. Returns false when there is nothing to record against.
@@ -100,7 +114,7 @@ export function startRecording(rt: ShowRuntime, songs: SongsApi, mode: RecorderM
   do id = `take-${nowMs.toString(36)}-${(++takeSeq).toString(36)}`; while (taken.has(id));
   // Add records over the take you can hear; one that is not playing (none, or
   // another version's) is nothing to add to, so it starts empty like Replace.
-  armRecorder(rt.recorder, mode, mode === 'overdub' ? rt.take : null, id, `Take ${(doc?.takes.length ?? 0) + 1}`, nowMs);
+  armRecorder(rt.recorder, mode, mode === 'overdub' ? rt.take : null, id, `Take ${lastTakeNumber(doc?.takes ?? []) + 1}`, nowMs);
   rt.recording = true;
   rt.recGrid = grid;
   rt.recFull = false;
