@@ -24,22 +24,22 @@ section here.
 - The meters beside each part's name now use the same scale as its lane, so a quiet part no longer looks empty. A white tick holds the recent peak for a second, then falls back.
 - The Stems meters, lanes and spectrum now look the same whatever the Mac's volume is set to. Before, they shrank as the volume went down: at half volume, everything read far lower than the music actually is. The new stage was built to ignore the Mac's volume setting from the start.
 
-- The lyric line in full-screen visuals and on the Stems screen now moves with the song. Each word lights up as it is sung, the word being sung lifts a little, and the line grows when the music gets louder. To turn it off, go to Settings, Display, Kinetic lyrics.
+- The lyric line in full-screen visuals and on the Stems screen now moves with the song. Each word lights up as it is sung, the word being sung lifts a little, and the line grows when the music gets louder. To turn it off, go to Settings, Lyrics & display, Kinetic lyrics.
 - Word timing is a best guess from when each line starts, unless the lyrics come with their own word timing. While Stems is open, it follows the singer's voice instead.
 - Lyrics that come with word timing no longer show the timing codes as text.
 
-- New Stems screen. Open it from the Stems button and the song splits live into drums, bass, vocals and the rest, each with its own slider, a lane that scrolls with the music and a layered spectrum. Esc or Exit stems brings the normal sound straight back.
+- New Stems screen. Open it from the Stems card in Tools and the song splits live into drums, bass, vocals and the rest, each with its own slider, a lane that scrolls with the music and a layered spectrum. Press Esc, or choose Listen in Tools, to bring the normal sound straight back.
 - The first time you open it, the app downloads the separation model: 287 MB, once. After that it needs about 850 MB of disk in all, the compiled model plus the cache your Mac builds the first time it loads it. Nothing is sent anywhere; the music is separated on your Mac.
-- Stems needs a Mac with Apple Silicon and macOS 15 or later. The button is hidden on anything else.
+- Stems needs a Mac with Apple Silicon and macOS 15 or later. Its card in Tools is hidden on anything else.
 - Separating takes a moment, so the sound is delayed by a few seconds while Stems is open. Lyrics, the progress bar, the artwork and the title now follow what you hear rather than what Spotify reports.
-- Auto DJ, Mix now and Learn playlists are unavailable while Stems is open, and the Stems button waits for a mix already under way to finish.
+- Auto DJ, Mix now and Learn playlists are unavailable while Stems is open, and the Stems card waits for a mix already under way to finish.
 
 - The DJ view now has controls you can play along with: Mix now, Echo, Filter, and Low, Mid and High kills. Mix now starts the change to the next song straight away, in the style shown. Echo and Filter work while you hold them and let go when you do. A kill takes that part of the sound out until you press it again, and hands it back when the next song comes in, so nothing is left missing.
 - If you don't press anything, Auto DJ hands over at the end of the song as it always has, and you can watch it work the same buttons while it does. Taking hold of one mid-handover makes that one yours; Auto DJ keeps the rest.
 - Between Now playing and Up next, a timeline shows what is about to happen to the sound at the changeover: the fade, the filter sweep or the echo, and when the next song comes in. It is drawn from the same numbers the sound is played from, so what you see is what you hear.
 - A Camelot key wheel beside "Also in the running" shows where the playing song, the pick and the runners-up sit by key, and why the pick fits. Click a song on the wheel to choose it.
 - Up next always names the song that will actually play next, including one Auto DJ or the DJ view already queued, and Mix now never queues a song a second time.
-- The DJ view stops drawing and polling while its panel is closed.
+- The DJ screen stops drawing and polling while you are on another screen.
 
 - AI Enhance no longer turns every band up a little on most music. Spotify's streams carry almost nothing above 16 kHz, and that empty top end threw off the enhancer's comparison, so a song that already sounded right was raised about 1.5 dB everywhere else. It now changes only the balance, so it turns a boomy song's bass down as readily as it lifts a thin one.
 
@@ -73,10 +73,10 @@ section here.
 - The DJ has a face: a small robot that blinks while it waits, looks around while it listens, and talks while the DJ's voice plays.
 - The expanded DJ view fits on one screen with no scrolling; the list of other contenders scrolls inside its own box. The player controls in it are tidied into one line under a full-width progress bar, with the like button beside the song title.
 
-- With the DJ view expanded, the player bar is gone and its controls (play, skip, shuffle, repeat, like, the scrubber and volume) sit in the Now playing card. The top bar hides too; move the pointer to the top of the window and it slides back.
+- On the DJ screen the player bar is gone, and its controls (play, skip, shuffle, repeat, like, the scrubber and volume) sit in the Now playing card.
 - The DJ view no longer says the next transition is a straight cut while it is still choosing a song, or that nothing has been heard yet while it listens before picking.
 
-- The DJ view can now fill the whole window: press Expand in its top bar. The visualizer stays along the bottom, and Esc brings it back to its usual size.
+- The DJ screen fills the window under the top bar, with the visualizer along the bottom. Esc goes back to Listen.
 - "What the AI is doing" is now a live picture instead of a row of numbers: the music's spectrum moving, AI Enhance's EQ bands moving over it, and during a filter changeover a wall sweeping up from the bass as the low end drains out. Under it, the stereo width opening up, the exciter, each echo repeat pulsing on the beat as it fades, and the song's level dipping under the DJ's voice.
 
 - The DJ view now shows what the AI is doing to the sound, live, in a strip under the two songs: the EQ AI Enhance is applying, the stereo width and bass exciter it sets when Auto effects is on, and during a changeover the filter, echo, song level and how far the music dips under the DJ's voice. Each part lights up while it's actually doing something. Before, the EQ was hidden behind the DJ view and the transitions had no readout at all.
@@ -94,7 +94,7 @@ section here.
 - Auto DJ. Switch it on in the DJ view and the DJ picks and queues every next song by itself, from the playlist you're playing or one you choose. About 20 seconds into each song it shows what it will play next and why; half a minute before the end it hands that song to Spotify. Until then you can swap the pick or choose another. Once a song is queued it can't be taken back, because Spotify gives no way to remove from the queue, so the only undo is skipping it when it plays. It never repeats a song in the same session.
 - The DJ now mixes from one song into the next instead of cutting. Turn crossfade off in Spotify first, since the DJ does its own. It picks the transition to suit the pair: an echo of the last bar, timed to the beat, carrying on under the next song; a filter sweep that drains the bass out first when the keys would clash; or a fade. You can choose one yourself, or a straight cut.
 - The DJ's voice now speaks at the changeover, over the end of the song that's finishing, and names the next song: "Next, Fade by Alex Lustig: same key, seven BPM down." It no longer talks over the middle of a song.
-- The DJ view is redesigned: what's playing and what's next side by side, a score for how well they fit, the reasons broken into key, tempo and energy, and the other contenders beside them. It fills the panel and takes its colours from what's playing, like the rest of the app. With Auto DJ on, the panel stays open when you move the mouse away; the close button and Esc still close it.
+- The DJ view is redesigned: what's playing and what's next side by side, a score for how well they fit, the reasons broken into key, tempo and energy, and the other contenders beside them. It fills its screen and takes its colours from what's playing, like the rest of the app. Auto DJ keeps going when you leave the DJ screen, with a green dot on Tools to show it is on.
 
 ## 1.6.5 (prompt)
 

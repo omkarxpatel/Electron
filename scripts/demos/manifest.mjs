@@ -19,9 +19,14 @@
 
 // The main window: everything a full-window shot or the tour shows. The
 // enhancer is here because every one of them shows the EQ curve it draws.
+// The spaces model and the settings catalogue are here because the top bar's
+// Tools cards and every line in the Settings sheet come from them, not from
+// src/components: without them, rewording a setting or a card left the tour
+// showing the old text with nothing flagging it.
 const MAIN_WINDOW = [
   'src/App.tsx', 'src/App.css', 'src/index.css',
   'src/components/**', 'src/visualizers/**', 'src/lyrics/**',
+  'src/spaces/**', 'src/settings/**',
   'src/audio/useAiEnhancer.ts', 'src/audio/enhanceProfiles.ts',
 ];
 const NOTCH = ['src/notch/**', 'notch.html', 'src/components/NotchBridge.tsx'];

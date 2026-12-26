@@ -153,8 +153,9 @@ function Pad({ lane, label, mix, disabled, title, buttonRef }: PadProps) {
         e.preventDefault();
         up();
       }}
-      // Tab away, the window losing focus, or the overlay closing over a held
-      // key: the keyup goes somewhere else.
+      // Tab away, or the window losing focus, over a held key: the keyup goes
+      // somewhere else. Leaving the DJ screen unmounts the pad instead, and
+      // SpotifySection's releaseAll lets go of it then.
       onBlur={up}
     >
       {label}

@@ -92,11 +92,15 @@ const NON_TEXT_INPUT_TYPES = new Set([
 ]);
 
 /** Esc in a text field belongs to the field: it clears a query or cancels a
- *  rename, and must not also close the screen the field is on. */
+ *  rename, and must not also close the screen the field is on. A <select> is
+ *  not one: its open list is a native popup that takes its own Esc before the
+ *  page sees it, and a closed one has no use for the key. Counted as text, it
+ *  left Esc dead on the DJ screen once you had picked from one of its selects
+ *  and focus stayed there. */
 function isTextEntry(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
-  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (target instanceof HTMLTextAreaElement) return true;
   return target instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(target.type);
 }
 

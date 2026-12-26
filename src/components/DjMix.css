@@ -3,7 +3,7 @@
    Kept out of App.css, which another line of work edits at the same time.
    Rules that must beat App.css's own .dj-stage rules are written one class
    heavier (.dj-wrap .dj-stage) rather than relying on load order: this file
-   arrives with the overlay's lazy chunk in a build and in a different order
+   arrives with the DJ screen's lazy chunk in a build and in a different order
    under the dev server, and at equal weight the later file wins. */
 
 /* The canvas must not size its own cell. .dj-stage stretches its items, and
@@ -163,10 +163,9 @@
   margin-top: 4px;
 }
 
-/* On the full-window stage the message hangs in the stage's bottom padding
-   rather than adding a line: in flow it pushed the view 18 px past one
-   screen at 1051 x 982 for as long as it showed. The panel scrolls anyway,
-   so there it stays in flow and wraps. */
+/* The message hangs in the stage's bottom padding rather than adding a
+   line: in flow it pushed the view 18 px past one screen at 1051 x 982 for
+   as long as it showed. */
 .dj-wrap[data-stage='true'] .dj-mix {
   position: relative;
 }
@@ -211,12 +210,13 @@
 }
 
 /* ── Where the handover and the controls go ──
-   Three columns only on the full-window stage wider than 1050 px (App.css's
-   .dj-stage columns). Everywhere else the decks share row 1 and the
-   handover and its controls run full width under them, as spec §5 has it:
-   the panel at every width, and the stage once App.css stacks it at 1050 px.
-   In the panel's default 1100 px the canvas between the decks left each one
-   193 px, and the key ran out of the deck over the canvas's lane labels.
+   Three columns only on a DJ screen wider than 1050 px (App.css's .dj-stage
+   columns). At 1050 px and under, where App.css stacks the stage, the decks
+   share row 1 and the handover and its controls run full width under them,
+   as spec §5 has it. Three columns any narrower starve the decks: in the
+   1100 px library panel this view lived in before it was a space, the canvas
+   between the decks left each one 193 px, and the key ran out of the deck
+   over the canvas's lane labels.
 
    Every item is placed explicitly: left to auto-placement, the wide
    handover would push Up next into a row of its own. Written one class
@@ -284,8 +284,8 @@
 
 /* One column, restated here as App.css's own 640 px rule states it, so the
    result is the same whichever file the browser read last. As heavy as the
-   panel's two-column rule above and after it, or that rule won: both decks
-   stacked in the left half with the right half empty. */
+   narrow screen's two-column rules above, or they won: both decks stacked
+   in the left half with the right half empty. */
 @container (max-width: 640px) {
   .dj-wrap[data-stage] .dj-stage {
     grid-template-columns: minmax(0, 1fr);

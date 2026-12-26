@@ -61,8 +61,8 @@ function ownsAnything(s: MixState): boolean {
 /** Undo what the hand is doing to the sound. Only latched kills and pads
  *  still held: a pad already let go has had its release played, and playing
  *  it again would restart the return from mid-sweep. The AI's lanes are
- *  never touched, or closing the panel mid-handover would cancel the AI's
- *  own sweep or echo and cut it. */
+ *  never touched, or leaving the DJ screen mid-handover would cancel the
+ *  AI's own sweep or echo and cut it. */
 function releaseSound(n: TransitionNodes, s: MixState, bpm: number | null): void {
   for (const band of KILL_BANDS) if (s.kills[band]) setKill(n, band, false);
   const { filter, echo } = s.lanes;
@@ -79,8 +79,9 @@ export function useMixControls(o: {
   const [state, reactDispatch] = useReducer(mixReduce, INITIAL_MIX);
 
   // The state as of the last dispatch rather than the last render. Two
-  // releases in one commit (leaving the DJ view and closing the panel do
-  // both) would otherwise both read the kill as latched and play its release
+  // releases in one commit (opening Stems from the DJ screen takes the
+  // screen's host away and opens Stems, and SpotifySection releases on each)
+  // would otherwise both read the kill as latched and play its release
   // twice; and a seam scheduled straight after a press would not see the
   // lane it has to skip.
   const stateRef = useRef<MixState>(INITIAL_MIX);
@@ -94,7 +95,7 @@ export function useMixControls(o: {
   const apply = useCallback((e: MixEvent) => {
     const next = mixReduce(stateRef.current, e);
     // A no-op tick four times a second through every intro would otherwise
-    // re-render the session, and the overlay with it.
+    // re-render the session, and SpotifySection with everything it draws.
     if (next === stateRef.current) return;
     stateRef.current = next;
     handLanesRef.current = handLanes(next);
@@ -137,9 +138,9 @@ export function useMixControls(o: {
   // The stage the hand last played on. useAudioEngine tears the stage down
   // and builds a new one, on a new AudioContext, whenever the capture stream
   // or the EQ's band count changes, and nothing tells us. A kill latched on
-  // the old one would still show as latched over a flat new stage and keep
-  // the panel from closing on pointer-out, and a pad's lane would keep the
-  // AI off it, all for a sound nobody can hear any more.
+  // the old one would still show as latched over a flat new stage, and a
+  // pad's lane would keep the AI off it, all for a sound nobody can hear any
+  // more.
   const actedOnRef = useRef<TransitionNodes | null>(null);
   const currentStage = useCallback((): TransitionNodes | null => {
     const n = transitionRef.current;
@@ -190,9 +191,9 @@ export function useMixControls(o: {
       // currentStage first: a stage rebuilt or gone since the press has
       // already released the lane, and the test below then sees it idle.
       const n = currentStage();
-      // Only a pad the hand is holding. A pointer-up arriving after the
-      // panel released everything would otherwise play a release on a lane
-      // the AI may have taken since, and cancel its sweep.
+      // Only a pad the hand is holding. A pointer-up arriving after leaving
+      // the DJ screen released everything would otherwise play a release on
+      // a lane the AI may have taken since, and cancel its sweep.
       const owner = stateRef.current.lanes[lane];
       if (!n || owner.kind !== 'hand' || !owner.held) return;
       // Never gated on the tempo: a pad held while the tempo went unknown
@@ -276,9 +277,10 @@ export function useMixControls(o: {
   const releaseAll = useCallback(() => {
     const n = currentStage();
     const s = stateRef.current;
-    // Called on every overlay close and every switch away from the DJ view,
-    // including the overlay's own mount. With nothing to release it must not
-    // dispatch, or each of those would re-render the session for nothing.
+    // Called every time the DJ screen goes away, on SpotifySection's first
+    // render in any other space, and whenever Stems opens. With nothing to
+    // release it must not dispatch, or each of those would re-render the
+    // session for nothing.
     if (!ownsAnything(s)) return;
     // releaseSound's setKill drops any return scheduled after it.
     killReturnRef.current = null;

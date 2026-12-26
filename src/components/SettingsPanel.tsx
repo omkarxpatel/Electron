@@ -519,7 +519,13 @@ function SettingsPage(props: Props & { visualStage: StageKey; onVisualStage: (s:
             <SettingRow
               id="resetDefaults"
               control={
+                // Keyed on open, so closing the sheet disarms it. The sheet
+                // stays mounted while closed, and reopened on About it showed
+                // the armed pair with Reset where "Reset…" had been: the one
+                // click meant to arm it confirmed instead and wiped both looks.
+                // A fresh mount starts idle and takes no focus.
                 <ConfirmButton
+                  key={props.open ? 'open' : 'closed'}
                   label="Reset…"
                   confirmLabel="Reset"
                   armedDescription="Click Reset again to confirm. There is no undo."

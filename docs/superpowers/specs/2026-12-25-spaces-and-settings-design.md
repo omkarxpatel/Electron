@@ -3,7 +3,12 @@
 **Date:** 2026-12-25
 **Status:** Direction approved by the user on 2026-12-25: option C (one Tools button
 opens a launcher, with ⌘K search), every setting with a visible description, and
-restyled controls. This document is awaiting approval. Nothing has been built yet.
+restyled controls. This document was approved and built for v1.7.0, with one
+recorded deviation: `useDjSession` was not lifted out of `SpotifySection`. The DJ
+screen is portalled from `SpotifySection` (`createPortal`) into a host App renders
+for the DJ space instead. Same outcome, one session and the DJ screen under the top
+bar, with no session moved: its inputs come from contexts only `SpotifySection`
+reads, and a second instance would drive Spotify against the first.
 **Written for:** a builder picking this up cold.
 **Mockups:** the design canvas "Electron — spaces & settings redesign" on claude.ai
 (https://claude.ai/artifact/ReyQkvFBYgRgZ3nLoM7zCp). It has these boards: the home

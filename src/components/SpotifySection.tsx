@@ -45,9 +45,18 @@ export interface DjBridge {
  * queue) — it's a sibling rather than a child because the panel is fixed-
  * positioned, and the trigger button + panel share state.
  *
+ * It also owns the DJ session (Auto DJ, Mix now, the mix controls) and draws
+ * the DJ screen, which is a space of its own under the top bar rather than a
+ * view in the overlay. The screen is portalled into the host App renders for
+ * the DJ space (`djHost`), because the session has to stay here: its inputs
+ * come from contexts only this section reads, it must keep running in every
+ * space, and a second session would drive Spotify against this one.
+ *
  * State owned here (not lifted to App):
  *   - overlay open/close + grace-period close timer
  *   - lyrics prefetch effect (fires on currentlyPlayingId change)
+ *   - the DJ session, reported up through `dj.onAutoDjChange` and
+ *     `dj.onMixBusyChange` for the Tools dot and the Stems card
  *
  * Reads from PlaybackContext + LibraryContext directly so App doesn't have
  * to thread a dozen spotify props through.
@@ -145,6 +154,19 @@ export function SpotifySection({ active, showLyrics, collapsed, onToggleCollapse
   const mixBusy = djSession.mixNowState.kind === 'queueing' || djSession.mixNowState.kind === 'mixing';
   const onMixBusyChange = dj.onMixBusyChange;
   useEffect(() => onMixBusyChange(mixBusy), [mixBusy, onMixBusyChange]);
+  // The two effects above only ever report a value, never the session ending.
+  // Signing out, or a crash in this section, unmounts it with the session
+  // gone, and App kept the last report: the Tools dot stayed green, the Stems
+  // card said "Turn off Auto DJ to use Stems" with no DJ to turn it off in,
+  // and Settings › Launcher kept DJ locked. Both callbacks are App's state
+  // setters, so this cleanup runs on unmount only.
+  useEffect(
+    () => () => {
+      onAutoDjChange(false);
+      onMixBusyChange(false);
+    },
+    [onAutoDjChange, onMixBusyChange],
+  );
   /** Uri of whatever the player is playing FROM, so the library can mark that
    *  tile. Memoised on the uri rather than read straight off `playback`: the
    *  library grid is memo'd, and handing it a value that changes on every

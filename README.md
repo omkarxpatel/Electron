@@ -61,7 +61,7 @@ The manual tools are all still there:
 
 ### The AI DJ
 
-<img alt="The expanded DJ view: Rendezvous playing with three by Cult Member up next and a fit score of 64, the AI DJ speaking its line, a live plot of the AI's EQ over the music, and the reasons for the pick on the right" src="docs/media/dj-stage.jpg" />
+<img alt="The DJ screen: Rendezvous playing with three by Cult Member up next and a fit score of 64, the AI DJ speaking its line, a live plot of the AI's EQ over the music, and the reasons for the pick on the right" src="docs/media/dj-stage.jpg" />
 
 Open **Tools** in the top bar (or press `Cmd+2` by default), choose **DJ**, and turn on **Auto DJ**. Point it at a playlist or a folder, and:
 

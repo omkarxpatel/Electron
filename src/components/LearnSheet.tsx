@@ -133,6 +133,25 @@ export function LearnSheet({ learner, playlists, onClose }: Props) {
     return () => window.clearTimeout(timer);
   }, [selected, learner]);
 
+  // Esc closes the sheet and only the sheet. Unclaimed, it reached App's Esc
+  // handler, which left the DJ space instead of closing the sheet.
+  // preventDefault is how a layer claims Esc here: App decides once the event
+  // has finished dispatching and skips one already claimed. Nothing inside
+  // the sheet handles Esc itself (checkboxes and buttons only), so this is the
+  // only close it gets. Read through a ref so the listener is added once, not
+  // re-added on every render of the DJ screen behind it.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const toggle = (id: string) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
   const toggleMany = (ids: string[]) =>

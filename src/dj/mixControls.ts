@@ -108,7 +108,6 @@ export function handLanes(s: MixState): ReadonlySet<PadLane> {
   return new Set(LANES.filter((l) => s.lanes[l].kind === 'hand'));
 }
 
-
 export function lanesForStyle(style: TransitionStyle): readonly PadLane[] {
   switch (style) {
     case 'filter':

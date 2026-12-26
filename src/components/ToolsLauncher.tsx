@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { ToolCard, ToolId } from '../spaces/model';
 import { searchSettings, searchTools } from '../spaces/search';
@@ -50,6 +50,7 @@ export function ToolsLauncher({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dotTextId = useId();
   const [query, setQuery] = useState('');
   const [top, setTop] = useState(0);
 
@@ -151,23 +152,37 @@ export function ToolsLauncher({
     onOpenChange(false);
   };
 
-  const onKeyDown = (e: ReactKeyboardEvent) => {
+  // On the root, which holds the button as well as the popover: with the
+  // launcher open and focus Shift-Tabbed back onto the button, an Esc handled
+  // only on the popover reached the window listeners below it.
+  const onRootKeyDown = (e: ReactKeyboardEvent) => {
     // One Esc closes one layer. preventDefault alone was not enough: the ⌘F
     // filter, the library overlay, the effects popover and a track menu close
     // from window listeners that never check it, so one Esc here closed the
     // launcher AND whichever of those sat underneath. stopPropagation keeps
     // the native event from leaving React's root, so no window listener (App's
     // included) sees an Esc the launcher already spent. Same reason as the
-    // library search's Esc in SpotifyLibrary.
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-      return;
-    }
+    // library search's Esc in SpotifyLibrary. Closed, the button's Esc is
+    // App's like any other.
+    if (e.key !== 'Escape' || !open) return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    // Arrows and Space never leave the popover. A click on its blank space
+    // focuses the popover itself, a <div> that useTransportShortcuts does not
+    // count as a control, so → skipped the song and Space paused it from
+    // inside the launcher. React 19's stopPropagation stops the native event
+    // too, so no window listener sees them.
+    if (e.key === ' ' || e.key.startsWith('Arrow')) e.stopPropagation();
     const items = navItems();
     const i = items.indexOf(document.activeElement as HTMLElement);
     const inField = document.activeElement === inputRef.current;
+    // The popover with nothing in it focused moves like the field: ↓ goes to
+    // the first card, and the rest do nothing.
+    const onPopover = document.activeElement === popRef.current;
     const nCards = shownCards.length;
 
     if (e.key === 'Enter') {
@@ -186,7 +201,7 @@ export function ToolsLauncher({
     let next: number | null = null;
     const down = e.key === 'ArrowDown';
     const up = e.key === 'ArrowUp';
-    if (inField) {
+    if (inField || onPopover) {
       if (down && items.length) next = 0;
     } else if (i >= 0) {
       const onCard = i < nCards;
@@ -207,12 +222,16 @@ export function ToolsLauncher({
   };
 
   return (
-    <div className="tl-root" ref={rootRef}>
+    <div className="tl-root" ref={rootRef} onKeyDown={onRootKeyDown}>
       <button
         ref={buttonRef}
         type="button"
         className="tl-button"
         aria-label="Tools"
+        // The dot is only a colour, so a screen reader heard "Tools" with Auto
+        // DJ running unseen. The label stays exactly "Tools": the tour and the
+        // capture scenes select the button by it.
+        aria-describedby={dot ? dotTextId : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => onOpenChange(!open, true)}
@@ -226,6 +245,11 @@ export function ToolsLauncher({
         Tools
         {dot && <span className="tl-dot" title="Auto DJ is on" />}
       </button>
+      {dot && (
+        <span id={dotTextId} className="tl-visually-hidden">
+          Auto DJ is on
+        </span>
+      )}
 
       {open && (
         <div

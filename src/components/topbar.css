@@ -77,6 +77,21 @@
   box-shadow: 0 0 0 2px #1a1a1d;
 }
 
+/* The dot's words, for the button's aria-describedby. Clipped rather than
+   display: none, which would take them out of the accessibility tree too;
+   absolute, so the flex row it sits in does not make room for it. */
+.tl-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ── Routing pill ── */
 
 .rp-pill {

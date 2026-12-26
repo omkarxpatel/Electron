@@ -53,6 +53,7 @@ const STAGE_OPTIONS: { id: StageKey; label: string }[] = [
 
 const percent = (v: number) => `${Math.round(v * 100)}%`;
 const pixels = (v: number) => `${v.toFixed(0)} px`;
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
 // ── Page ──────────────────────────────────────────────────────────────────
 
@@ -219,7 +220,9 @@ export function VisualsPage({
           id="sensitivity"
           // Off: the chip beside the title is a control with no row of its
           // own, so its explanation rides on this description. A tooltip
-          // alone would leave it undescribed.
+          // alone would leave it undescribed. Named in the sentence, because
+          // the catalogue line starts at its verb: joined bare, "Evens
+          // loudness out…" read as the multiplier doing it.
           {...(s.autoGain
             ? {
                 title: 'Sensitivity (trim)',
@@ -227,7 +230,7 @@ export function VisualsPage({
                   'How strongly the visuals react. Auto level evens loudness out song to song first, and this trims on top.',
               }
             : {
-                description: `${settingById('sensitivity').description} ${settingById('autoGain').description}`,
+                description: `${settingById('sensitivity').description} Auto level ${lowerFirst(settingById('autoGain').description)}`,
               })}
           value={s.sensitivity}
           min={0.5}
