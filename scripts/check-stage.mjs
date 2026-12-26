@@ -59,6 +59,7 @@ async function loadModules() {
       'src/stage/songs.ts',
       'src/stage/replay.ts',
       'src/stage/takeEdit.ts',
+      'src/stage/songMap.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -81,7 +82,8 @@ async function loadModules() {
   const songs = await import(pathToFileURL(join(out, 'stage/songs.js')).href);
   const replay = await import(pathToFileURL(join(out, 'stage/replay.js')).href);
   const takeEdit = await import(pathToFileURL(join(out, 'stage/takeEdit.js')).href);
-  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const songMap = await import(pathToFileURL(join(out, 'stage/songMap.js')).href);
+  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, songMap, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -91,7 +93,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, songMap, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -2527,6 +2529,317 @@ console.log('Take editing');
     check('takeEdit: its grid agrees with songs.trackBeat', T.formatBarBeat(12345, g) === want
       && bpmCases.every(([t, bpm, ph]) => T.blocksToEvents([shot('s', t)], { bpm, beatPhaseMs: ph })[0].beat === songs.trackBeat(t, bpm, ph)),
       `${T.formatBarBeat(12345, g)} vs ${want}`);
+  }
+}
+
+// ── Song map and the AI bake ─────────
+// The learner keeps a song's tempo, beat phase and sections while it plays;
+// the bake turns the AI director's show for the song into a take a person can
+// edit. Every failure here is silent: a grid half a beat out, a seek that
+// invents a section, a second drop baked as the first, a baked build whose
+// strobe ramp went flat, or a baked take whose strobes break the 3-a-second cap.
+console.log('Song map and the AI bake');
+{
+  const SM = songMap;
+  const BPM = 124, PH = 180, BEAT_MS = 60000 / BPM, FRAME_MS = 1000 / 60;
+  // The song in its own beats, as the section detector would report it.
+  const MAP = [[0, 'intro'], [32, 'groove'], [64, 'build'], [96, 'drop'], [160, 'break'], [192, 'drop']];
+  const END_BEAT = 224;
+  const trueMs = (b) => songs.beatMs(b, BPM, PH);
+  const secAt = (tb) => { let s = MAP[0]; for (const x of MAP) if (tb >= x[0]) s = x; return s; };
+  const TRACK = (toMs = 0) => ({ kind: 'track', prevId: null, prevEnded: false, toMs });
+  const circ = (a, b, p) => { const d = (((a - b) % p) + p) % p; return Math.min(d, p - d); };
+  /**
+   * Plays the song from `fromMs` to `toMs` at 60 fps, `jumps` on the first
+   * frame. The clock's beat is the song's plus `offset` (the clock counts from
+   * wherever it started), with up to ±`noise` beats of jitter. `section(tb)`
+   * is what the detector says at song beat tb: [start in song beats, id].
+   * Returns the next frame's wall clock.
+   */
+  const play = (st, { fromMs, toMs, tS0 = 0, offset = 0, ph = PH, jumps = [], section = secAt, noise = 0, locked = () => true, clockBpm = () => BPM, seed = 11 }) => {
+    const rand = rng(seed), n = Math.max(1, Math.round((toMs - fromMs) / FRAME_MS));
+    for (let k = 0; k <= n; k++) {
+      const ms = fromMs + (toMs - fromMs) * k / n, tb = songs.trackBeat(ms, BPM, ph), [sb, id] = section(tb);
+      SM.stepSongMap(st, {
+        tS: tS0 + k / 60, trackMs: ms, isPlaying: true, beat: tb + offset + (rand() * 2 - 1) * noise,
+        bpm: clockBpm(ms), locked: locked(ms), section: id, startBeat: sb + offset,
+      }, k === 0 ? jumps : []);
+    }
+    return tS0 + (n + 1) / 60;
+  };
+  const idsOf = (r) => (r ? r.sections.map((x) => x.id).join() : 'null');
+  /** The worst distance of each learned section from the song's own boundary at `beats[k]`. */
+  const worstMs = (r, beats) => Math.max(...r.sections.map((x, k) => Math.abs(x.tMs - trueMs(beats[k]))));
+
+  // Unlocked, at the clock's 120 default, for the first 60 s: more frames than
+  // the locked 48 s after it, so a median that counted them would read 120.
+  const learn = (ph) => {
+    const st = SM.createSongMap('a');
+    play(st, { fromMs: 0, toMs: songs.beatMs(END_BEAT, BPM, ph), ph, jumps: [TRACK(0)], noise: 0.01, locked: (ms) => ms >= 60000, clockBpm: (ms) => (ms >= 60000 ? BPM : 120) });
+    return SM.songMapResult(st);
+  };
+  const r = learn(PH);
+  // 480 ms is 4 ms short of a beat at 124: with 5 ms of jitter a tenth of the
+  // frames wrap to the start of the beat, and a plain average lands near 430.
+  const rWrap = learn(480);
+  check('songMap: learns 124 ±0.5 BPM and the phase within 10 ms',
+    r !== null && Math.abs(r.bpm - BPM) <= 0.5 && circ(r.beatPhaseMs, PH, BEAT_MS) <= 10
+    && rWrap !== null && circ(rWrap.beatPhaseMs, 480, BEAT_MS) <= 10 && rWrap.beatPhaseMs >= 0 && rWrap.beatPhaseMs < BEAT_MS,
+    r && rWrap && `${r.bpm} BPM, phase ${r.beatPhaseMs.toFixed(2)} ms; near the wrap ${rWrap.beatPhaseMs.toFixed(2)} ms`);
+  check('songMap: section changes land within 17 ms of their true times',
+    r !== null && idsOf(r) === 'intro,groove,build,drop,break,drop' && worstMs(r, MAP.map((x) => x[0])) <= 17
+    && r.fromMs === 0 && Math.abs(r.toMs - trueMs(END_BEAT)) < 1e-6,
+    r && `${idsOf(r)}, worst ${worstMs(r, MAP.map((x) => x[0])).toFixed(2)} ms, heard ${r.fromMs}..${r.toMs.toFixed(1)}`);
+
+  {
+    const st = SM.createSongMap('a');
+    play(st, { fromMs: 0, toMs: trueMs(END_BEAT), jumps: [TRACK(0)], locked: () => false });
+    const none = SM.songMapResult(st);
+    // MIN_LOCKED_S counts locked frames in total: 7.88 s of them is not enough, 8.08 s is.
+    const lockedFor = (ms) => {
+      const s2 = SM.createSongMap('a');
+      play(s2, { fromMs: 0, toMs: trueMs(END_BEAT), jumps: [TRACK(0)], locked: (t) => t < ms });
+      return SM.songMapResult(s2)?.bpm;
+    };
+    const short = lockedFor(7900), enough = lockedFor(8100);
+    check('songMap: an unlocked clock learns no bpm',
+      none !== null && none.bpm === null && none.beatPhaseMs === null && idsOf(none) === 'intro,groove,build,drop,break,drop'
+      && SM.MIN_LOCKED_S === 8 && short === null && enough === BPM,
+      none && `bpm ${none.bpm}, ${idsOf(none)}; locked 7.9 s ${short}, 8.1 s ${enough}`);
+  }
+
+  {
+    // Forward: heard to beat 100 (the first drop), then a seek to 120. The
+    // clock runs on through a seek, so its beat goes on from 100; the
+    // detector starts over, saying intro from the bar it came in on until the
+    // song's next boundary. Back: the same, seeking to 40, over a build and a
+    // drop already heard. Opened mid-song: the first jump is a track jump to 60 s.
+    const seekRun = (toB, nextB) => {
+      const st = SM.createSongMap('a');
+      const tS = play(st, { fromMs: 0, toMs: trueMs(100), jumps: [TRACK(0)] });
+      const offset = 100 - toB;
+      const bar = Math.floor((toB + offset) / 4) * 4 - offset;
+      play(st, {
+        fromMs: trueMs(toB), toMs: trueMs(END_BEAT), tS0: tS, offset, jumps: [{ kind: 'seek', fromMs: trueMs(100), toMs: trueMs(toB) }],
+        section: (tb) => (tb < nextB ? [bar, 'intro'] : secAt(tb)),
+      });
+      return SM.songMapResult(st);
+    };
+    const fwd = seekRun(120, 160), back = seekRun(40, 64);
+    const st = SM.createSongMap('a');
+    const midB = songs.trackBeat(60000, BPM, PH), midBar = Math.floor(midB / 4) * 4;
+    play(st, { fromMs: 60000, toMs: trueMs(END_BEAT), jumps: [TRACK(60000)], section: (tb) => (tb < 160 ? [midBar, 'intro'] : secAt(tb)) });
+    const mid = SM.songMapResult(st);
+    const all = MAP.map((x) => x[0]);
+    check('songMap: a seek invents no section',
+      idsOf(fwd) === 'intro,groove,build,drop,break,drop' && worstMs(fwd, all) <= 17
+      && idsOf(back) === 'intro,groove,build,drop,break,drop' && worstMs(back, all) <= 17
+      && idsOf(mid) === 'break,drop' && worstMs(mid, [160, 192]) <= 17,
+      `forward ${idsOf(fwd)} | back ${idsOf(back)} | opened mid-song ${idsOf(mid)}`);
+  }
+
+  {
+    // 6 s heard, 10 s paused at 6 s while the clock runs on and the detector
+    // moves to a break, then 1.5 s more. Locked throughout: 7.5 s of it heard.
+    const st = SM.createSongMap('a');
+    let tS = play(st, { fromMs: 0, toMs: 6000, jumps: [TRACK(0)] });
+    const b0 = songs.trackBeat(6000, BPM, PH), breakAt = Math.ceil(b0 / 4) * 4 + 8;
+    for (let k = 0; k < 600; k++, tS += 1 / 60) {
+      const beat = b0 + (k + 1) / 60 * BPM / 60;
+      SM.stepSongMap(st, { tS, trackMs: 6000, isPlaying: false, beat, bpm: BPM, locked: true, section: beat >= breakAt ? 'break' : 'intro', startBeat: beat >= breakAt ? breakAt : 0 }, []);
+    }
+    const offset = 10 * BPM / 60;
+    play(st, { fromMs: 6000, toMs: 7500, tS0: tS, offset, section: () => [breakAt - offset, 'break'] });
+    const p = SM.songMapResult(st);
+    check('songMap: paused time adds nothing',
+      p !== null && p.bpm === null && idsOf(p) === 'intro' && p.fromMs === 0 && p.toMs === 7500,
+      p && `bpm ${p.bpm}, ${idsOf(p)}, heard ${p.fromMs}..${p.toMs}`);
+  }
+
+  {
+    const before = SM.createSongMap('a');
+    play(before, { fromMs: 0, toMs: 20000 });
+    const idle = SM.createSongMap('a');
+    play(idle, { fromMs: 0, toMs: 20000, jumps: [TRACK(0)], section: () => [0, 'idle'] });
+    check('songMap: nothing counts before a track jump, or while idle',
+      SM.songMapResult(before) === null && SM.songMapResult(idle) === null);
+  }
+
+  {
+    const doc = {
+      v: 1, trackId: 'a', title: 'T', artist: 'A', durationMs: 200000, bpm: 120, beatPhaseMs: 40,
+      sections: [{ tMs: 0, id: 'intro' }, { tMs: 10000, id: 'groove' }, { tMs: 20000, id: 'build' }, { tMs: 30000, id: 'drop' }, { tMs: 40000, id: 'break' }],
+      takes: [], activeTakeId: null, playedAt: 1,
+    };
+    const was = structuredClone(doc);
+    const m = SM.mergeSongMap(doc, { bpm: 124, beatPhaseMs: 180, sections: [{ tMs: 31000, id: 'drop' }, { tMs: 22000, id: 'build' }], fromMs: 15000, toMs: 35000 });
+    const k = SM.mergeSongMap(doc, { bpm: null, beatPhaseMs: null, sections: [{ tMs: 52000, id: 'drop' }], fromMs: 50000, toMs: 60000 });
+    const txt = (d) => d.sections.map((x) => `${x.id}@${x.tMs}`).join();
+    check('songMap: merge replaces only the heard range',
+      txt(m) === 'intro@0,groove@10000,build@22000,drop@31000,break@40000' && m.bpm === 124 && m.beatPhaseMs === 180
+      && txt(k) === 'intro@0,groove@10000,build@20000,drop@30000,break@40000,drop@52000' && k.bpm === 120 && k.beatPhaseMs === 40
+      && isDeepStrictEqual(doc, was) && m.takes === doc.takes,
+      `${txt(m)} | ${txt(k)}`);
+  }
+
+  // ── Bake ─────────
+  const AI = {
+    sectionCues, cueToLook,
+    hitLanes: new Set(LANES.filter((l) => l.hit).map((l) => l.id)),
+    co2CooldownBeats: director.CO2_COOLDOWN_BEATS,
+    laneNames: Object.fromEntries(LANES.map((l) => [l.id, l.name])),
+    laneColors: perform.LANE_COLORS,
+  };
+  const mkDoc = (o = {}) => ({
+    v: 1, trackId: 'a', title: 'T', artist: 'A', durationMs: trueMs(END_BEAT), bpm: BPM, beatPhaseMs: PH,
+    sections: MAP.map(([b, id]) => ({ tMs: trueMs(b), id })), takes: [], activeTakeId: null, playedAt: 1, ...o,
+  });
+  const IDS = { takeId: 't9', nowMs: 1234 };
+  const doc = mkDoc();
+  const take = SM.bakeAiTake(doc, AI, IDS);
+  const evs = take ? take.events : [];
+  const offOf = (t) => new Map(t.events.filter((e) => e.kind === 'off').map((e) => [e.span, e]));
+
+  {
+    // What the director would cue for each section, worked out here from
+    // sectionCues itself, with the grid from songs.beatMs: that pins
+    // songMap.ts's own copy of the grid formula as well.
+    const want = [];
+    const nDrops = doc.sections.filter((x) => x.id === 'drop').length;
+    let drops = 0, lastCo2 = null;
+    doc.sections.forEach((x, k) => {
+      const endMs = k + 1 < doc.sections.length ? doc.sections[k + 1].tMs : doc.durationMs;
+      const s = songs.trackBeat(x.tMs, BPM, PH), e = songs.trackBeat(endMs, BPM, PH);
+      for (const c of sectionCues(x.id, s, e, drops, x.id === 'drop' && drops === nDrops - 1)) {
+        if (c.lane === 'co2') {
+          if (lastCo2 !== null && c.s - lastCo2 < director.CO2_COOLDOWN_BEATS) continue;
+          lastCo2 = c.s;
+        }
+        if (AI.hitLanes.has(c.lane) && c.fire === 'once') want.push([c.lane, 'shot', songs.beatMs(c.s, BPM, PH)]);
+        else want.push([c.lane, 'on', songs.beatMs(c.s, BPM, PH)], [c.lane, 'off', songs.beatMs(c.e, BPM, PH)]);
+      }
+      if (x.id === 'drop') drops++;
+    });
+    const got = evs.map((e) => [e.cue.target.lane, e.kind, e.tMs]);
+    const order = (a, b) => a[2] - b[2] || a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]);
+    want.sort(order);
+    got.sort(order);
+    const worst = got.length === want.length ? Math.max(...got.map((g, k) => (g[0] === want[k][0] && g[1] === want[k][1] ? Math.abs(g[2] - want[k][2]) : Infinity))) : Infinity;
+    // The first drop is the director's drop 0 (flames, the song's palette); the second, drop 1 (sparks, its alternate).
+    const startsAt = (lane, b) => evs.some((e) => e.cue.target.lane === lane && e.kind === 'on' && Math.abs(e.tMs - trueMs(b)) <= 1);
+    const screenPal = (b) => evs.find((e) => e.cue.target.lane === 'screens' && e.kind === 'on' && Math.abs(e.tMs - trueMs(b)) <= 1)?.cue.look.pal;
+    check("bake: on and off times equal sectionCues' beats in ms, within 1 ms",
+      take !== null && want.length > 0 && worst <= 1
+      && startsAt('flame', 96) && !startsAt('spark', 96) && startsAt('spark', 192) && !startsAt('flame', 192)
+      && screenPal(96) === 'song' && screenPal(192) === 'songAlt',
+      `${got.length} events, ${want.length} expected, worst ${worst} ms`);
+  }
+
+  {
+    const norm = songs.normalizeEvents(evs, doc.durationMs, LANES.map((l) => l.id));
+    const key = (e) => `${e.span}:${e.kind}`;
+    const bySpan = (list) => [...list].sort((a, b) => key(a).localeCompare(key(b)));
+    check("bake: every event is by 'ai' and the take's source is 'ai'",
+      take !== null && evs.length > 0
+      && evs.every((e) => e.by === 'ai' && e.cue.padId === null && e.cue.target.kind === 'lane' && e.span.startsWith('ai-t9-')
+        && e.cue.color === perform.LANE_COLORS[e.cue.target.lane] && Math.abs(e.beat - songs.trackBeat(e.tMs, BPM, PH)) < 1e-9)
+      && evs.every((e, k) => k === 0 || evs[k - 1].tMs <= e.tMs)
+      && take.source === 'ai' && songs.takeSource(evs) === 'ai' && take.name === 'AI show' && take.id === 't9'
+      && take.createdAt === 1234 && take.durationMs === doc.durationMs
+      // Storage keeps all of it: a baked take that sanitize trims would change after a reload.
+      && isDeepStrictEqual(bySpan(norm), bySpan(evs)),
+      take && `${evs.length} events, source ${take.source}, ${norm.length} after normalize`);
+  }
+
+  {
+    const dirCue = sectionCues('build', 64, 96, 0, false).find((c) => c.lane === 'strobes');
+    const on = evs.find((e) => e.cue.target.lane === 'strobes' && e.kind === 'on' && Math.abs(e.tMs - trueMs(80)) <= 1);
+    const off = on && offOf(take).get(on.span);
+    const back = on && lookToCue('strobes', on.cue.look, dirCue.s, dirCue.e, false, dirCue.id);
+    const strip = ({ id, speed, ...c }) => c;
+    check('bake: a baked build keeps the strobe ramp',
+      dirCue.rate === 'ramp' && on !== undefined && on.cue.look.pat === 'ramp' && back.rate === 'ramp'
+      && isDeepStrictEqual(strip(back), strip(dirCue)) && Math.abs(off.tMs - trueMs(96)) <= 1,
+      on ? `pat ${on.cue.look.pat}, rate ${back.rate}` : 'no strobes span at beat 80');
+  }
+
+  {
+    // Drops at 0, 16, 40 and 72: the one at 16 is inside the cooldown, and 40 is
+    // measured from 0 (the last let through), not from 16, so it fires.
+    const d = mkDoc({
+      durationMs: trueMs(96),
+      sections: [[0, 'drop'], [8, 'break'], [16, 'drop'], [24, 'break'], [40, 'drop'], [56, 'break'], [72, 'drop'], [80, 'break']].map(([b, id]) => ({ tMs: trueMs(b), id })),
+    });
+    const t = SM.bakeAiTake(d, AI, IDS);
+    const co2 = t ? t.events.filter((e) => e.cue.target.lane === 'co2') : [];
+    const beats = co2.map((e) => Math.round(e.beat));
+    check('bake: CO2 shots are at least 32 beats apart',
+      beats.join() === '0,40,72' && co2.every((e) => e.kind === 'shot') && co2.every((e, k) => k === 0 || e.beat - co2[k - 1].beat >= 32 - 1e-9),
+      `CO2 at beats ${beats.join()}`);
+  }
+
+  {
+    // A build from 0 starts before beat 0; the last drop starts a beat before
+    // the end, so its 4-beat strobe hit and 2-beat CO2 cue run past it.
+    const d = mkDoc({ durationMs: trueMs(100), sections: [{ tMs: 0, id: 'build' }, { tMs: trueMs(99), id: 'drop' }] });
+    const t = SM.bakeAiTake(d, AI, IDS);
+    const offs = t ? offOf(t) : new Map();
+    const hitOn = t && t.events.find((e) => e.cue.target.lane === 'strobes' && e.kind === 'on' && e.cue.look.pat === 'hit');
+    check('bake: no event lies outside [0, durationMs]',
+      t !== null && t.events.length > 0 && t.events.every((e) => e.tMs >= 0 && e.tMs <= d.durationMs)
+      && t.events.filter((e) => e.kind === 'on').every((e) => offs.get(e.span).tMs > e.tMs)
+      && hitOn !== undefined && offs.get(hitOn.span).tMs === d.durationMs && t.events.some((e) => e.tMs === 0),
+      t && `${t.events.length} events from ${Math.min(...t.events.map((e) => e.tMs))} to ${Math.max(...t.events.map((e) => e.tMs))} of ${d.durationMs}`);
+  }
+
+  check('bake: no grid or no sections gives null',
+    SM.bakeAiTake(mkDoc({ bpm: null }), AI, IDS) === null && SM.bakeAiTake(mkDoc({ beatPhaseMs: null }), AI, IDS) === null
+    && SM.bakeAiTake(mkDoc({ sections: [] }), AI, IDS) === null);
+
+  {
+    // A take's spans as the mixer gets them on replay, at 174 BPM: the build's
+    // strobe ramp runs into the drop's strobe hit. Every lane is the person's
+    // (You), so the strobes on the frame are the take's alone.
+    const B = 174, P = 100, at = (b) => songs.beatMs(b, B, P);
+    const d = mkDoc({ bpm: B, beatPhaseMs: P, durationMs: at(160), sections: [[0, 'groove'], [32, 'build'], [64, 'drop'], [128, 'break']].map(([b, id]) => ({ tMs: at(b), id })) });
+    const t = SM.bakeAiTake(d, AI, IDS);
+    const offs = t ? offOf(t) : new Map();
+    const cues = (t ? t.events : []).filter((e) => e.kind !== 'off').map((e) => {
+      const startBeat = songs.trackBeat(e.tMs, B, P);
+      return {
+        key: e.span, source: 'take', padId: null, lane: e.cue.target.lane, itemIds: null, look: e.cue.look, shot: e.kind === 'shot',
+        startBeat, endBeat: e.kind === 'shot' ? startBeat + SHOT_BEATS : songs.trackBeat(offs.get(e.span).tMs, B, P),
+      };
+    });
+    const bakedStrobes = (fullStrobe) => {
+      const HZ = 240, m = createMixer(mixDeps), ai = resolveLanes([], 0, B, false), toggles = { ...TOGGLES, fullStrobe };
+      const series = new Map([['max', []], ['blinder', []], ['any', []]]);
+      let f, prevBlind = 0, prevMax = 0;
+      // The build and the drop's first 16 beats.
+      const t0 = at(32) / 1000, n1 = Math.round((at(80) - at(32)) / 1000 * HZ);
+      for (let n = 0; n <= n1; n++) {
+        const tS = t0 + n / HZ, beat = songs.trackBeat(tS * 1000, B, P);
+        const r = stepMixer(m, { tS, beat, bpm: B, ai, cues, modes: modesOf('you'), fullStrobe });
+        f = computeFixtures(festival, { tS, beat, bpm: B, features: FEAT, lanes: r.lanes, overrides: r.overrides, palette: NEON, toggles }, f);
+        let max = 0, blind = 0;
+        for (const s of f.fixtures) {
+          if (s.kind === 'strobe') for (const u of s.units) max = Math.max(max, u.dimmer);
+          if (s.kind === 'blinder') for (const u of s.units) blind = Math.max(blind, u.dimmer);
+        }
+        series.get('max').push(max);
+        const jump = blind - prevBlind >= 0.3 ? 1 : 0;
+        series.get('blinder').push(jump);
+        series.get('any').push(jump || (prevMax < 0.5 && max >= 0.5) ? 1 : 0);
+        prevBlind = blind;
+        prevMax = max;
+      }
+      return { worst: edgeStats(series, HZ).worst, flashes: edgeStats(new Map([['max', series.get('max')]]), HZ).fewest };
+    };
+    const capped = bakedStrobes(false), full = bakedStrobes(true);
+    // Full-speed strobes is the control: the same take must exceed 3, or this measured nothing.
+    check('bake: replayed through the mixer at 174 BPM, strobes stay at most 3 a second',
+      t !== null && capped.worst <= 3 && capped.flashes >= 10 && full.worst > 3,
+      `worst ${capped.worst}/s over ${capped.flashes} strobe flashes; ${full.worst}/s with Full-speed strobes`);
   }
 }
 

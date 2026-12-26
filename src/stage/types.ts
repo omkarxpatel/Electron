@@ -296,6 +296,24 @@ export interface SongsStore {
   songs: Record<string, SongDoc>;
 }
 
+// ── Song map and the AI bake ─────────
+/** director.sectionCues' shape, so songMap.ts can be handed it and stay import-free. */
+export type SectionCuesFn = (type: SectionId, s: number, e: number, dropIndex: number, lastDrop: boolean) => Cue[];
+
+/**
+ * What one listen to a track taught (`songMap.songMapResult`). `bpm` and
+ * `beatPhaseMs` are null until the clock has been locked long enough; the
+ * sections are the boundaries heard, sorted, all inside `[fromMs, toMs]`,
+ * the stretch of the track this listen covered and may overwrite.
+ */
+export interface SongMapResult {
+  bpm: number | null;
+  beatPhaseMs: number | null;
+  sections: { tMs: number; id: SectionId }[];
+  fromMs: number;
+  toMs: number;
+}
+
 export interface Toggles {
   freeze: boolean;
   blinder: boolean;
