@@ -1208,13 +1208,11 @@ function buildAppMenu(): void {
               { role: 'window' },
             ] as Electron.MenuItemConstructorOptions[])
           : []),
-        // Dev only until the Stage is a shipped feature (spec D7).
-        ...(!isPackagedBuild()
-          ? ([
-              { type: 'separator' },
-              { label: 'Stage', accelerator: 'CmdOrCtrl+Shift+L', click: openStageWindow },
-            ] as Electron.MenuItemConstructorOptions[])
-          : []),
+        // This is the Stage's only way in. Spec D7 kept it dev-only "until
+        // v2.0.0", and 2.0.0 shipped with the gate still here, so the release
+        // that announced the Stage had no way to open it.
+        { type: 'separator' },
+        { label: 'Stage', accelerator: 'CmdOrCtrl+Shift+L', click: openStageWindow },
       ],
     },
 
