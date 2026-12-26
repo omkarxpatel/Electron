@@ -556,11 +556,12 @@ const g2 = flashGaps(rampCues174, 16, 8, 174);
 check('a build ramp at 174 BPM flashes, and never twice within 1/3 s', g2.flashes > 2 && g2.minGap >= 1 / 3 - 1 / FPS, `${g2.flashes} flashes, min gap ${g2.minGap}`);
 const g3 = flashGaps(sectionCues('drop', 0, 128, 0, true).filter((c) => c.lane === 'strobes'), 120, 1, 174);
 // The last drop's 16th strobes are skipped in live mode, so its only strobe is
-// the 4-beat `hit`: it must flash once (a vacuous pass would hide a dropped cue).
-check('the last drop of a track still flashes, once, with no 16th strobes', g3.flashes === 0 && flashGaps(sectionCues('drop', 0, 128, 0, true).filter((c) => c.lane === 'strobes'), 0, 1, 174).minGap === Infinity && sectionCues('drop', 0, 128, 0, true).some((c) => c.lane === 'strobes' && c.rate === 'hit'));
+// the 4-beat `hit`. This proves the 16ths are gone and the hit is there; it
+// does not prove the hit flashes (no flash is counted on a lane's first frame).
+check('the last drop of a track has no 16th strobes: its only strobe cue is the hit, with no flash late in the drop and no second one in its first second', g3.flashes === 0 && flashGaps(sectionCues('drop', 0, 128, 0, true).filter((c) => c.lane === 'strobes'), 0, 1, 174).minGap === Infinity && sectionCues('drop', 0, 128, 0, true).some((c) => c.lane === 'strobes' && c.rate === 'hit'));
 
 // Idle
-const idleLanes = stepDirector(createDirector(), { beat: 10, bpm: 124, section: 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false });
+const idleLanes = stepDirector(createDirector(), { tS: 10 * 60 / 124, beat: 10, bpm: 124, section: 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false });
 check('idle: strobes, co2, flame and spark are off', ['strobes', 'co2', 'flame', 'spark'].every((k) => idleLanes[k].on === false));
 check('idle: beams sweep at 0.15 and the rest of the lanes are off',
   idleLanes.beams.on && idleLanes.beams.pat === 'sweep' && idleLanes.beams.lvl === 0.15 &&
@@ -573,7 +574,7 @@ function runDirector(script, bpm = 124) {
   let sparkOn = false, flameOn = false, last;
   for (const [from, to, section, startBeat, dropIndex] of script) {
     for (let beat = from; beat < to; beat += 1 / 16) {
-      last = stepDirector(d, { beat, bpm, section, startBeat, dropIndex, fullStrobe: false });
+      last = stepDirector(d, { tS: beat * 60 / bpm, beat, bpm, section, startBeat, dropIndex, fullStrobe: false });
       for (const k of ['co2', 'flame', 'spark']) for (const age of last[k].fires) starts[k].add(Math.round((beat - age * bpm / 60) * 4) / 4);
       sparkOn ||= last.spark.on; flameOn ||= last.flame.on;
     }
@@ -592,7 +593,9 @@ check('second drop: spark on and no flame', second.sparkOn && !second.flameOn);
 
 // Track changes
 {
-  const stepAt = (d, beat, section, startBeat, dropIndex) => stepDirector(d, { beat, bpm: 124, section, startBeat, dropIndex, fullStrobe: false });
+  // The wall clock runs on while the beats go back: these are track changes, not time travel.
+  let wallS = 0;
+  const stepAt = (d, beat, section, startBeat, dropIndex) => stepDirector(d, { tS: wallS += 1 / FPS, beat, bpm: 124, section, startBeat, dropIndex, fullStrobe: false });
   const d = createDirector();
   for (let b = 400; b < 420; b += 1 / 16) stepAt(d, b, 'drop', 400, 0);
   resetDirector(d);
@@ -655,7 +658,7 @@ const FIXTURE_KINDS = new Set(['laser', 'heads', 'tubes', 'strobe', 'blinder', '
 
 /** A frame from a fresh (or the given) director, `section` entered at `startBeat` and seen at `beat`. */
 function frameAt(stage, { beat, bpm = 124, section = 'drop', startBeat = 0, dropIndex = 0, toggles = TOGGLES, features = FEAT, d = createDirector(), reuse, edit } = {}) {
-  const lanes = stepDirector(d, { beat, bpm, section, startBeat, dropIndex, fullStrobe: toggles.fullStrobe });
+  const lanes = stepDirector(d, { tS: beat * 60 / bpm, beat, bpm, section, startBeat, dropIndex, fullStrobe: toggles.fullStrobe });
   if (edit) edit(lanes);
   return computeFixtures(stage, { tS: beat * 60 / bpm, beat, bpm, features, lanes, palette: NEON, toggles }, reuse);
 }
@@ -723,26 +726,21 @@ check('fixtures follow stage.items order, with the structure left out',
 
 // The strobe cap, on the frame (spec D8). A live drop never knows it is the
 // last, so the mockup's last-drop 16th strobes (autoCues L626) go in by hand.
-function strobeEdges(fullStrobe) {
-  const bpm = 174, HZ = 240, d = createDirector(), toggles = { ...TOGGLES, fullStrobe };
-  const step = (beat) => stepDirector(d, { beat, bpm, section: 'drop', startBeat: 0, dropIndex: 0, fullStrobe });
-  step(0);
-  d.cues.push({ ...CUE_DEFAULTS, id: 'strobes:16th', lane: 'strobes', s: 4, e: Infinity, lvl: 0.8, rate: '16th' });
-  const series = new Map();
-  let f, rate = '';
-  for (let n = 0; n < 4 * HZ; n++) {
-    const beat = 4 + (n / HZ) * bpm / 60, lanes = step(beat);
-    if (n === 0) rate = d.cues.find((c) => c.id === 'strobes:16th') && lanes.strobes.on ? '16th' : '';
-    f = computeFixtures(festival, { tS: n / HZ, beat, bpm, features: FEAT, lanes, palette: NEON, toggles }, f);
-    for (const s of f.fixtures) {
-      if (s.kind !== 'strobe') continue;
-      s.units.forEach((u, k) => {
-        const key = `${s.id}:${k}`;
-        if (!series.has(key)) series.set(key, []);
-        series.get(key).push(u.dimmer);
-      });
-    }
+
+/** Every strobe and blinder unit's dimmer, appended to its own series. */
+function recordFlashers(series, f, kinds) {
+  for (const s of f.fixtures) {
+    if (!kinds.includes(s.kind)) continue;
+    s.units.forEach((u, k) => {
+      const key = `${s.id}:${k}`;
+      if (!series.has(key)) series.set(key, []);
+      series.get(key).push(u.dimmer);
+    });
   }
+}
+
+/** Rising edges through 0.5 per unit: the most in any 1 s, and the fewest any unit had. */
+function edgeStats(series, HZ) {
   let worst = 0, fewest = Infinity;
   for (const xs of series.values()) {
     const edges = [];
@@ -754,18 +752,95 @@ function strobeEdges(fullStrobe) {
       worst = Math.max(worst, b - a);
     }
   }
-  return { worst, fewest, units: series.size, rate };
+  return { worst, fewest, units: series.size };
+}
+
+function strobeEdges(fullStrobe) {
+  const bpm = 174, HZ = 240, d = createDirector(), toggles = { ...TOGGLES, fullStrobe };
+  const step = (beat) => stepDirector(d, { tS: beat * 60 / bpm, beat, bpm, section: 'drop', startBeat: 0, dropIndex: 0, fullStrobe });
+  step(0);
+  d.cues.push({ ...CUE_DEFAULTS, id: 'strobes:16th', lane: 'strobes', s: 4, e: Infinity, lvl: 0.8, rate: '16th' });
+  const series = new Map();
+  let f, rate = '16th';
+  for (let n = 0; n < 4 * HZ; n++) {
+    const beat = 4 + (n / HZ) * bpm / 60, lanes = step(beat);
+    // Capped, 16ths at 174 BPM flash once a beat, exactly as a 'beat' cue
+    // does, so the edge count alone cannot tell which cue the lane is
+    // running. The lane's age can: only the cue that starts at beat 4 gives
+    // this one, so it is the cue that won the lane on every sample.
+    const c16 = d.cues.find((c) => c.id === 'strobes:16th');
+    if (!(c16 && c16.rate === '16th' && lanes.strobes.on && Math.abs(lanes.strobes.age - (beat - c16.s) * 60 / bpm) < 1e-9)) {
+      rate = `not 16th at beat ${beat.toFixed(3)}`;
+    }
+    f = computeFixtures(festival, { tS: n / HZ, beat, bpm, features: FEAT, lanes, palette: NEON, toggles }, f);
+    recordFlashers(series, f, ['strobe']);
+  }
+  return { ...edgeStats(series, HZ), rate };
 }
 const capped = strobeEdges(false);
 check('16th strobes at 174 BPM: at most 3 rising edges through 0.5 in any 1 s, on every strobe unit',
   capped.units === 8 && capped.rate === '16th' && capped.worst <= 3 && capped.fewest >= 8,
-  `${capped.units} units, worst ${capped.worst}/s, fewest ${capped.fewest} edges in 4 s`);
+  `${capped.units} units, lane ${capped.rate}, worst ${capped.worst}/s, fewest ${capped.fewest} edges in 4 s`);
 const full = strobeEdges(true);
 check('with Full-speed strobes on they exceed 3 a second', full.worst > 3, `worst ${full.worst}/s`);
 
+// The cap above holds in beats, and beats are not seconds: the live clock
+// moves in jumps. An acquisition re-phase applies up to half a beat in one
+// frame and a locked correction up to 0.0375 (GAIN x WINDOW_BEATS in
+// beatClock.ts), and every jump that crosses a flash's grid point is that
+// flash, early. At 87 BPM, where estimateTempo folds drum and bass, capped
+// 16ths sit 0.345 s apart, so a jump lands a flash about 0.07 s after the
+// last. These drive the director with a scripted clock that jumps, and count
+// what the frame does on every strobe AND blinder unit, at 240 Hz.
+function liveEdges({ seconds, bpmAt, nudge }) {
+  const HZ = 240, d = createDirector(), toggles = TOGGLES;
+  const step = (tS, beat, bpm) => stepDirector(d, { tS, beat, bpm, section: 'drop', startBeat: 0, dropIndex: 0, fullStrobe: false });
+  step(-10, 0, bpmAt(0));
+  d.cues.push({ ...CUE_DEFAULTS, id: 'strobes:16th', lane: 'strobes', s: 4, e: Infinity, lvl: 1, rate: '16th' });
+  const series = new Map();
+  let f, beat = 4;
+  for (let n = 0; n < seconds * HZ; n++) {
+    const tS = n / HZ, bpm = bpmAt(tS);
+    if (n > 0) {
+      const prev = beat;
+      beat += bpm / 60 / HZ;
+      beat += nudge(prev, beat);
+    }
+    const lanes = step(tS, beat, bpm);
+    f = computeFixtures(festival, { tS, beat, bpm, features: FEAT, lanes, palette: NEON, toggles }, f);
+    recordFlashers(series, f, ['strobe', 'blinder']);
+  }
+  return edgeStats(series, HZ);
+}
+/** +`beats` on the sample after any sample that crossed a grid point `iv` apart from beat 4: right after every flash. */
+function jumpAfterEveryFlash(iv, beats) {
+  let armed = false;
+  return (prev, cur) => {
+    const j = armed ? beats : 0;
+    armed = Math.floor((cur + j - 4) / iv + 1e-9) > Math.floor((prev - 4) / iv + 1e-9);
+    return j;
+  };
+}
+const jumped = liveEdges({ seconds: 4, bpmAt: () => 87, nudge: jumpAfterEveryFlash(0.5, 0.4) });
+check('a +0.4-beat clock jump right after every flash at 87 BPM: at most 3 rising edges in any 1 s, on every strobe and blinder unit',
+  jumped.units === 12 && jumped.worst <= 3 && jumped.fewest >= 8,
+  `${jumped.units} units, worst ${jumped.worst}/s, fewest ${jumped.fewest} edges in 4 s`);
+// A kick heard early is corrected just before the beat it belongs to, which
+// is where the next capped flash sits. Between 86 and 90 BPM capped 16ths are
+// 0.333 to 0.349 s apart, so shaving 0.0375 beat off one gap in two is enough.
+const sweepS = 20;
+const swept = liveEdges({
+  seconds: sweepS,
+  bpmAt: (tS) => 85 + 10 * tS / sweepS,
+  nudge: (prev, cur) => (Math.floor(cur - 0.9) > Math.floor(prev - 0.9) ? 0.0375 : 0),
+});
+check('a BPM sweep from 85 to 95 with a locked correction every beat: at most 3 rising edges in any 1 s, on every strobe and blinder unit',
+  swept.units === 12 && swept.worst <= 3 && swept.fewest >= sweepS,
+  `${swept.units} units, worst ${swept.worst}/s, fewest ${swept.fewest} edges in ${sweepS} s`);
+
 // Pyro.
 {
-  const idle = stepDirector(createDirector(), { beat: 10, bpm: 124, section: 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false });
+  const idle = stepDirector(createDirector(), { tS: 10 * 60 / 124, beat: 10, bpm: 124, section: 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false });
   const quiet = levels(computeFixtures(festival, { tS: 5, beat: 10, bpm: 124, features: FEAT, lanes: idle, palette: NEON, toggles: TOGGLES }));
   check('idle lanes: no effect is firing', quiet.firing.length === 20 && quiet.firing.every((x) => x === false));
   const d = createDirector(), bpm = 124;
@@ -792,7 +867,7 @@ check('every tube has PIXELS_PER_TUBE (16) pixels',
   const d = createDirector();
   let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity], f, pat = '';
   for (let t = 0; t < 10; t += 1 / FPS) {
-    const lanes = stepDirector(d, { beat: t * 124 / 60, bpm: 124, section: 'drop', startBeat: 0, dropIndex: 0, fullStrobe: false });
+    const lanes = stepDirector(d, { tS: t, beat: t * 124 / 60, bpm: 124, section: 'drop', startBeat: 0, dropIndex: 0, fullStrobe: false });
     pat = lanes.beams.pat;
     f = computeFixtures(festival, { tS: t, beat: t * 124 / 60, bpm: 124, features: FEAT, lanes, palette: NEON, toggles: TOGGLES }, f);
     for (const h of unitsOf(f, 'heads')) {

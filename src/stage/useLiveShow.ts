@@ -94,7 +94,7 @@ export function useLiveShow(
     const clock = createBeatClock();
     const sections = createSectionState();
     const director = createDirector();
-    const dIn = { beat: 0, bpm: 120, section: 'idle' as SectionId | 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false };
+    const dIn = { tS: 0, beat: 0, bpm: 120, section: 'idle' as SectionId | 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false };
     // One frame, refilled every time: Freeze reads its own previous beat from it.
     let frame: FixtureFrame | undefined;
     const fIn: FixtureInput = {
@@ -168,6 +168,7 @@ export function useLiveShow(
         dIn.startBeat = sec.startBeat;
         dIn.dropIndex = sec.dropIndex;
       }
+      dIn.tS = tS;
       dIn.beat = clk.beat;
       dIn.bpm = clk.bpm;
       dIn.section = section;

@@ -12,6 +12,15 @@ const HIT_TAIL_S = 2.5;
 const FIRE_WINDOW_S = 2.2;
 /** WCAG 2.3.1: at most 3 flashes a second, so the interval is at least 1/3 s. */
 const MAX_FLASHES_PER_S = 3;
+const MIN_FLASH_GAP_S = 1 / MAX_FLASHES_PER_S;
+/**
+ * Frames exactly 1/3 s apart can read a hair under it in rAF timestamps. At
+ * 174 BPM capped flashes are 0.345 s apart, a third of the gaps land on 20
+ * frames at 60 fps, and with no slack those flashes would drop at random.
+ */
+const FLASH_GAP_SLACK_S = 0.001;
+/** Two flash starts closer than this in beats are one flash, seen again. */
+const SAME_FLASH_BEATS = 1e-6;
 /** A live ramp has no end to measure progress against, so it ramps over this. */
 const RAMP_BEATS = 16;
 /** How long before a build's (unknown) end the mockup starts its strobe ramp. */
@@ -207,10 +216,22 @@ export interface DirectorState {
   /** Last start beat and beat seen, to notice a track change that nobody reported. */
   lastStartBeat: number;
   lastBeat: number;
+  /** Beat the newest flash the strobe lane asked for began on; a later one is a new flash. */
+  flashBeat: number;
+  /** Wall-clock seconds the flash being shown began, by the beat grid. It decays from here. */
+  flashFromS: number;
+  /**
+   * Wall-clock seconds the last flash was let through. Not cleared by a reset:
+   * D8 counts seconds, and a track change 0.1 s after a flash is still 0.1 s.
+   */
+  flashLetS: number;
 }
 
 export function createDirector(): DirectorState {
-  return { cues: [], key: '', lastCo2Beat: null, lastStartBeat: -Infinity, lastBeat: -Infinity };
+  return {
+    cues: [], key: '', lastCo2Beat: null, lastStartBeat: -Infinity, lastBeat: -Infinity,
+    flashBeat: -Infinity, flashFromS: -Infinity, flashLetS: -Infinity,
+  };
 }
 
 /**
@@ -224,11 +245,45 @@ export function resetDirector(s: DirectorState): void {
   s.lastCo2Beat = null;
   s.lastStartBeat = -Infinity;
   s.lastBeat = -Infinity;
+  // In beats, so it goes with them; the wall-clock flash times stay.
+  s.flashBeat = -Infinity;
 }
 
+// ── Strobe cap in seconds ─────────
+/**
+ * resolveLanes spaces flashes 1/3 s apart in BEATS, which is 1/3 s only while
+ * the beat advances at exactly `bpm`. The live clock jumps: an acquisition
+ * re-phase applies up to half a beat in one frame, a locked correction up to
+ * 0.0375, and a jump across a flash's grid point starts that flash early. At
+ * 87 BPM (where estimateTempo folds drum and bass) capped 16ths are 0.345 s
+ * apart, and a +0.4-beat jump after each flash put 15 a second on the frame.
+ *
+ * So the strobe lane is re-timed on the wall clock. A new flash is let
+ * through only if the last one was let through at least 1/3 s ago (unless
+ * fullStrobe); one that comes sooner is dropped, not delayed, so the grid
+ * stays on the beat. And a flash decays in seconds from when it began, so a
+ * jump cannot age the one being shown and bring it back up a moment later.
+ */
+function capFlashes(s: DirectorState, look: LaneLook, tS: number, beat: number, bpm: number, fullStrobe: boolean): void {
+  if (!look.on) return;
+  const startBeat = beat - (look.flashAge * bpm) / 60;
+  if (startBeat > s.flashBeat + SAME_FLASH_BEATS) {
+    s.flashBeat = startBeat;
+    if (fullStrobe || tS - s.flashLetS >= MIN_FLASH_GAP_S - FLASH_GAP_SLACK_S) {
+      s.flashLetS = tS;
+      s.flashFromS = tS - look.flashAge;
+    }
+  }
+  look.flashAge = tS - s.flashFromS;
+}
+
+/**
+ * `tS` is wall-clock seconds (the frame's rAF time): the strobe cap (D8) is
+ * held in it as well as in beats, because beats can jump and seconds cannot.
+ */
 export function stepDirector(
   s: DirectorState,
-  i: { beat: number; bpm: number; section: SectionId | 'idle'; startBeat: number; dropIndex: number; fullStrobe: boolean },
+  i: { tS: number; beat: number; bpm: number; section: SectionId | 'idle'; startBeat: number; dropIndex: number; fullStrobe: boolean },
 ): Lanes {
   const bpm = i.bpm > 0 ? i.bpm : 120;
   // A beat or section start that went backwards means a new track whose
@@ -266,5 +321,7 @@ export function stepDirector(
     }
     s.cues = kept;
   }
-  return resolveLanes(s.cues, i.beat, bpm, i.fullStrobe);
+  const lanes = resolveLanes(s.cues, i.beat, bpm, i.fullStrobe);
+  capFlashes(s, lanes.strobes, i.tS, i.beat, bpm, i.fullStrobe);
+  return lanes;
 }
