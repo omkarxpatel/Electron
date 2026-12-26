@@ -1121,9 +1121,9 @@ const MOCK = (() => {
 // failures here are silent: a pad that never wins, a hit lane that eats the
 // AI's shot, or a strobe the 3-a-second cap (D8) never sees.
 console.log('Mixer');
-const { createMixer, stepMixer, resolveTarget, lookToCue, cueToLook, handbackBeat, SHOT_BEATS } = mixer;
+const { createMixer, stepMixer, resetMixer, resolveTarget, lookToCue, cueToLook, handbackBeat, SHOT_BEATS } = mixer;
 const { capFlash, createFlashCap, createFlashGate } = director;
-const mixDeps = { lanes: LANES, resolveLanes, capFlash, createFlashCap, createFlashGate };
+const mixDeps = { lanes: LANES, resolveLanes, capFlash, createFlashCap, createFlashGate, fireWindowS: director.FIRE_WINDOW_S };
 const modesOf = (m, over = {}) => ({ ...Object.fromEntries(LANES.map((l) => [l.id, m])), ...over });
 const aiAt = (beat, section = 'groove', bpm = 124) =>
   stepDirector(createDirector(), { tS: beat * 60 / bpm, beat, bpm, section, startBeat: 0, dropIndex: 0, fullStrobe: false });
@@ -1339,6 +1339,70 @@ check('targets: a group lists only that lane\'s members, in stage order',
   const bad = LANES.filter((l) => !isDeepStrictEqual(cueToLook(lookToCue(l.id, looks[l.id], 1, 5, hitOf(l.id), 'id'), hitOf(l.id)), looks[l.id])).map((l) => l.id);
   check('lookToCue: cueToLook(lookToCue(x)) deep-equals x for one look per lane, speed 2 included', bad.length === 0, bad.join());
   check('cueToLook: a Cue with no speed reads as 1', cueToLook({ ...CUE_DEFAULTS, id: 'a', lane: 'lasers', s: 0, e: 1 }, false).speed === 1);
+}
+
+// Fix round 1
+{
+  // R60: a pad's CO2 plume lasts the director's fire window, though the lane's look hands back at the next beat.
+  const bpm = 174, m = createMixer(mixDeps);
+  const shot = mCue({ lane: 'co2', look: mLook({ pat: 'once' }), startBeat: 4, endBeat: 5, shot: true });
+  const at = (sec) => { const beat = 4 + sec * bpm / 60; return mixAt(m, beat, aiAt(beat, 'groove', bpm), [shot], modesOf('mix'), { bpm }).lanes.co2.fires; };
+  const f15 = at(1.5), f23 = at(2.3);
+  check('mixer: a CO2 pad shot at 174 BPM still has its fire at +1.5 s, after the lane handed back', f15.length === 1 && near(f15[0], 1.5), f15.join());
+  check('mixer: and the fire is gone once past the 2.2 s window', f23.length === 0 && director.FIRE_WINDOW_S === 2.2, f23.join());
+  const beat = 4 + 1.5 * bpm / 60;
+  const grp = mixAt(m, beat, aiAt(beat, 'groove', bpm), [{ ...shot, itemIds: ['co2-1'] }], modesOf('mix'), { bpm });
+  check('mixer: an item override keeps a shot\'s fire for the window too', grp.overrides.get('co2-1')?.fires.length === 1);
+  const held = mixAt(m, beat, aiAt(beat, 'groove', bpm), [{ ...shot, shot: false }], modesOf('mix'), { bpm }).lanes.co2.fires;
+  check('mixer: only shots keep a tail: a released held cue\'s fire ends with its hand back', held.length === 0);
+}
+{
+  // R59: after a track change the beat restarts near 0, and flashBeat in the old track's beats must not hold strobes dark.
+  const bpm = 124, spb = 60 / bpm, HZ = 60;
+  const run = (group) => {
+    const m = createMixer(mixDeps);
+    const ids = group ? ['strobe-1'] : null;
+    const pad = (key, s) => mCue({ key, lane: 'strobes', itemIds: ids, look: mLook({ pat: 'beat' }), startBeat: s });
+    const dark = aiAt(0, 'break');
+    const view = (r) => (group ? r.overrides.get('strobe-1') : r.lanes.strobes);
+    let tS = 0;
+    for (let n = 0; n < 3 * HZ; n++, tS += 1 / HZ) stepMixer(m, { tS, beat: 100 + tS / spb, bpm, ai: dark, cues: [pad('a', 100)], modes: modesOf('mix'), fullStrobe: false });
+    resetMixer(m);
+    let flashes = 0, prev = Infinity;
+    for (let n = 0; n < 4 * (spb * HZ); n++, tS += 1 / HZ) {
+      const beat = (n / HZ) / spb;
+      const v = view(stepMixer(m, { tS, beat, bpm, ai: dark, cues: [pad('b', 0)], modes: modesOf('mix'), fullStrobe: false }));
+      if (v && v.on && v.flashAge < prev - 0.1) flashes++;
+      prev = v && v.on ? v.flashAge : Infinity;
+    }
+    return flashes;
+  };
+  check('mixer: after resetMixer and a track change a lane strobe pad flashes again within the first bar', run(false) >= 1, `${run(false)} flashes`);
+  check('mixer: ... and so does a group strobe pad', run(true) >= 1, `${run(true)} flashes`);
+  const m = createMixer(mixDeps);
+  stepMixer(m, { tS: 1, beat: 4, bpm, ai: aiAt(4), cues: [mCue({ lane: 'strobes', itemIds: ['strobe-1'], look: mLook({ pat: 'beat' }), startBeat: 0 })], modes: modesOf('mix'), fullStrobe: false });
+  const letS = m.gate.letS;
+  resetMixer(m);
+  check('mixer: resetMixer drops the item caps and keeps the gate\'s wall-clock time', m.itemCaps.size === 0 && m.laneCap.flashBeat === -Infinity && m.gate.letS === letS && letS === 1, `${m.itemCaps.size} ${letS}`);
+}
+{
+  // R54-trim: "Truss left " matches in-session and trimmed after a reload; a stored target must not stop matching.
+  const st = { ...festG, items: festG.items.map((it) => (it.id === 'laser-3' ? { ...it, group: 'Truss left ' } : it)) };
+  const hit = resolveTarget(st, { kind: 'group', lane: 'lasers', group: 'Truss left' }, LANES);
+  const hit2 = resolveTarget(st, { kind: 'group', lane: 'lasers', group: ' Truss left  ' }, LANES);
+  const none = resolveTarget({ ...st, items: st.items.map((it) => ({ ...it, group: it.group === 'Truss left ' ? '  ' : it.group })) }, { kind: 'group', lane: 'lasers', group: ' ' }, LANES);
+  check('targets: group names compare trimmed on both sides', isDeepStrictEqual(hit, ['laser-3']) && isDeepStrictEqual(hit2, ['laser-3']) && none.length === 0, `${hit} ${hit2} ${none}`);
+}
+{
+  // The more specific cue wins for its items, whatever started later.
+  const ai = aiAt(10), m = createMixer(mixDeps);
+  const lane = (s) => mCue({ key: 'lane', look: mLook({ pat: 'zigzag' }), startBeat: s });
+  const grp = (s) => mCue({ key: 'grp', itemIds: ['laser-1'], look: mLook({ pat: 'scan' }), startBeat: s });
+  const ok = [[lane(8), grp(4)], [lane(4), grp(8)], [grp(4), lane(8)]].map((cues) => {
+    const r = mixAt(m, 10, ai, cues, modesOf('mix'));
+    return r.overrides.get('laser-1')?.pat === 'scan' && r.overrides.size === 1 && r.lanes.lasers.pat === 'zigzag';
+  });
+  check('mixer: a group or item cue beats a lane cue for its items, whatever their start order', ok.every(Boolean), ok.join());
 }
 
 // Model

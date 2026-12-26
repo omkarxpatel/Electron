@@ -20,10 +20,13 @@ export interface MixerDeps {
   capFlash: typeof capFlash;
   createFlashCap: typeof createFlashCap;
   createFlashGate: typeof createFlashGate;
+  /** The director's FIRE_WINDOW_S: how long a shot's fire is reported after it starts. */
+  fireWindowS: number;
 }
 
 export interface MixerState {
   deps: MixerDeps;
+  hitLanes: ReadonlySet<LaneId>;
   /** Every lane dark: what a You lane shows when nobody is playing it. */
   off: Lanes;
   out: Lanes;
@@ -115,19 +118,33 @@ export function resolveTarget(stage: Stage, t: CueTarget, lanes: readonly LaneIn
   const info = lanes.find((l) => l.id === t.lane);
   const out: string[] = [];
   if (!info) return out;
+  // Trimmed on both sides: a name typed with a trailing space is trimmed on reload, and a stored target must still match.
+  const group = t.kind === 'group' ? t.group.trim() : '';
   for (const it of stage.items) {
     if (!info.kinds.includes(it.kind)) continue;
-    if (t.kind === 'group' ? it.group === t.group : it.id === t.itemId) out.push(it.id);
+    if (t.kind === 'group' ? group !== '' && (it.group ?? '').trim() === group : it.id === t.itemId) out.push(it.id);
   }
   return out;
 }
 
 // ── Mixer ─────────
+/**
+ * Call on a track change and a stage change. The caps' `flashBeat` is in the
+ * old track's beats: left alone, a new track's beat restarts near 0 and every
+ * pad strobe stays dark until it passes the old track's last flash. The gate is
+ * wall-clock seconds and stays (D8 counts seconds, whatever the track).
+ * Item caps are dropped: they are keyed by the old stage's ids.
+ */
+export function resetMixer(s: MixerState): void {
+  s.laneCap.flashBeat = -Infinity;
+  s.itemCaps.clear();
+}
+
 export function createMixer(deps: MixerDeps): MixerState {
   const off = deps.resolveLanes([], 0, 120, false);
   const out: Lanes = { ...off }, overrides = new Map<string, LaneLook>();
   return {
-    deps, off, out, overrides, result: { lanes: out, overrides },
+    deps, hitLanes: new Set(deps.lanes.filter((l) => l.hit).map((l) => l.id)), off, out, overrides, result: { lanes: out, overrides },
     laneCap: deps.createFlashCap(), itemCaps: new Map(), gate: deps.createFlashGate(),
     live: [], sel: [], seen: new Set(), cuePool: [], looks: [], nCues: 0, nLooks: 0, subset: [],
     cacheCue: [], cacheLook: [],
@@ -207,8 +224,15 @@ export function stepMixer(s: MixerState, i: MixerInput): MixerOutput {
     if (dup < 0) live.push(c);
     else if (c.startBeat >= live[dup].startBeat) live[dup] = c;
   }
+  // A lane's look hands back at the next beat line (R46), but a shot's fire is
+  // reported for the director's fire window after it starts (R60), so a pad's
+  // plume is as long as the AI's. Only hit lanes read such a tail.
+  const windowBeats = s.deps.fireWindowS * i.bpm / 60;
   let n = 0;
-  for (let k = 0; k < live.length; k++) if (beat < handbackBeat(live[k].endBeat)) live[n++] = live[k];
+  for (let k = 0; k < live.length; k++) {
+    const c = live[k];
+    if (beat < handbackBeat(c.endBeat) || (c.shot && s.hitLanes.has(c.lane) && beat - c.startBeat <= windowBeats)) live[n++] = c;
+  }
   live.length = n;
 
   let touched = false;

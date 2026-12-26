@@ -9,7 +9,7 @@ export const CO2_COOLDOWN_BEATS = 32;
 /** A hit lane keeps showing its last shot for this long after the cue ends. */
 const HIT_TAIL_S = 2.5;
 /** Shots older than this are not reported. */
-const FIRE_WINDOW_S = 2.2;
+export const FIRE_WINDOW_S = 2.2;
 /** WCAG 2.3.1: at most 3 flashes a second, so the interval is at least 1/3 s. */
 const MAX_FLASHES_PER_S = 3;
 const MIN_FLASH_GAP_S = 1 / MAX_FLASHES_PER_S;

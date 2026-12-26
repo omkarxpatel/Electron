@@ -82,7 +82,7 @@ export function ItemFields({ item, room, onChange, onEnd, groups = [] }: ItemFie
           return (
             <label className="f" key={f.key}>
               <span>{f.label}</span>
-              <input type="text" id={id} list="p-group-list" maxLength={GROUP_MAX_CHARS} value={typeof v === 'string' ? v : ''} onChange={(e) => onChange(f.key, e.target.value, true)} onBlur={onEnd} />
+              <input type="text" id={id} list="p-group-list" maxLength={GROUP_MAX_CHARS} value={typeof v === 'string' ? v : ''} onChange={(e) => onChange(f.key, e.target.value, true)} onBlur={(e) => { const g = e.target.value.trim(); if (g !== e.target.value) onChange(f.key, g, false); onEnd(); }} />
               <datalist id="p-group-list">{groups.map((g) => <option key={g} value={g} />)}</datalist>
               <small className="hint">Name a group to light these together from a pad, like Truss left.</small>
             </label>
