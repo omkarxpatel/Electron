@@ -179,6 +179,53 @@ export interface ActiveCue {
   endBeat: number;
 }
 
+// ── Pads ─────────
+export type PadTrigger = 'tap' | 'hold' | 'toggle' | 'shot';
+export type Quantize = 'off' | 'beat' | 'bar';
+
+/** `key` is a KeyboardEvent.code, so Shift and Caps Lock never change what a key fires. */
+export interface PadCue {
+  id: string;
+  name: string;
+  color: string;
+  key: string | null;
+  target: CueTarget;
+  look: CueLook;
+  trigger: PadTrigger;
+  lengthBeats: number;
+  quantize: Quantize;
+}
+
+export interface PadBank {
+  name: string;
+  pads: PadCue[];
+}
+
+export interface PerformStore {
+  v: 1;
+  banks: PadBank[];
+  bank: number;
+  modes: LaneModes;
+  learn: boolean;
+}
+
+/** A take copies its cue (D14): editing a pad later never rewrites a recording. */
+export interface CueSnapshot {
+  padId: string | null;
+  name: string;
+  color: string;
+  target: CueTarget;
+  look: CueLook;
+}
+
+/** `on` and its `off` share `span`. */
+export interface PadEdge {
+  kind: 'on' | 'off' | 'shot';
+  span: string;
+  beat: number;
+  cue: CueSnapshot;
+}
+
 export interface Toggles {
   freeze: boolean;
   blinder: boolean;

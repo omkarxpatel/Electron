@@ -54,6 +54,7 @@ async function loadModules() {
       'src/stage/director.ts',
       'src/stage/fixtures.ts',
       'src/stage/mixer.ts',
+      'src/stage/perform.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -71,7 +72,8 @@ async function loadModules() {
   const director = await import(pathToFileURL(join(out, 'stage/director.js')).href);
   const fixtures = await import(pathToFileURL(join(out, 'stage/fixtures.js')).href);
   const mixer = await import(pathToFileURL(join(out, 'stage/mixer.js')).href);
-  return { model, palette, features, beatClock, sections, director, fixtures, mixer, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const perform = await import(pathToFileURL(join(out, 'stage/perform.js')).href);
+  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -81,7 +83,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, sections, director, fixtures, mixer, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -1695,6 +1697,151 @@ async function checkFeedClient() {
   }
 }
 await checkFeedClient();
+
+// ── Pads, banks, triggers and keys ─────────
+console.log('Perform');
+{
+  const P = perform;
+  const ids = LANES.map((l) => l.id);
+  const mk = (over = {}) => ({
+    id: 'p', name: 'P', color: '#ffffff', key: 'KeyQ', target: { kind: 'lane', lane: 'lasers' },
+    look: { pat: 'fan', pal: 'song', lvl: 1, content: 'fixture', speed: 1 },
+    trigger: 'tap', lengthBeats: 8, quantize: 'off', ...over,
+  });
+  const beats = (edges) => edges.map((e) => `${e.kind}@${e.beat}`).join();
+
+  check('perform: quantize', P.quantizeStart(10.05, 'beat') === 10 && P.quantizeStart(10.3, 'beat') === 11
+    && P.quantizeStart(12.1, 'bar') === 12 && P.quantizeStart(13, 'bar') === 16 && P.quantizeStart(16, 'bar') === 16
+    && P.quantizeStart(10.3, 'off') === 10.3);
+
+  {
+    const s = P.createLive();
+    const pad = mk({ trigger: 'tap', quantize: 'beat' });
+    const a = P.padDown(s, pad, 10.3, null, false);
+    const up = P.padUp(s, pad, 10.5);
+    const b = P.padDown(s, pad, 13.0, null, false);
+    check('perform: tap', beats(a) === 'on@11,off@19' && up.length === 0
+      && beats(b) === 'off@13,on@13,off@21' && b[0].span === a[0].span && b[1].span !== a[0].span
+      && P.liveCues(s).length === 2 && P.liveCues(s)[0].endBeat === 13, `${beats(a)} | ${beats(b)}`);
+  }
+  {
+    const s = P.createLive();
+    const pad = mk({ trigger: 'hold' });
+    const d = P.padDown(s, pad, 10.0, null, false);
+    const u = P.padUp(s, pad, 13.4);
+    const bar = mk({ id: 'q', trigger: 'hold', quantize: 'bar' });
+    const d2 = P.padDown(s, bar, 12.2, null, false);
+    const u2 = P.padUp(s, bar, 12.5);
+    check('perform: hold', beats(d) === 'on@10' && beats(u) === 'off@13.4' && u[0].span === d[0].span
+      && beats(d2) === 'on@16' && beats(u2) === 'off@16.5', `${beats(d)} ${beats(u)} ${beats(d2)} ${beats(u2)}`);
+  }
+  {
+    const s = P.createLive();
+    const pad = mk({ trigger: 'toggle', quantize: 'beat' });
+    const d = P.padDown(s, pad, 10, null, false);
+    const inf = P.liveCues(s)[0].endBeat === Infinity;
+    const u = P.padUp(s, pad, 11);
+    const d2 = P.padDown(s, pad, 20.3, null, false);
+    check('perform: toggle', beats(d) === 'on@10' && inf && u.length === 0 && beats(d2) === 'off@21'
+      && d2[0].span === d[0].span && P.liveCues(s)[0].endBeat === 21, beats(d2));
+  }
+  {
+    const s = P.createLive();
+    const pad = mk({ trigger: 'shot', target: { kind: 'lane', lane: 'co2' } });
+    const d = P.padDown(s, pad, 10, ['co2-1'], false);
+    const c = P.liveCues(s);
+    check('perform: shot', d.length === 1 && d[0].kind === 'shot' && c.length === 1 && c[0].shot === true
+      && c[0].endBeat === c[0].startBeat + 1 && c[0].itemIds[0] === 'co2-1' && c[0].source === 'live'
+      && P.padUp(s, pad, 10.2).length === 0);
+  }
+  {
+    const ok = ['tap', 'hold', 'toggle', 'shot'].every((trigger) => {
+      const s = P.createLive();
+      const pad = mk({ trigger });
+      const before = JSON.stringify(P.liveCues(s));
+      const r = P.padDown(s, pad, 10, null, true);
+      return r.length === 0 && JSON.stringify(P.liveCues(s)) === before;
+    });
+    check('perform: auto-repeat never fires a pad', ok);
+  }
+  {
+    const s = P.createLive();
+    const h = mk({ id: 'h', trigger: 'hold' });
+    const t = mk({ id: 't', trigger: 'toggle' });
+    P.padDown(s, h, 10, null, false);
+    P.padDown(s, t, 10, null, false);
+    const r = P.releaseAll(s, 10.2);
+    const cues = P.liveCues(s);
+    check('perform: releaseAll ends holds and keeps toggles', beats(r) === 'off@10.5' && r[0].cue.padId === 'h'
+      && cues.find((c) => c.padId === 'h').endBeat === 10.5 && cues.find((c) => c.padId === 't').endBeat === Infinity);
+  }
+  check('perform: keys',
+    P.RESERVED_CODES.every((c) => P.isReservedKey(c)) && !P.isReservedKey('KeyQ')
+    && P.keyLabel('KeyQ') === 'Q' && P.keyLabel('Digit1') === '1' && P.keyLabel('Numpad1') === 'Num 1' && P.keyLabel('F5') === 'F5');
+  {
+    const bankA = { name: 'A', pads: [mk({ id: 'a', key: 'KeyQ' }), mk({ id: 'b', key: 'KeyQ' }), mk({ id: 'c', key: 'KeyW' })] };
+    const bankB = { name: 'B', pads: [mk({ id: 'd', key: 'KeyQ' })] };
+    check('perform: keyConflicts stays inside the bank',
+      P.keyConflicts(bankA, 'KeyQ', 'a').map((p) => p.id).join() === 'b' && P.keyConflicts(bankB, 'KeyW', 'x').length === 0
+      && P.keyConflicts(bankB, 'KeyQ', 'd').length === 0);
+  }
+  check('perform: blocksPadKeys',
+    P.blocksPadKeys({ tagName: 'INPUT', type: 'text' }) && P.blocksPadKeys({ tagName: 'INPUT', type: 'range' })
+    && P.blocksPadKeys({ tagName: 'INPUT', type: 'checkbox' }) && P.blocksPadKeys({ tagName: 'TEXTAREA' })
+    && P.blocksPadKeys({ tagName: 'SELECT' }) && P.blocksPadKeys({ tagName: 'DIV', isContentEditable: true })
+    && !P.blocksPadKeys({ tagName: 'BUTTON' }) && !P.blocksPadKeys({ tagName: 'CANVAS' })
+    && !P.blocksPadKeys({ tagName: 'INPUT', type: 'button' }) && !P.blocksPadKeys(null));
+  {
+    const def = P.defaultPerform(ids);
+    const same = (v) => isDeepStrictEqual(P.sanitizePerform(v, ids).store, def);
+    const n = (v) => P.sanitizePerform(v, ids).notice;
+    check('perform: sanitize falls back to defaults',
+      [undefined, null, 'x', 42, { v: 2 }, { v: 1, banks: 'x' }].every(same)
+      && n(undefined) === null && n(null) === null && ['x', 42, { v: 2 }, { v: 1, banks: 'x' }].every((v) => typeof n(v) === 'string'));
+    const withPad = (over) => ({ ...def, banks: [{ name: 'A', pads: [{ ...mk(), ...over }] }] });
+    const pad0 = (over) => P.sanitizePerform(withPad(over), ids).store.banks[0].pads[0];
+    check('perform: sanitize repairs a pad',
+      pad0({ key: 'KeyB' }).key === null && pad0({ lengthBeats: -5 }).lengthBeats === 0.25
+      && pad0({ lengthBeats: 999 }).lengthBeats === 64
+      && pad0({ trigger: 'shot' }).trigger === 'tap'
+      && pad0({ trigger: 'shot', target: { kind: 'lane', lane: 'co2' } }).trigger === 'shot'
+      && pad0({ color: 'javascript:' }).color === P.LANE_COLORS.lasers
+      && pad0({ name: 'x'.repeat(99) }).name.length === 40
+      && P.sanitizePerform(withPad({ target: { kind: 'lane', lane: 'nope' } }), ids).store.banks[0].pads.length === 0
+      && typeof P.sanitizePerform(withPad({ target: { kind: 'lane', lane: 'nope' } }), ids).notice === 'string');
+    const big = { ...def, banks: Array.from({ length: 5 }, () => ({ name: 'x', pads: Array.from({ length: 20 }, (_, i) => mk({ id: `p${i}` })) })) };
+    const sb = P.sanitizePerform(big, ids).store;
+    check('perform: sanitize caps banks and pads', sb.banks.length === 4 && sb.banks.every((b) => b.pads.length === 16));
+    const sm = P.sanitizePerform({ ...def, modes: { lasers: 'you', beams: 'loud' }, bank: 9 }, ids).store;
+    check('perform: sanitize modes and bank', sm.modes.lasers === 'you' && sm.modes.beams === 'mix' && sm.modes.tubes === 'mix' && sm.bank === 0);
+  }
+  {
+    const s = P.createLive();
+    const pad = mk({ trigger: 'hold' });
+    P.padDown(s, pad, 10, null, false);
+    P.padUp(s, pad, 10.3);
+    const h = handbackBeat(10.5);
+    // The hold ends at max(10.3, 10.5) = 10.5; handback is 11.
+    P.pruneLive(s, h + 8 - 0.01);
+    const before = P.liveCues(s).length;
+    P.pruneLive(s, h + 8);
+    check('perform: handback agrees with the mixer', h === 11 && before === 1 && P.liveCues(s).length === 0, `${before} ${P.liveCues(s).length}`);
+    const s2 = P.createLive();
+    P.padDown(s2, mk({ trigger: 'toggle' }), 10, null, false);
+    P.pruneLive(s2, 1e6);
+    check('perform: pruneLive keeps an open toggle', P.liveCues(s2).length === 1);
+  }
+  {
+    const def = P.defaultPerform(ids);
+    const pads = P.BUILT_IN_PADS;
+    const keys = pads.map((p) => p.key);
+    check('perform: built-in pads',
+      pads.length === 16 && ids.every((id) => pads.some((p) => p.target.lane === id))
+      && keys.every((k) => !P.isReservedKey(k)) && new Set(keys).size === 16
+      && isDeepStrictEqual(P.sanitizePerform(def, ids).store, def) && P.sanitizePerform(def, ids).notice === null
+      && def.banks[0].pads !== pads && def.banks[1].pads.length === 0 && def.learn === true);
+  }
+}
 
 cleanup();
 
