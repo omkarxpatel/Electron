@@ -18,6 +18,15 @@ const FOLLOW_BACK_INSET_M = 1.5;
 const CEILING_GAP_M = 1;
 /** An outdoor stage's "ceiling" is 40 m up; a ball hung there is a speck nobody sees. */
 const MIRROR_MAX_HANG_M = 12;
+/**
+ * A front fill stands its box's depth back from the deck's front edge, and
+ * half its box's height above the deck: the 3D view centres the box on its
+ * height, so at the deck's own height half of it sank into the floor.
+ */
+const FRONT_FILL_INSET_M = 0.3;
+const FRONT_FILL_RISE_M = 0.15;
+/** A delay tower's box (scene/rig.ts DELAY_BOX_H_M), centred on its height: the whole box stays under the ceiling's gap. */
+const DELAY_TOWER_BOX_M = 0.8;
 /** The Add equipment names, so Find matches "moving heads" as well as "heads". */
 const KIND_NAMES: Record<string, string> = Object.fromEntries(ADD_GROUPS.flatMap(([, kinds]) => kinds));
 const NO_GROUP = 'No group';
@@ -82,6 +91,24 @@ function placeNew(stage: Stage, kind: ItemKind): StageItem {
   }
   // A tower through a club's 6.5 m ceiling reads as a broken model.
   if (kind === 'tower') it.h = clamp(Math.min(it.h ?? 0, r.h - CEILING_GAP_M), ...rangeOf(kind, 'h'));
+  // The sound kinds' DEF positions are a 48 m hall's too: a front fill floated
+  // in front of the festival's deck, and a delay tower's box stood 9 m up
+  // through the club's ceiling.
+  if (dk && kind === 'frontfill') {
+    it.x = dk.x;
+    it.z = dk.z + (dk.d ?? 0) / 2 - FRONT_FILL_INSET_M;
+    it.y = (dk.h ?? 0) + FRONT_FILL_RISE_M;
+  }
+  if (kind === 'delaytower') {
+    // Out in the crowd, a third of the way back through it, left of centre so
+    // a Mirror makes the pair; facing the back of the crowd (yaw 0, +z).
+    const cr = stage.items.find((i) => i.kind === 'crowd');
+    const front = cr ? cr.z - (cr.d ?? 0) / 2 : dk ? dk.z + (dk.d ?? 0) / 2 : r.z0, back = cr ? cr.z + (cr.d ?? 0) / 2 : r.z0 + r.d;
+    it.x = cr ? cr.x - (cr.w ?? 0) / 4 : -r.w / 4;
+    it.z = front + (back - front) / 3;
+    it.y = Math.min(it.y, r.h - CEILING_GAP_M - DELAY_TOWER_BOX_M / 2);
+    it.yaw = 0;
+  }
   it.y = clamp(it.y, 0, r.h);
   it.z = clamp(it.z, r.z0, r.z0 + r.d);
   it.x = clamp(it.x, -r.w / 2, r.w / 2);
