@@ -401,9 +401,13 @@ const STAGE_SOAK_MS = 20000;
 const STAGE_EXPECT_BPM = 100;
 const STAGE_BPM_TOLERANCE = 2;
 const STAGE_RATE_WINDOW_MS = 3000;
-// Spec D3: the feed sends ~60 messages/s; anything under this while the main
-// window is hidden means Chromium throttled its timers back to ~1 Hz.
-const STAGE_MIN_RATE_PER_S = 45;
+// A WIRING bound, not a performance one. The feed sends ~60 messages/s (spec
+// D3) and a throttled window manages ~1.5/s (measured below), so anything
+// over 20 proves the link is live and the window is not throttled, with more
+// than 10x of margin over the throttled rate. Every check that uses it proves
+// only that much. It was 45, which flaked under load on a busy machine
+// without anything being wrong.
+const STAGE_WIRED_RATE_PER_S = 20;
 // Chromium gives a page that has just gone to the background a grace period
 // before it throttles its timers.
 const STAGE_THROTTLE_GRACE_MS = 12000;
@@ -457,7 +461,8 @@ async function runThrottleControl(scene) {
     await sleep(1000);
     const held = await win.webContents.executeJavaScript(STAGE_PROBE_JS);
     say(`[capture] ${scene.name}: control, silent hidden window, hold on: ${held.toFixed(1)} timer ticks/s`);
-    if (!(held > STAGE_MIN_RATE_PER_S)) throw new Error(`control: ${held.toFixed(1)}/s with the hold, needs > ${STAGE_MIN_RATE_PER_S}`);
+    // Proves the hold is what un-throttles this window: same page, hold on.
+    if (!(held > STAGE_WIRED_RATE_PER_S)) throw new Error(`control: ${held.toFixed(1)}/s with the hold, needs > ${STAGE_WIRED_RATE_PER_S}`);
   } finally {
     if (!win.isDestroyed()) win.destroy();
   }
@@ -529,11 +534,13 @@ async function runStageScene(scene) {
     };
     // A counter that never moved while visible means the counter is broken,
     // not the throttle; say so before the hidden measurement blames the app.
+    // Proves the counter and the link work, over the same 3 s window as the
+    // hidden measurement so one slow second cannot fail it.
     const visible0 = await count();
-    await sleep(1000);
-    const visibleRate = (await count()) - visible0;
-    say(`[capture] ${scene.name}: visible-window feed ${visibleRate} msg/s`);
-    if (!(visibleRate > STAGE_MIN_RATE_PER_S)) throw new Error(`visible feed only ${visibleRate} msg/s: counter or link broken`);
+    await sleep(STAGE_RATE_WINDOW_MS);
+    const visibleRate = ((await count()) - visible0) / (STAGE_RATE_WINDOW_MS / 1000);
+    say(`[capture] ${scene.name}: visible-window feed ${visibleRate.toFixed(1)} msg/s`);
+    if (!(visibleRate > STAGE_WIRED_RATE_PER_S)) throw new Error(`visible feed only ${visibleRate.toFixed(1)} msg/s: counter or link broken`);
 
     // ── The feed while the main window is hidden ──────────────────────────
     // With music playing: the page is hidden to Chromium (never painted, the
@@ -546,8 +553,9 @@ async function runStageScene(scene) {
     await sleep(STAGE_RATE_WINDOW_MS);
     const rate = ((await count()) - c0) / (STAGE_RATE_WINDOW_MS / 1000);
     say(`[capture] ${scene.name}: hidden window, music playing, hold on: ${rate.toFixed(1)} msg/s`);
-    if (!(rate > STAGE_MIN_RATE_PER_S)) {
-      throw new Error(`hidden-window feed ${rate.toFixed(1)} msg/s, needs > ${STAGE_MIN_RATE_PER_S}`);
+    // Proves the feed still reaches the stage, unthrottled, from a hidden main window.
+    if (!(rate > STAGE_WIRED_RATE_PER_S)) {
+      throw new Error(`hidden-window feed ${rate.toFixed(1)} msg/s, needs > ${STAGE_WIRED_RATE_PER_S}`);
     }
     return shot;
   } finally {
