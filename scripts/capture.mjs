@@ -356,6 +356,17 @@ const SCENES = [
     ],
     settleMs: 900,
   },
+  {
+    // The Stage window fed by the real app (src/stage/, electron/stageWindow.ts),
+    // with a hidden-window rate assertion. See runStageScene in harness.cjs.
+    // `explicit`: it is never part of a default run, which writes into
+    // docs/media/ and would commit a photograph of a window nobody ships media
+    // for. Not in scripts/demos/manifest.mjs for the same reason.
+    name: 'stage',
+    stage: true, explicit: true,
+    width: 1440, height: 900,
+    capture: demo(),
+  },
 ];
 
 // ── Build ─────────────────────────────────────────────────────────────────
@@ -405,7 +416,7 @@ for (const page of ['index.html', 'notch.html']) {
 
 // ── Run ───────────────────────────────────────────────────────────────────
 
-const scenes = SCENES.filter((s) => !only || only.includes(s.name));
+const scenes = SCENES.filter((s) => (only ? only.includes(s.name) : !s.explicit));
 if (!scenes.length) {
   console.error(`no scenes matched --only ${only?.join(',')}`);
   process.exit(1);

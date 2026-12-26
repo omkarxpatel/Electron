@@ -13,7 +13,7 @@
  * Recording permission and can never catch anything else on screen.
  */
 
-const { app, BrowserWindow, ipcMain, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, MessageChannelMain, nativeImage, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -92,7 +92,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  scene failed — the two things a capture run exists to tell you. */
 const say = (msg) => process.stderr.write(`${msg}\n`);
 
-function makeWindow(width, height, visible = false, offscreen = false, pageScale = 1) {
+function makeWindow(width, height, visible = false, offscreen = false, pageScale = 1, throttled = false) {
   // Video renders at 1x, and the only lever that works is zoom. Offscreen
   // frames come at the display's scale (2x on Retina: 37 MB a frame at
   // 1920x1200, which no copy loop keeps up with), and
@@ -130,7 +130,10 @@ function makeWindow(width, height, visible = false, offscreen = false, pageScale
       sandbox: false,
       // The window is never visible, and an occluded/hidden renderer has its
       // rAF clamped to zero — which would capture a frozen visualiser.
-      backgroundThrottling: false,
+      // The stage scene is the one exception: it needs the main window to be
+      // throttle-able, so that it is the hold, not this default, that keeps
+      // its feed running while hidden.
+      backgroundThrottling: throttled,
     },
   });
   if (visible) {
@@ -377,6 +380,108 @@ async function shoot(win, name, scale) {
   return { name, file, width, height, bytes: fs.statSync(file).size };
 }
 
+
+// ── Stage scene ───────────────────────────────────────────────────────────
+// The VJ Stage fed by the real app: index.html as the source, stage.html as
+// the receiver, joined the way electron/stageWindow.ts joins them. That module
+// cannot run here (electron/main.ts would kill the dev instance), so its few
+// load-bearing lines are repeated below. Keep them in step with it.
+
+const STAGE_SECTIONS = ['Intro', 'Groove', 'Build', 'Drop', 'Breakdown'];
+const STAGE_SOAK_MS = 12000;
+const STAGE_RATE_WINDOW_MS = 3000;
+// Spec D3: the feed sends ~60 messages/s; anything under this while the main
+// window is hidden means Chromium throttled its timers back to ~1 Hz.
+const STAGE_MIN_RATE_PER_S = 45;
+
+// Counts every message the stage's port delivers without touching production
+// code: a listener added beside the app's own, on each port as it arrives.
+const STAGE_COUNTER_JS = `(() => {
+  window.__capStageMsgs = 0;
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || ev.data !== 'av:stage-port' || ev.ports.length !== 1) return;
+    ev.ports[0].addEventListener('message', () => { window.__capStageMsgs++; });
+  });
+})()`;
+
+async function runStageScene(scene) {
+  // Throttling left ON in makeWindow, so the hold below is what is tested.
+  const main = makeWindow(scene.width, scene.height, true, false, 1, true);
+  const stageWin = makeWindow(1280, 800, true);
+  try {
+    // Same as stageWindow.ts: a fresh pair on EVERY load of either window,
+    // because a MessagePort dies with the page that holds it.
+    let pair = null;
+    const link = () => {
+      if (main.isDestroyed() || stageWin.isDestroyed()) return;
+      if (pair) { pair.port1.close(); pair.port2.close(); }
+      pair = new MessageChannelMain();
+      main.webContents.postMessage('stage:port', null, [pair.port1]);
+      stageWin.webContents.postMessage('stage:port', null, [pair.port2]);
+    };
+    main.webContents.on('did-finish-load', link);
+    // The counter has to be in the page BEFORE the port arrives: dom-ready and
+    // did-finish-load land in the same millisecond, and an injected script
+    // loses that race, so the stage's link waits for it. (Measured: without
+    // this the counter read 0 forever while the HUD worked.)
+    let counterReady = Promise.resolve();
+    stageWin.webContents.on('dom-ready', () => {
+      counterReady = stageWin.webContents.executeJavaScript(STAGE_COUNTER_JS)
+        .catch((e) => say(`[capture] counter inject failed: ${e.message}`));
+    });
+    stageWin.webContents.on('did-finish-load', () => { void counterReady.then(link); });
+    // throttleHolds.ts: the feed's timers must not slow to 1 Hz when the main
+    // window is covered by the Stage it feeds. Without this line the rate
+    // assertion below would be measuring the harness, not the app.
+    main.webContents.setBackgroundThrottling(false);
+
+    await main.webContents.session.clearStorageData({ storages: ['localstorage'] });
+    const cap = Buffer.from(JSON.stringify(scene.capture || {})).toString('base64');
+    await main.loadFile(path.join(stageDir, 'index.html'), { query: { cap } });
+    if (!(await waitForApp(main))) throw new Error('app never became ready');
+    await stageWin.loadFile(path.join(stageDir, 'stage.html'));
+    await sleep(STAGE_SOAK_MS);
+
+    const hud = await stageWin.webContents.executeJavaScript(`(() => {
+      const h = document.querySelector('#hud');
+      return { text: h ? h.innerText : null, b: h && h.querySelector('b') ? h.querySelector('b').textContent : null };
+    })()`);
+    if (!hud || hud.text === null) throw new Error('stage HUD not found');
+    if (/^Waiting for music/.test(hud.b || '')) throw new Error(`HUD still waiting: ${JSON.stringify(hud.text)}`);
+    const bpm = /(\d+) BPM/.exec(hud.text);
+    if (!bpm || !(Number(bpm[1]) > 0)) throw new Error(`BPM is not a number: ${JSON.stringify(hud.text)}`);
+    if (!STAGE_SECTIONS.includes(hud.b)) throw new Error(`section "${hud.b}" is not one of ${STAGE_SECTIONS.join(', ')}`);
+    say(`[capture] ${scene.name}: HUD ${JSON.stringify(hud.text.replace(/\s+/g, ' '))} (section ${hud.b}, ${bpm[1]} BPM)`);
+
+    const shot = await shoot(stageWin, scene.name, scene.scale);
+    const count = () => stageWin.webContents.executeJavaScript('window.__capStageMsgs');
+    // A counter that never moved while visible means the counter is broken,
+    // not the throttle; say so before the hidden measurement blames the app.
+    const visible0 = await count();
+    await sleep(1000);
+    const visibleRate = (await count()) - visible0;
+    say(`[capture] ${scene.name}: visible-window feed ${visibleRate} msg/s`);
+    if (!(visibleRate > STAGE_MIN_RATE_PER_S)) throw new Error(`visible feed only ${visibleRate} msg/s: counter or link broken`);
+
+    // Hidden, not minimised: the same Chromium background throttling without
+    // flashing the Dock or landing a window on screen.
+    main.hide();
+    if (main.isVisible()) throw new Error('index window did not hide');
+    await sleep(1000);
+    const c0 = await count();
+    await sleep(STAGE_RATE_WINDOW_MS);
+    const c1 = await count();
+    const rate = (c1 - c0) / (STAGE_RATE_WINDOW_MS / 1000);
+    say(`[capture] ${scene.name}: hidden-window feed ${rate.toFixed(1)} msg/s (${c1 - c0} in ${STAGE_RATE_WINDOW_MS} ms)`);
+    if (!(rate > STAGE_MIN_RATE_PER_S)) {
+      throw new Error(`hidden-window feed ${rate.toFixed(1)} msg/s, needs > ${STAGE_MIN_RATE_PER_S}`);
+    }
+    return shot;
+  } finally {
+    for (const w of [main, stageWin]) if (!w.isDestroyed()) w.destroy();
+  }
+}
+
 // ── Run ───────────────────────────────────────────────────────────────────
 
 app.whenReady().then(async () => {
@@ -387,6 +492,12 @@ app.whenReady().then(async () => {
    // Per-scene isolation: one broken scene must not cost the whole run.
    let win = null;
    try {
+    if (scene.stage) {
+      results.push(await runStageScene(scene));
+      say(`[capture] ${scene.name}: ok`);
+      await sleep(120);
+      continue;
+    }
     win = makeWindow(scene.width, scene.height, !!scene.clip, !!scene.video, scene.video?.pageScale);
     const page = scene.page === 'notch' ? 'notch.html' : 'index.html';
     // Each scene starts from empty storage so a previous scene's seeded
