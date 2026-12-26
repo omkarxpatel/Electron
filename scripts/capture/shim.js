@@ -162,9 +162,20 @@
 
   const md = navigator.mediaDevices;
   md.enumerateDevices = async () => devices;
-  md.getUserMedia = async () => synthStream();
+  // One-shot failure for the routing pill's error face (check-pill-error): the
+  // real failure needs a device that refuses to open, which no capture run has.
+  // Armed by __cap.failNextCapture(), spent by whichever API is asked first.
+  let failNext = false;
+  const open = async () => {
+    if (failNext) {
+      failNext = false;
+      throw new Error('Could not start audio source');
+    }
+    return synthStream();
+  };
+  md.getUserMedia = open;
   // System Audio mode lands here; same stream, so the button works too.
-  md.getDisplayMedia = async () => synthStream();
+  md.getDisplayMedia = open;
 
   // ── Test hooks ──────────────────────────────────────────────────────────
   window.__cap = {
@@ -173,6 +184,26 @@
       const el = document.querySelector(sel);
       if (!el) return false;
       el.click();
+      return true;
+    },
+    /** Click once the element exists. The strip's buttons only mount after the
+     *  audio graph has an analyser, which is later than the page's first
+     *  paint: a plain click() at prepare time found nothing and the scene
+     *  photographed the normal layout. */
+    async clickWhenReady(sel, timeoutMs = 8000) {
+      const t0 = Date.now();
+      while (Date.now() - t0 < timeoutMs) {
+        const el = document.querySelector(sel);
+        if (el) {
+          el.click();
+          return true;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return false;
+    },
+    failNextCapture() {
+      failNext = true;
       return true;
     },
     clickText(sel, text) {

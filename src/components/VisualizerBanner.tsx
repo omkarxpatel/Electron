@@ -37,11 +37,15 @@ interface Props {
    *  Settings and Exit chips are siblings, not children. This component owns
    *  WHEN it is set, because it owns the pointer events that decide. */
   onCursorIdleChange: Dispatch<SetStateAction<boolean>>;
+  /** Tune: open Settings at Visuals. */
+  onTune: () => void;
+  /** Expand: enter visuals-only, the same way the Visuals card does. */
+  onExpand: () => void;
 }
 
 export const VisualizerBanner = memo(VisualizerBannerImpl);
 
-function VisualizerBannerImpl({ analyser, analyserL, analyserR, settings, active, paletteOverride, quality, onCursorIdleChange }: Props) {
+function VisualizerBannerImpl({ analyser, analyserL, analyserR, settings, active, paletteOverride, quality, onCursorIdleChange, onTune, onExpand }: Props) {
   const timerRef = useRef<number | null>(null);
 
   const clearTimer = useCallback(() => {
@@ -111,6 +115,18 @@ function VisualizerBannerImpl({ analyser, analyserL, analyserR, settings, active
         paletteOverride={paletteOverride}
         quality={quality}
       />
+      {/* Shown on hover and focus-within, hidden with the cursor-idle flag
+          (see .viz-banner-actions in App.css). They stay in the tab order
+          while faded so a keyboard user can still reach them: a control that
+          only exists under the mouse is not reachable at all. */}
+      <div className="viz-banner-actions">
+        <button type="button" className="viz-banner-btn" aria-label="Tune visuals" title="Tune the visuals in Settings" onClick={onTune}>
+          Tune
+        </button>
+        <button type="button" className="viz-banner-btn" aria-label="Visuals only" title="Visuals only" onClick={onExpand}>
+          Expand
+        </button>
+      </div>
     </div>
   );
 }

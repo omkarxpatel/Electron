@@ -181,6 +181,64 @@
   cursor: none;
 }
 
+/* Tune and Expand. Over the visuals, so they stay quiet until the pointer or
+   keyboard focus is in the strip, and go again with the cursor-idle flag. A
+   faded button keeps its tab stop (opacity, not display), and focus-within
+   brings it back as soon as it is reached. Immersive mode IS the expanded
+   strip, and has its own chips. */
+.viz-banner-actions {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.viz-banner:hover .viz-banner-actions,
+.viz-banner:focus-within .viz-banner-actions {
+  opacity: 1;
+}
+
+.app[data-cursor-idle='true'] .viz-banner:not(:focus-within) .viz-banner-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app[data-immersive='true'] .viz-banner-actions {
+  display: none;
+}
+
+.viz-banner-btn {
+  padding: 4px 10px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 160ms ease, background 160ms ease, border-color 160ms ease;
+}
+
+.viz-banner-btn:hover {
+  color: #fff;
+  background: var(--accent-soft-bg, rgba(0, 0, 0, 0.72));
+  border-color: var(--accent-border, rgba(255, 255, 255, 0.3));
+}
+
+.viz-banner-btn:focus-visible {
+  outline: 2px solid var(--accent, #1db954);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viz-banner-btn {
+    transition: none;
+  }
+}
+
 .viz-banner canvas {
   width: 100%;
   height: 100%;

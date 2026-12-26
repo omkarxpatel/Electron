@@ -78,6 +78,9 @@ export const TOUR = [
   {
     caption: 'Full-screen visuals, with the lyrics',
     actions: [
+      // Tune and Expand are on the strip and show only while the pointer is in it.
+      { do: 'move', target: '.viz-banner', ms: 700 },
+      { do: 'wait', ms: 400 },
       { do: 'click', target: '[aria-label="Visuals only"]' },
       { do: 'park', x: 0.8, y: 0.85 },
       { do: 'wait', ms: 4200 },
@@ -88,9 +91,9 @@ export const TOUR = [
   {
     caption: 'The AI DJ picks what plays next',
     actions: [
-      { do: 'click', target: '[aria-label="Open Spotify library"]' },
-      { do: 'wait', ms: 900 },
-      { do: 'click', target: '[aria-label="Open DJ suggestions"]' },
+      { do: 'click', target: '[aria-label="Tools"]' },
+      { do: 'wait', ms: 700 },
+      { do: 'click', target: '[data-tool="dj"]' },
       { do: 'park', x: 0.5, y: 0.8 },
       { do: 'wait', ms: 3800 },
     ],

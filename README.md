@@ -63,7 +63,7 @@ The manual tools are all still there:
 
 <img alt="The expanded DJ view: Rendezvous playing with three by Cult Member up next and a fit score of 64, the AI DJ speaking its line, a live plot of the AI's EQ over the music, and the reasons for the pick on the right" src="docs/media/dj-stage.jpg" />
 
-Open the DJ view from the library panel and turn on **Auto DJ**. Point it at a playlist or a folder, and:
+Open **Tools** in the top bar (or press `Cmd+2`), choose **DJ**, and turn on **Auto DJ**. Point it at a playlist or a folder, and:
 
 - **It picks.** About 20 seconds into each song it ranks what could play next against what's playing: key counts 40%, tempo 40% and energy 20%. It shows its pick with the reasons in plain words: *"Not a clean match, but 11A, same key, and a big step, 18 BPM up."*
 - **It waits for you.** Half a minute before the end it hands the song to Spotify. Until then you can swap it or pick one of the runners-up. It never repeats a song in a session.
@@ -83,7 +83,7 @@ A few more things about how it works:
 - **It learns by listening.** Spotify stopped publishing key and tempo in 2024, so the app measures them itself as songs play, and every list says how many of its songs it has heard. **Learn playlists** plays a short, muted slice of each song in the playlists you choose, so the DJ knows them ahead of time. Those plays show up in your Spotify listening history.
 - **Your queue comes first.** Songs you queue go into the app's own **Up Next**, which you can reorder and edit, because Spotify's queue can only be added to. Each song reaches Spotify just before it plays, and skipping keeps to your list. Auto DJ picks again once Up Next is empty.
 - **The key wheel** places the playing song, the pick and the runners-up on the Camelot wheel, so you can see why one fits and another doesn't. Click one to choose it.
-- **Expand** the DJ view to fill the window, with the player controls inside it and the visualizer along the bottom. `Esc` brings it back.
+- **The DJ has its own screen** under the top bar, with the player controls inside it and the visualizer along the bottom. `Esc` or **Tools → Listen** goes back.
 - **What the AI is doing** is drawn live under the two songs: AI Enhance's EQ over the music's spectrum, the stereo width and exciter, and the filter, echo and voice dip during a changeover.
 
 ### Visuals
@@ -112,7 +112,7 @@ Move the pointer to your MacBook's notch and a panel drops down with the artwork
 
 ### Stems
 
-Press **Stems** in the top bar and the song splits into drums, bass, vocals and everything else as it plays. Each part gets a level slider, solo and mute, a lane that scrolls with the music and its own layer in one spectrum. Beside the spectrum, one stage shows all the parts together as clouds of dots, placed across by stereo position and up from low sounds at the bottom to high at the top, and spread as wide as each part sounds. **Esc** or **Exit stems** brings the normal sound straight back.
+Open **Tools** and choose **Stems** (or press `Cmd+3`) and the song splits into drums, bass, vocals and everything else as it plays. Each part gets a level slider, solo and mute, a lane that scrolls with the music and its own layer in one spectrum. Beside the spectrum, one stage shows all the parts together as clouds of dots, placed across by stereo position and up from low sounds at the bottom to high at the top, and spread as wide as each part sounds. **Esc**, or **Tools → Listen**, brings the normal sound straight back.
 
 - **It runs on your Mac.** The separation is HT-Demucs, Meta's open-source model, run through Core ML. The first time you open Stems, the app downloads the model: 287 MB, once. After that it needs about 850 MB of disk, the model plus the cache macOS builds the first time it loads it. Nothing about the music leaves your Mac.
 - **The sound runs a few seconds late.** Separating needs a few seconds of music in hand, so while Stems is open you hear everything that far behind Spotify. Lyrics, the progress bar, the artwork and the title follow what you hear. Play, pause and skip still reach Spotify straight away; you hear them a few seconds later.
@@ -185,11 +185,11 @@ Or use the installer from [existential.audio/blackhole](https://existential.audi
 
 1. **Restart your Mac once** so it picks up the driver.
 2. Set **System Settings → Sound → Output** to **BlackHole 2ch**. Your Mac goes silent; that's expected.
-3. In the app's top bar:
+3. In the routing pill in the top bar:
    - **Audio source:** BlackHole 2ch. It's picked for you if it's installed.
    - **Output device:** your real speakers or headphones. Never BlackHole.
 
-**No BlackHole?** The **System Audio** button in the top bar captures through macOS ScreenCaptureKit instead, after asking for Screen Recording permission. The visuals work, but Live mode tends to feed back. Install BlackHole if you want the EQ and the DJ's mixing to reach your ears.
+**No BlackHole?** The **System Audio** button in the routing pill captures through macOS ScreenCaptureKit instead, after asking for Screen Recording permission. The visuals work, but Live mode tends to feed back. Install BlackHole if you want the EQ and the DJ's mixing to reach your ears.
 
 ### 3. Spotify Client ID
 
@@ -273,7 +273,7 @@ Still stuck? [Open an issue](https://github.com/omkarxpatel/Electron/issues) wit
 |---|---|
 | `Space` | Play / pause |
 | `←` / `→` | Previous / next song. Back restarts the song if you're a few seconds in; press it twice to go back. |
-| `Esc` | Leave the Stems screen, shrink the expanded DJ view, or clear an EQ band selection |
+| `Esc` | Leave the Stems screen or the DJ screen, or clear an EQ band selection |
 | `Cmd+Shift+P` | Performance overlay |
 | Click a band's frequency label | Add it to a multi-band selection |
 | Drag across band labels | Range-select bands |

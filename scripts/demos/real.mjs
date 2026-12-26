@@ -200,11 +200,10 @@ try {
       el.click();
       return true;
     })()`);
-    if (!(await click('[aria-label="Open Spotify library"]'))) throw new Error('library button not found');
-    await sleep(900);
-    if (!(await click('[aria-label="Open DJ suggestions"]'))) throw new Error('DJ button not found');
-    await sleep(900);
-    await click('button', 'Expand');
+    // The DJ is a space reached from Tools, and already full size.
+    if (!(await click('[aria-label="Tools"]'))) throw new Error('Tools button not found');
+    await sleep(700);
+    if (!(await click('[data-tool="dj"]'))) throw new Error('DJ card not found');
     await sleep(2500);
   }
 

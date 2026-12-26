@@ -124,7 +124,7 @@ const SCENES = [
     // `immersive` is deliberately never persisted as true — booting into a
     // chrome-less window with no visible way out is a trap — so it has to be
     // toggled through the UI like a user would.
-    prepare: `window.__cap.click('[aria-label="Visuals only"]')`,
+    prepare: `window.__cap.clickWhenReady('[aria-label="Visuals only"]')`,
     settleMs: 4000,
   },
   {
@@ -136,7 +136,7 @@ const SCENES = [
     // particles across 2560x1424 — the clip was smooth-speed but choppy.
     width: 820, height: 512,
     capture: { settings: { waveformStyle: 'particles', palette: 'aurora', glow: 0.65, sensitivity: 0.9 } },
-    prepare: `window.__cap.click('[aria-label="Visuals only"]')`,
+    prepare: `window.__cap.clickWhenReady('[aria-label="Visuals only"]')`,
     settleMs: 3500,
     clip: { seconds: 6, fps: 30, bitrate: 1_700_000 },
   },
@@ -224,6 +224,56 @@ const SCENES = [
     capture: { settings: { waveformStyle: 'bars', palette: 'aurora' }, playlistId: 'pl1' },
     prepare: `window.__cap.nav({ kind: 'album', albumId: 'alb0' })`,
     settleMs: 2600,
+  },
+  // ── Check scenes ───────────────────────────────────────────────────────
+  // Run with --out for looking at a state, never for docs/media/: none of
+  // these is in scripts/demos/manifest.mjs, so nothing flags them stale.
+  {
+    name: 'check-tools',
+    width: 1440, height: 900,
+    capture: demo(),
+    prepare: `window.__cap.click('[aria-label="Tools"]')`,
+    settleMs: 2500,
+  },
+  {
+    name: 'check-settings-visuals',
+    width: 1440, height: 900,
+    capture: demo(),
+    // Tune is the strip's own button: it is in the DOM while faded, so a
+    // click needs no hover first.
+    prepare: `window.__cap.clickWhenReady('.viz-banner-btn[aria-label="Tune visuals"]')`,
+    settleMs: 2500,
+  },
+  {
+    name: 'check-settings-about',
+    width: 1440, height: 900,
+    capture: demo(),
+    prepare: `window.__cap.click('[aria-label="Settings"]'),
+              new Promise((r) => setTimeout(() => r(window.__cap.clickText('button', 'About')), 700))`,
+    settleMs: 2500,
+  },
+  {
+    name: 'check-dj-space',
+    width: 1440, height: 900,
+    capture: demo(),
+    prepare: `window.__cap.click('[aria-label="Tools"]'),
+              new Promise((r) => setTimeout(() => r(window.__cap.click('[data-tool="dj"]')), 700))`,
+    settleMs: 3000,
+  },
+  {
+    // The capture error has to read on the pill face without opening its
+    // popover. The failure is armed in the shim, then System Audio is asked
+    // for from inside the popover, which is closed again afterwards.
+    name: 'check-pill-error',
+    width: 1440, height: 900,
+    capture: demo(),
+    prepare: `window.__cap.failNextCapture(),
+              window.__cap.click('.rp-pill'),
+              new Promise((r) => setTimeout(() => {
+                window.__cap.click('.audio-source-selector .source-btn.primary');
+                setTimeout(() => r(window.__cap.click('.rp-pill')), 900);
+              }, 500))`,
+    settleMs: 2000,
   },
   {
     name: 'notch-expanded',

@@ -8,6 +8,15 @@ concrete — a few lines, no internals. `scripts/release-notes.mjs` extracts
 them; the release workflow fails early if the version being tagged has no
 section here.
 
+## 1.7.0 (prompt)
+
+- One Tools button in the top bar now opens every tool: Listen, DJ, Stems and Visuals only. Press Cmd+K to search tools and settings together, or Cmd+1 to Cmd+4 to jump straight to a tool. The DJ is now a screen of its own under the top bar instead of a panel inside the library.
+- Your input and output devices are one pill in the top bar. A capture error, a busy device or a disconnected one shows on the pill itself, without opening it.
+- Settings is a sheet with categories, and every setting says what it does. Reset to defaults is in About.
+- Tune and Expand sit on the visualizer strip when you point at it: Tune opens Settings at Visuals, Expand goes to visuals only.
+- Tools you don't use can be hidden in Settings, Launcher. Listen and Visuals only always stay.
+- Stems no longer has an Exit stems button: press Esc, or choose Listen in Tools.
+
 ## 1.6.5 (prompt)
 
 - On the Stems screen, turning your Mac's volume down is now heard straight away, and the lanes, meters, spectrum and stage hold still when you change it. Before, every change was heard 3 to 4 seconds late, the same delay as the Stems sound, and then the screen jumped the opposite way. Turning it up still takes those few seconds, so the music already on its way can never come out louder than you set it.

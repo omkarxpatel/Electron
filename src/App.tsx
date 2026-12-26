@@ -754,6 +754,15 @@ function AppContent() {
   const handleTogglePanel = useCallback((): void => {
     setPanelOpen((v) => !v);
   }, []);
+  // Tune and the immersive Settings chip both land on Visuals with nothing
+  // highlighted: they are about the picture, not a searched-for row.
+  const handleTuneVisuals = useCallback((): void => {
+    setSettingsCategory('visuals');
+    setPanelOpen(true);
+  }, []);
+  const handleExpandVisuals = useCallback((): void => {
+    handlePickTool('visuals');
+  }, [handlePickTool]);
   const handleTogglePlaythrough = useCallback((): void => {
     setPlaythrough((v) => !v);
   }, []);
@@ -940,6 +949,8 @@ function AppContent() {
           paletteOverride={albumPalette}
           quality={visualizerKnobs}
           onCursorIdleChange={setCursorIdle}
+          onTune={handleTuneVisuals}
+          onExpand={handleExpandVisuals}
         />
         </SectionBoundary>
       )}
@@ -995,7 +1006,7 @@ function AppContent() {
         <div className="immersive-controls">
           <button
             className="immersive-chip"
-            onClick={handleTogglePanel}
+            onClick={() => (panelOpen ? handleTogglePanel() : handleTuneVisuals())}
             aria-pressed={panelOpen}
             title="Visual settings"
           >
