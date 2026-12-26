@@ -1145,6 +1145,7 @@ class FakeContents {
   send(ch, p) { this.sent.push([ch, p]); }
   postMessage(ch, msg, ports) { this.posts.push([ch, ports]); }
   setWindowOpenHandler() {}
+  getURL() { return 'file:///app/dist/stage.html'; }
   setBackgroundThrottling(v) { this.throttling.push(v); }
   isDestroyed() { return this.destroyed; }
 }
@@ -1167,7 +1168,9 @@ class FakeWindow {
   isMinimized() { return false; }
   restore() {}
   isDestroyed() { return this.destroyed; }
-  getBounds() { return this.opts && this.opts.x !== undefined ? { x: this.opts.x, y: this.opts.y, width: this.opts.width, height: this.opts.height } : { x: 100, y: 100, width: 1280, height: 800 }; }
+  // In Output mode (fullscreen) getBounds is the whole screen; getNormalBounds is the window it came from.
+  getNormalBounds() { return this.opts && this.opts.x !== undefined ? { x: this.opts.x, y: this.opts.y, width: this.opts.width, height: this.opts.height } : { x: 100, y: 100, width: 1280, height: 800 }; }
+  getBounds() { return this.fullscreen ? { ...DISPLAY.bounds } : this.getNormalBounds(); }
   loadURL() { return Promise.resolve(); }
   loadFile() { return Promise.resolve(); }
   close() { this.emit('close'); this.destroyed = true; this.emit('closed'); }
@@ -1226,6 +1229,18 @@ const last = (a) => a[a.length - 1];
     await sleep();
     ok('it is shown on ready-to-show, not before', stage.shown === 1 && stage.opts.show === false);
 
+    // A file or link dropped on the Stage navigates it; a remote page there
+    // would get the full preload api. A reload of its own page must still go
+    // through: Electron emits will-navigate for location.reload() too.
+    const nav = (url) => {
+      const e = { prevented: false, preventDefault() { this.prevented = true; } };
+      stage.webContents.emit('will-navigate', e, url);
+      return e.prevented;
+    };
+    ok('a remote page is refused', (stage.webContents.listeners['will-navigate'] || []).length > 0 && nav('https://example.com/'));
+    ok('a dropped local file is refused', nav('file:///Users/someone/Downloads/dropped.html'));
+    ok('a reload of the stage page itself goes through', !nav(stage.webContents.getURL()));
+
     m.openStageWindow();
     ok('a second open creates no second window', T.created.length === 2);
     ok('and focuses the first', stage.focused === 1, String(stage.focused));
@@ -1265,7 +1280,11 @@ const last = (a) => a[a.length - 1];
     const second = T.created[2];
     ok('reopening after close makes a new window', !!second && T.created.length === 3);
     ok('it comes back at the bounds saved on close', second.opts.x === 116 && second.opts.y === 107, JSON.stringify([second.opts.x, second.opts.y]));
+    // Closed in Output mode: the screen-sized fullscreen bounds must not be what reopens.
+    second.fullscreen = true;
     second.close();
+    const saved = JSON.parse(fs.readFileSync(${JSON.stringify(join(userData, 'stage-window.json'))}, 'utf8'));
+    ok('closing in Output mode saves the window, not the screen', saved.x === 116 && saved.y === 107 && saved.width === 1280 && saved.height === 800, JSON.stringify(saved));
     ok('closing with only the stage holding restores throttling', last(main.webContents.throttling) === true && m.throttleHolders(main.webContents).length === 0);
 
     // ── destroyed webContents
@@ -1321,9 +1340,11 @@ async function checkFeedClient() {
       { stdio: 'pipe' },
     );
     const listeners = [];
+    const closedHandlers = [];
     const win = {
       addEventListener: (t, f) => { if (t === 'message') listeners.push(f); },
       removeEventListener: () => {},
+      api: { stage: { onClosed: (h) => { closedHandlers.push(h); return () => {}; } } },
     };
     globalThis.window = win;
     const { createRequire } = await import('node:module');
@@ -1346,6 +1367,18 @@ async function checkFeedClient() {
     off();
     post('av:stage-port', [port()]);
     check('unsubscribing stops callbacks but keeps the listener', got.length === 2 && listeners.length === 1);
+
+    // The Stage closing kills the port's far end. Still held, it would be
+    // handed to the next subscriber (a dev HMR remount of useStageFeed),
+    // which starts a 60 Hz timer posting into nothing.
+    const p3 = port();
+    post('av:stage-port', [p3]);
+    closedHandlers.forEach((h) => h());
+    const late = [];
+    const offLate = feed.onFeedPort((p) => late.push(p));
+    check('after stage:closed the held port is closed and no later subscriber is handed it',
+      closedHandlers.length === 1 && p3.closed && late.length === 0, `${closedHandlers.length} handler(s), closed ${p3.closed}, handed ${late.length}`);
+    offLate();
     delete globalThis.window;
   } catch (err) {
     check('the feed client check ran', false, String((err && (err.stderr || err.message)) || err).slice(0, 600));

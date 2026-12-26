@@ -146,10 +146,19 @@ export function openStageWindow(): void {
 
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // A file or link dropped on the Stage navigates it away, and a remote page
+  // there would run with the full preload api. Only a reload of its own page
+  // goes through: Electron 33 emits will-navigate for location.reload() too
+  // (measured), and the error panel's Reload and Vite's full reload use it.
+  win.webContents.on('will-navigate', (e, url) => {
+    if (url !== win.webContents.getURL()) e.preventDefault();
+  });
   win.webContents.on('did-finish-load', link);
 
   win.on('close', () => {
-    if (!win.isDestroyed()) saveBounds(win.getBounds());
+    // Normal bounds: closed in Output mode, getBounds is the whole screen, and
+    // the next open would be a screen-sized window that is not fullscreen.
+    if (!win.isDestroyed()) saveBounds(win.getNormalBounds());
   });
   win.on('closed', () => {
     if (stage === win) stage = null;

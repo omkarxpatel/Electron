@@ -5,13 +5,33 @@ interface State {
   message: string | null;
 }
 
+/** What the panel's second button clears before it reloads, and how it says so. */
+export interface BoundaryReset {
+  keys: readonly string[];
+  label: string;
+  note: string;
+}
+
+const APPEARANCE_RESET: BoundaryReset = {
+  // Both keys state/settings.ts reads: the current one and the legacy blob
+  // it migrates from. Clearing only the current one would let load() fall
+  // straight back to the legacy value and re-throw.
+  keys: ['av.settings.v3', 'av.settings.v2'],
+  label: 'Reset appearance & reload',
+  note: 'Reset clears saved appearance settings only. Your EQ curves, Spotify sign-in and track memory are left alone.',
+};
+
 /**
  * Root error boundary. Catches render-phase exceptions anywhere in the tree
  * and shows a recovery panel instead of leaving the user staring at a white
  * window. Errors are logged to the renderer console; in production they'd
  * also go to a crash reporter (Phase 3).
+ *
+ * `reset` names what the second button clears; it defaults to the main
+ * window's appearance keys. Every window shares one origin, so a window whose
+ * stored state is not the main window's (the Stage) must pass its own.
  */
-export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
+export class ErrorBoundary extends Component<{ children: ReactNode; reset?: BoundaryReset }, State> {
   state: State = { hasError: false, message: null };
 
   static getDerivedStateFromError(error: Error): State {
@@ -24,6 +44,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
 
   render(): ReactNode {
     if (!this.state.hasError) return this.props.children;
+    const reset = this.props.reset ?? APPEARANCE_RESET;
     return (
       <div
         style={{
@@ -62,7 +83,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
           </button>
           <button
             type="button"
-            onClick={resetVisualSettings}
+            onClick={() => resetAndReload(reset.keys)}
             style={{
               padding: '10px 18px',
               background: 'transparent',
@@ -73,12 +94,11 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
               cursor: 'pointer',
             }}
           >
-            Reset appearance &amp; reload
+            {reset.label}
           </button>
         </div>
         <p style={{ color: 'rgba(255,255,255,0.35)', fontSize: 11, marginTop: 14, maxWidth: 420 }}>
-          Reset clears saved appearance settings only. Your EQ curves, Spotify sign-in and
-          track memory are left alone.
+          {reset.note}
         </p>
       </div>
     );
@@ -99,16 +119,14 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
  * will land here too, and because a user in a loop needs a button, not a
  * release.
  *
- * Deliberately narrow: appearance keys only. Clearing everything would take
+ * Deliberately narrow: only the keys it is given, by default the appearance
+ * keys. Clearing everything would take
  * the Spotify refresh token with it, so recovering from a bad gradient would
  * cost a re-authentication — and this runs at the exact moment someone is
  * least able to judge the trade.
  */
-function resetVisualSettings(): void {
-  // Both keys state/settings.ts reads: the current one and the legacy blob
-  // it migrates from. Clearing only the current one would let load() fall
-  // straight back to the legacy value and re-throw.
-  for (const key of ['av.settings.v3', 'av.settings.v2']) {
+function resetAndReload(keys: readonly string[]): void {
+  for (const key of keys) {
     try {
       localStorage.removeItem(key);
     } catch {

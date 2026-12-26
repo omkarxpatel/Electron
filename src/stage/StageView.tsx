@@ -10,6 +10,10 @@ const NO_OUTPUTS: readonly ShowOutput[] = [];
 const ZONE_INTERVAL_MS = 250;
 const ARROW_LOOK_PX = 12;
 const WAITING_COPY = 'Waiting for music. Play something in Audio Visualizer.';
+/** Inputs that take no letters, so B, X and F still belong to the show while one has focus. */
+const NON_TEXT_INPUT_TYPES = new Set([
+  'range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image',
+]);
 /** The mockup's section names (SECT, L441). */
 const SECTION_NAMES: Record<SectionId | 'idle', string> = {
   idle: 'Idle', intro: 'Intro', groove: 'Groove', build: 'Build', drop: 'Drop', break: 'Breakdown',
@@ -26,6 +30,19 @@ export interface StageViewProps {
   onView: (id: ViewId) => void;
   /** The builder panel. It is dropped in Output mode, which keeps only the canvas. */
   side?: (output: boolean) => ReactNode;
+}
+
+/**
+ * Where a letter key is typing, not playing: src/App.tsx's isTextEntry, plus
+ * <select>, whose type-ahead picks an option by its first letter. Without
+ * it, typing a name with a B, X or F in the builder fired the blinder, blacked
+ * out the rig or threw the window into Output mode.
+ */
+function isTextEntry(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  return target instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(target.type);
 }
 
 function zoneLine(stage: Stage, scene: StageScene): { text: string; ok: boolean } {
@@ -91,7 +108,7 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
         else if (k === 'x') onToggles({ blackout: false });
         return;
       }
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || isTextEntry(e.target)) return;
       if (k === 'b') onToggles({ blinder: true });
       else if (k === 'x') onToggles({ blackout: true });
       else if (k === 'f') toggleOutput();

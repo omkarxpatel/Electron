@@ -25,6 +25,14 @@ window.addEventListener('message', (ev: MessageEvent) => {
   for (const cb of [...subscribers]) cb(held);
 });
 
+// The Stage closing kills the port's far end. Still held, it would be handed
+// to the next subscriber (a dev HMR remount of useStageFeed), which starts a
+// 60 Hz timer posting into nothing. Only the main window ever hears this.
+window.api?.stage?.onClosed(() => {
+  held?.close();
+  held = null;
+});
+
 export function onFeedPort(cb: (port: MessagePort) => void): () => void {
   subscribers.add(cb);
   if (held !== null) cb(held);
