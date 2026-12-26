@@ -87,7 +87,7 @@ export function RecordBar({ show, songs, mode, onMode, onRecord }: RecordBarProp
       {show.takeBlocked === 'version' && (
         <p className="hint warn" id="take-blocked">Your take was recorded on a different version of this song, so it isn't playing.</p>
       )}
-      <p className="hint">Delete take removes the chosen take from this song. Pads it is playing have a ring around them.</p>
+      <p className="hint">Delete take removes the chosen take from this song. Pads it is playing have a ring around them. A dashed ring means an AI cue in the take is lighting that pad's kind of light.</p>
     </div>
   );
 }

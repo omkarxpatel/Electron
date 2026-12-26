@@ -200,7 +200,7 @@ function SongDetails({ title, artist, doc, take, onForget, learn, onLearn, onWri
       <div className="acts">
         <button className="btn" id="write-ai" disabled={!onWriteAi} onClick={() => onWriteAi?.()}>Write AI cues</button>
       </div>
-      <p className="hint top">Turns the AI's show for this song's sections into cues you can edit, as a new take.</p>
+      <p className="hint top">Turns the AI's show for this song's sections into cues you can edit, as a new take. If the song is playing, the new cues start from the next cue after where it is.</p>
       {!onWriteAi && <p className="hint warn" id="write-ai-why">Play the song once with Learn while it plays on first.</p>}
       <div className="acts">
         <button className="btn danger" id="tl-forget" disabled={!onForget} onClick={onClick}>

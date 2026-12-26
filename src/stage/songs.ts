@@ -160,6 +160,9 @@ export function fitSongsBudget(store: SongsStore, keep: BudgetKeep, budgetChars:
     takes++;
     if (!songIds.includes(c.trackId)) songIds.push(c.trackId);
   }
+  // Only protected takes left over budget: nothing was removed, so `json` is
+  // already this store's, and a second stringify would be paid on every save.
+  if (takes === 0) return { store, json, songIds, takes };
   const out: SongsStore = { v: 1, songs };
   return { store: out, json: JSON.stringify(out), songIds, takes };
 }
@@ -171,7 +174,7 @@ export function evictionNotice(songs: number, takes: number): string {
 }
 
 // ── Sanitize ─────────
-const isObj =(v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const text = (v: unknown, max: number, fallback: string) => (typeof v === 'string' ? v.slice(0, max) : fallback);

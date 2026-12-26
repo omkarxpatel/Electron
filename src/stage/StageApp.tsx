@@ -7,7 +7,7 @@ import { usePerform } from './perform/usePerform';
 import type { RecorderMode } from './replay';
 import { createShowRuntime, recordPadEdges, startRecording, stopRecording } from './showRuntime';
 import { useSongs } from './songStore';
-import { SoundPanel } from './sound/SoundPanel';
+import { FRESH_SOUND, SoundPanel, type SoundSession } from './sound/SoundPanel';
 import { StageView } from './StageView';
 import { useStageStore } from './store';
 import { TimelineDock } from './timeline/TimelineDock';
@@ -115,10 +115,17 @@ export function StageApp() {
       return solo === p.solo && mute === p.mute ? p : { ...p, solo, mute };
     });
   }, [stage.id, stage.items]);
+  // The Sound tab's pin, heat mode and Follow the camera, the same way: they
+  // outlive a tab switch, belong to their stage, and are never saved.
+  const [soundState, setSoundState] = useState<{ stageId: string; session: SoundSession }>({ stageId: '', session: FRESH_SOUND });
+  const sound = soundState.stageId === stage.id ? soundState.session : FRESH_SOUND;
+  const onSound = useCallback((patch: Partial<SoundSession>) => setSoundState((p) => ({
+    stageId: stage.id, session: { ...(p.stageId === stage.id ? p.session : FRESH_SOUND), ...patch },
+  })), [stage.id]);
   const hidden = useMemo(() => hiddenIds(stage.items, solo, mute), [stage.items, solo, mute]);
   const previewApi: Preview = { solo, mute, hidden, toggle: togglePreview };
   // Both stores can fail to save at once; one line saying so is enough.
-  const notices = [...new Set([perform.notice, songs.notice].filter((n): n is string => n !== null))];
+  const notices = [...new Set([perform.notice, ...songs.notices].filter((n): n is string => n !== null))];
   const side = (output: boolean, show: LiveShowState, scene: StageScene | null) =>
     output ? null : open ? (
       <aside className="side" aria-label="Build, perform and sound">
@@ -139,7 +146,7 @@ export function StageApp() {
               record={<RecordBar show={show} songs={songs} mode={recMode} onMode={setRecMode} onRecord={toggleRecord} />}
             />
           )}
-          {tab === 'sound' && <SoundPanel api={api} view={api.store.view} scene={scene} />}
+          {tab === 'sound' && <SoundPanel api={api} view={api.store.view} scene={scene} session={sound} onSession={onSound} />}
         </div>
       </aside>
     ) : (

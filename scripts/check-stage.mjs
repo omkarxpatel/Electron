@@ -2760,6 +2760,16 @@ console.log('Takes, songs and replay');
           + `oldest keeps ${out[oldest].takes.map((t) => t.id).join()}, fresh ${out[second].takes.map((t) => t.id).join()}, newest ${out[newest].takes.length}`,
       };
     });
+    checkTry("songs: fitSongsBudget returns the input's own serialization when nothing is evicted", () => {
+      // Over budget with only a protected take left: nothing can go, and a
+      // second stringify of an identical store was paid on every save.
+      const store = { v: 1, songs: { a: doc('a', { takes: [mkTake(EVENTS, 'k')], activeTakeId: 'k' }) } };
+      const stuck = S.fitSongsBudget(store, { activeOf: ['a'], fresh: [] }, 100);
+      return {
+        ok: stuck.takes === 0 && stuck.store === store && stuck.json === JSON.stringify(store) && stuck.json.length > 100,
+        detail: `${stuck.takes} evicted, same store ${stuck.store === store}`,
+      };
+    });
   }
 }
 

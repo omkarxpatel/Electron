@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { alignDelays, hearAt, heatmap } from '../acoustics';
 import { ItemFields } from '../builder/ItemFields';
 import { PlanView, type PlanOverlay } from '../builder/PlanView';
@@ -14,7 +14,7 @@ const FOLLOW_INTERVAL_MS = 250;
 /** A smaller move leaves the pin where it is, so a camera standing still re-hears nothing. */
 const FOLLOW_MOVE_M = 0.25;
 const SOUND_KINDS: ReadonlySet<ItemKind> = new Set<ItemKind>(['speaker', 'sub', 'frontfill', 'delaytower']);
-type HeatMode = 'off' | PlanOverlay['mode'];
+export type HeatMode = 'off' | PlanOverlay['mode'];
 const HEAT_MODES: readonly (readonly [HeatMode, string])[] = [['off', 'Off'], ['level', 'Level'], ['clarity', 'Clarity']];
 const LEGEND: Record<PlanOverlay['mode'], string> = {
   level: 'Yellow is the loudest spot, and dark blue is 30 dB quieter or more.',
@@ -23,10 +23,24 @@ const LEGEND: Record<PlanOverlay['mode'], string> = {
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
-interface Spot {
+export interface Spot {
   x: number;
   z: number;
 }
+
+/**
+ * What the Sound tab remembers while the Stage window is open: StageApp holds
+ * it, keyed by stage id, because the tab unmounts whenever Build or Perform is
+ * shown and a pin placed with care went back to the middle of the crowd. Never
+ * persisted. A null listener is "not placed yet": the middle of the crowd.
+ */
+export interface SoundSession {
+  listener: Spot | null;
+  follow: boolean;
+  mode: HeatMode;
+}
+
+export const FRESH_SOUND: SoundSession = { listener: null, follow: false, mode: 'off' };
 
 /** Where the listener starts: the middle of the crowd, or of the room with no crowd. */
 function startSpot(stage: Stage): Spot {
@@ -41,14 +55,25 @@ export interface SoundPanelProps {
   view: ViewId;
   /** The 3D view, for a listener that follows the camera. Null until it exists. */
   scene: StageScene | null;
+  session: SoundSession;
+  onSession: (patch: Partial<SoundSession>) => void;
 }
 
 /** The Sound tab (spec goal 8): where the rig is heard from, a heatmap of the room, and the speakers' own settings. */
-export function SoundPanel({ api, view, scene }: SoundPanelProps) {
+export function SoundPanel({ api, view, scene, session, onSession }: SoundPanelProps) {
   const { stage, edit, endEdit } = api;
-  const [listener, setListener] = useState<Spot>(() => startSpot(stage));
-  const [follow, setFollow] = useState(false);
-  const [mode, setMode] = useState<HeatMode>('off');
+  const { room } = stage;
+  const { follow, mode } = session;
+  // Remembered from a bigger room or edited away since: the pin is put back
+  // on the plan rather than left outside it.
+  const listener = useMemo<Spot>(() => {
+    const p = session.listener ?? startSpot(stage);
+    return { x: clamp(p.x, -room.w / 2, room.w / 2), z: clamp(p.z, room.z0, room.z0 + room.d) };
+  }, [session.listener, stage.items, room]); // eslint-disable-line react-hooks/exhaustive-deps
+  const listenerRef = useRef(listener);
+  listenerRef.current = listener;
+  const setFollow = (v: boolean): void => onSession({ follow: v });
+  const setMode = (m: HeatMode): void => onSession({ mode: m });
   const [sel, setSel] = useState<string | null>(() => stage.items.find((i) => isSound(i))?.id ?? null);
   const speakers = stage.items.filter((i) => isSound(i));
   const item = speakers.find((i) => i.id === sel) ?? null;
@@ -70,19 +95,19 @@ export function SoundPanel({ api, view, scene }: SoundPanelProps) {
   // ── Following the camera ─────────
   // Polled a few times a second, never per frame, and only a real move sets
   // state: the card re-hears when the listener moves, not when time passes.
-  const { room } = stage;
   useEffect(() => {
     if (!follow || !scene) return;
     const tick = (): void => {
       const p = scene.listenerPos();
       // A view can stand outside a small room; the pin stays on the plan.
       const x = clamp(p.x, -room.w / 2, room.w / 2), z = clamp(p.z, room.z0, room.z0 + room.d);
-      setListener((l) => (Math.hypot(l.x - x, l.z - z) > FOLLOW_MOVE_M ? { x, z } : l));
+      const l = listenerRef.current;
+      if (Math.hypot(l.x - x, l.z - z) > FOLLOW_MOVE_M) onSession({ listener: { x, z } });
     };
     tick();
     const t = window.setInterval(tick, FOLLOW_INTERVAL_MS);
     return () => window.clearInterval(t);
-  }, [follow, scene, room]);
+  }, [follow, scene, room, onSession]);
 
   // ── Editing ─────────
   // The plan here moves sound only: a light dragged by accident while placing
@@ -96,7 +121,7 @@ export function SoundPanel({ api, view, scene }: SoundPanelProps) {
       return !isSound(it) || (it.x === x && it.z === z) ? s : { ...s, items: s.items.map((i) => (i.id === id ? { ...i, x, z } : i)) };
     }, live);
   }, [edit]);
-  const place = useCallback((x: number, z: number) => setListener({ x, z }), []);
+  const place = useCallback((x: number, z: number) => onSession({ listener: { x, z } }), [onSession]);
   const hasTowers = speakers.some((i) => i.kind === 'delaytower');
 
   return (

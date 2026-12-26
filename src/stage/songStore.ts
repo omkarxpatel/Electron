@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LANES } from './director';
 import { mergeSongMap } from './songMap';
 import { evictionNotice, fitSongsBudget, MAX_TAKES_PER_SONG, sanitizeSongs, SONGS_KEY, takeSource, touchSong } from './songs';
@@ -31,12 +31,22 @@ const TAKE_NAME_MAX_CHARS = 40;
  * the person did clears it. A save notice goes when a save works. An evict
  * notice says takes were removed to make room, which is work lost, so it
  * stays for the session and counts every removal in it.
+ *
+ * They are a list, one per kind, in the order they began: a person whose
+ * shows were cut on load and whose takes were then evicted on the first save
+ * was shown only the second, and never learned the first.
  */
 type Notice = { kind: 'load' | 'save' | 'evict'; text: string };
 
+/** `n` replaces the notice of its kind where it stands, or goes last when it is new. */
+function withNotice(list: readonly Notice[], n: Notice): Notice[] {
+  return list.some((x) => x.kind === n.kind) ? list.map((x) => (x.kind === n.kind ? n : x)) : [...list, n];
+}
+
 export interface SongsApi {
   store: SongsStore;
-  notice: string | null;
+  /** One line each, in the order they began. */
+  notices: string[];
   /** Read from the latest store, not the last render: the frame loop asks right after saving a take. */
   doc(trackId: string): SongDoc | null;
   /** Creates the song's doc when missing, so a song with nothing recorded has somewhere to live, and marks it played. */
@@ -120,8 +130,8 @@ export function useSongs(): SongsApi {
   const loaded = useRef<{ store: SongsStore; notice: string | null } | null>(null);
   if (loaded.current === null) loaded.current = load();
   const [store, setStore] = useState<SongsStore>(loaded.current.store);
-  const [notice, setNotice] = useState<Notice | null>(
-    loaded.current.notice ? { kind: 'load', text: loaded.current.notice } : null,
+  const [notices, setNotices] = useState<Notice[]>(
+    loaded.current.notice ? [{ kind: 'load', text: loaded.current.notice }] : [],
   );
   // Ahead of `store`: written the moment something changes, so `doc` and a
   // flush on pagehide see a take saved in this same tick.
@@ -155,7 +165,7 @@ export function useSongs(): SongsApi {
       // and the person is told so. Still dirty, so pagehide tries once more.
       // Nothing was removed from memory: a write that fails anyway must not
       // also cost this session the takes it cut.
-      setNotice({ kind: 'save', text: SAVE_FAILED });
+      setNotices((l) => withNotice(l, { kind: 'save', text: SAVE_FAILED }));
       return;
     }
     dirty.current = false;
@@ -167,9 +177,10 @@ export function useSongs(): SongsApi {
       setStore(fit.store);
       for (const id of fit.songIds) evictedSongs.current.add(id);
       evictedTakes.current += fit.takes;
-      setNotice({ kind: 'evict', text: evictionNotice(evictedSongs.current.size, evictedTakes.current) });
+      const text = evictionNotice(evictedSongs.current.size, evictedTakes.current);
+      setNotices((l) => withNotice(l, { kind: 'evict', text }));
     } else {
-      setNotice((n) => (n?.kind === 'save' || (clearLoad && n?.kind === 'load') ? null : n));
+      setNotices((l) => (l.some((n) => n.kind === 'save' || (clearLoad && n.kind === 'load')) ? l.filter((n) => n.kind !== 'save' && !(clearLoad && n.kind === 'load')) : l));
     }
   }, []);
   const flush = useCallback(() => {
@@ -279,7 +290,7 @@ export function useSongs(): SongsApi {
   }, [commit]);
 
   return {
-    store, notice: notice?.text ?? null,
+    store, notices: useMemo(() => notices.map((n) => n.text), [notices]),
     doc, touch, saveTake, setActiveTake, renameTake, deleteTake, setEvents, forget, setShown, mergeMap, flush,
   };
 }

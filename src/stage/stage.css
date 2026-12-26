@@ -424,7 +424,8 @@ h3.sub {
 }
 
 .side select,
-.side input[type='text'] {
+.side input[type='text'],
+.side input[type='search'] {
   min-height: 44px;
   font: 16px Inter, system-ui, sans-serif;
   background: var(--p2);
@@ -453,6 +454,21 @@ h3.sub {
   display: flex;
   align-items: center;
   color: var(--mute);
+}
+
+/* The fold has no marker of its own (the flex summary drops the default one),
+   so a closed one looked like a plain line of text. Both kinds share this. */
+.side details summary::before,
+.lane-more > summary::before {
+  content: '▸';
+  flex: none;
+  width: 1.2em;
+  color: var(--mute);
+}
+
+.side details[open] > summary::before,
+.lane-more[open] > summary::before {
+  content: '▾';
 }
 
 .side select:focus-visible,

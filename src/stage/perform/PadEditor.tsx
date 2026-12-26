@@ -226,7 +226,7 @@ export function PadEditor({ pad, bank, stage, api }: PadEditorProps) {
           <option value="item" disabled={onLane.length === 0 && !missingItem}>One item</option>
         </select>
         <small className="hint">The whole lane, a group you named in the Build tab, or one piece.</small>
-        {noGroups && <small className="hint" id="pad-no-groups">No groups yet. Name one in the Build tab.</small>}
+        {noGroups && !targetWhy && <small className="hint" id="pad-no-groups">No groups yet. Name one in the Build tab.</small>}
       </label>
       {t.kind === 'group' && !noGroups && (
         <label className="f">
