@@ -108,16 +108,16 @@ export const SETTINGS: readonly SettingEntry[] = [
   {
     id: 'visualStage',
     category: 'visuals',
-    title: 'Editing',
+    title: 'Change settings for',
     description:
-      'The strip under the EQ and the full-screen visuals each keep their own look. Pick which one the controls below change.',
+      'There are two visualizers: the strip under the equalizer, and the full screen you get from Visuals only. Each has its own style and motion. Pick which one the settings below change.',
   },
   {
     id: 'resetLook',
     category: 'visuals',
-    title: 'Reset this look',
+    title: 'Reset visualizer',
     description:
-      'Puts only the look being edited back to its defaults. The other look and every other setting stay.',
+      "Puts the picked visualizer's style and motion back to their defaults. The other visualizer, the colours and every other setting stay.",
   },
   {
     id: 'waveformStyle',
@@ -343,7 +343,7 @@ export const SETTINGS: readonly SettingEntry[] = [
     category: 'about',
     title: 'Reset to defaults',
     description:
-      'Puts both looks, the palette, lyrics and display, track memory’s switches, background visuals, system audio capture and which tools show in Tools back to their defaults. Quality, the menu bar, Spotify and update choices stay, and so does what track memory has learned.',
+      'Puts both visualizers, the palette, lyrics and display, track memory’s switches, background visuals, system audio capture and which tools show in Tools back to their defaults. Quality, the menu bar, Spotify and update choices stay, and so does what track memory has learned.',
   },
 ];
 

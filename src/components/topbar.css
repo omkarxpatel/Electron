@@ -35,17 +35,17 @@
 
 .tl-button,
 .rp-pill {
-  height: 36px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 14px;
-  border-radius: 10px;
+  gap: 7px;
+  padding: 0 12px;
+  border-radius: 9px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.05);
   color: #ede7df;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease;
 }

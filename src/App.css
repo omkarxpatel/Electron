@@ -340,11 +340,12 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  /* Left: clear the macOS traffic lights with a small gap. Top and bottom: 7,
-     not 10, so the 36 px Tools button, pill and gear keep the bar at the
-     51 px it had with 30 px controls: the library panel's top: 50px is
-     measured from it. */
-  padding: 7px 16px 7px 70px;
+  /* Left: clear the macOS traffic lights with a small gap. Top and bottom: 5
+     around the 30 px Tools button, pill and gear, for a 41 px bar. 1.7.0
+     made those controls 36 px and the bar 51 px, which read as a heavy
+     header over everything. The overlay panel's top: 40px (.hover-overlay-panel)
+     is measured from this height; change one and change the other. */
+  padding: 5px 16px 5px 70px;
   background: rgba(0, 0, 0, 0.4);
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   flex-shrink: 0;
@@ -656,9 +657,9 @@
    12 px wide once the pill's names had taken the room. */
 .topbar .gear-button {
   flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
 }
 
 /* ============================================================
@@ -681,7 +682,12 @@
   width: min(780px, calc(100vw - 24px));
   display: flex;
   border-radius: 18px;
-  background: rgba(16, 20, 28, 0.97);
+  /* Warm, and tinted by the accent like the rest of the chrome. Up to 1.7.0
+     it was a cold slate (16, 20, 28) that read as another app's window over
+     the album-tinted wash. Opaque rather than a backdrop blur: the sheet sits
+     over the strip, and a blur over a canvas drawing at 120 Hz is recomposited
+     every frame for as long as the sheet is open. */
+  background: color-mix(in oklab, var(--accent) 6%, rgba(23, 20, 18, 0.97));
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: -20px 0 60px rgba(0, 0, 0, 0.45);
   /* clip, not hidden: `hidden` makes the sheet a scroll container, and the
@@ -739,7 +745,7 @@
   padding: 20px 10px;
   overflow-y: auto;
   border-right: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(0, 0, 0, 0.16);
 }
 
 .settings-rail-title {
@@ -770,7 +776,7 @@
   font-size: 11px;
   letter-spacing: 1.5px;
   text-transform: uppercase;
-  color: #8e97a3;
+  color: #9d958c;
 }
 
 .settings-rail-item {
@@ -778,7 +784,7 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: #c9cfd6;
+  color: #d8d1c8;
   font: inherit;
   font-size: 14px;
   text-align: left;
@@ -795,6 +801,33 @@
   color: color-mix(in oklab, var(--accent) 65%, #fff);
   font-weight: 600;
   box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* Pushed to the bottom of the rail; when the window is short enough that the
+   rail scrolls, it follows About instead. */
+.settings-rail-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 10px 0;
+}
+
+.settings-rail-version {
+  font-size: 12px;
+  font-weight: 600;
+  color: #d8d1c8;
+}
+
+.settings-rail-status {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #9d958c;
+}
+
+.settings-rail-foot .st-btn {
+  margin-top: 6px;
+  justify-content: center;
 }
 
 .settings-rail-item:focus-visible {
@@ -835,7 +868,7 @@
 .settings-head-desc {
   font-size: 12.5px;
   line-height: 1.5;
-  color: #a3acb7;
+  color: #b2aaa0;
 }
 
 .settings-page {
@@ -2028,7 +2061,7 @@
   position: fixed;
   left: 0;
   right: var(--right-col-w); /* clear the right column, collapsed or not */
-  top: 50px; /* clear the topbar */
+  top: 40px; /* clear the topbar's 41 px (see .topbar) */
   bottom: 198px; /* clear viz-banner (110) + player bar (88) */
   z-index: 11;
   pointer-events: none;

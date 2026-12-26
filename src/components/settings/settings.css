@@ -54,7 +54,7 @@
   font-weight: 600;
   letter-spacing: 1.5px;
   text-transform: uppercase;
-  color: #8e97a3;
+  color: #9d958c;
 }
 
 .st-group-card {
@@ -71,7 +71,7 @@
   padding: 0 4px;
   font-size: 12.5px;
   line-height: 1.5;
-  color: #a3acb7;
+  color: #b2aaa0;
 }
 
 /* ── Row ──
@@ -129,7 +129,7 @@
 .st-row-desc {
   font-size: 12.5px;
   line-height: 1.5;
-  color: #a3acb7;
+  color: #b2aaa0;
 }
 
 .st-row-meta {
@@ -335,7 +335,7 @@
   display: flex;
   justify-content: space-between;
   font-size: 11px;
-  color: #79828e;
+  color: #8a8279;
   font-variant-numeric: tabular-nums;
 }
 
@@ -347,18 +347,18 @@
 
 .st-slider[data-disabled='true'] .st-range::-webkit-slider-runnable-track {
   background:
-    linear-gradient(#79828e, #79828e) 0 0 / calc(9px + (100% - 18px) * var(--st-frac, 0)) 100%
+    linear-gradient(#8a8279, #8a8279) 0 0 / calc(9px + (100% - 18px) * var(--st-frac, 0)) 100%
       no-repeat,
     rgba(255, 255, 255, 0.1);
 }
 
 .st-slider[data-disabled='true'] .st-range::-webkit-slider-thumb {
-  border-color: #79828e;
+  border-color: #8a8279;
 }
 
 .st-slider[data-disabled='true'] .st-value {
   background: rgba(255, 255, 255, 0.06);
-  color: #8e97a3;
+  color: #9d958c;
 }
 
 /* ── Segmented ── */
@@ -378,7 +378,7 @@
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: #a3acb7;
+  color: #b2aaa0;
   font: inherit;
   font-size: 13px;
   white-space: nowrap;
@@ -422,7 +422,7 @@
 .st-btn[data-icon='true'] {
   width: 32px;
   padding: 0;
-  color: #c9cfd6;
+  color: #d8d1c8;
 }
 
 .st-btn-secondary {
@@ -497,7 +497,7 @@
   border: 2px solid rgba(255, 255, 255, 0.07);
   border-radius: 10px;
   background: transparent;
-  color: #c9cfd6;
+  color: #d8d1c8;
   font: inherit;
   font-size: 12px;
   text-align: center;
@@ -523,123 +523,20 @@
   text-overflow: ellipsis;
 }
 
-/* Thumbnails from the Settings mockup, in the accent. A sketch of each
-   style's shape, not a render of it. */
+/* The box a style's still is drawn into (StylePreview.tsx). Dark, because
+   every style is drawn for the dark stage behind the strip. */
 .st-tile-preview {
   display: block;
-  height: 40px;
+  height: 44px;
+  overflow: hidden;
   border-radius: 7px;
-  background-color: #0b0f16;
+  background: rgba(0, 0, 0, 0.42);
 }
 
-.st-tile-preview[data-preview='spectrum'] {
-  background-image: linear-gradient(0deg, var(--accent) 30%, transparent 30%);
-}
-
-.st-tile-preview[data-preview='ribbon'] {
-  background-image: linear-gradient(
-    180deg,
-    transparent 35%,
-    var(--accent) 35% 60%,
-    transparent 60%
-  );
-}
-
-.st-tile-preview[data-preview='radial'] {
-  background-image: radial-gradient(
-    circle,
-    transparent 35%,
-    var(--accent) 36% 46%,
-    transparent 47%
-  );
-}
-
-.st-tile-preview[data-preview='mirror'] {
-  background-image: linear-gradient(
-    180deg,
-    transparent 25%,
-    var(--accent) 25% 75%,
-    transparent 75%
-  );
-}
-
-.st-tile-preview[data-preview='bars'] {
-  background-image: repeating-linear-gradient(
-    90deg,
-    var(--accent) 0 3px,
-    transparent 3px 6px
-  );
-}
-
-.st-tile-preview[data-preview='line'] {
-  background-image: linear-gradient(
-    180deg,
-    transparent 48%,
-    var(--accent) 48% 54%,
-    transparent 54%
-  );
-}
-
-.st-tile-preview[data-preview='filled'] {
-  background-image: linear-gradient(0deg, var(--accent) 45%, transparent 45%);
-}
-
-.st-tile-preview[data-preview='particles'] {
-  background-image:
-    radial-gradient(circle at 30% 50%, var(--st-accent-light) 0 3px, transparent 4px),
-    radial-gradient(circle at 70% 40%, var(--accent) 0 4px, transparent 5px),
-    radial-gradient(circle at 55% 70%, var(--st-accent-light) 0 2px, transparent 3px);
-}
-
-.st-tile-preview[data-preview='silk'] {
-  background-image: linear-gradient(
-    160deg,
-    transparent 30%,
-    color-mix(in srgb, var(--accent) 80%, transparent) 50%,
-    transparent 70%
-  );
-}
-
-.st-tile-preview[data-preview='lissajous'] {
-  background-image: radial-gradient(
-    ellipse,
-    transparent 40%,
-    var(--accent) 42% 48%,
-    transparent 50%
-  );
-}
-
-.st-tile-preview[data-preview='crystal'] {
-  background-image: radial-gradient(circle, var(--st-accent-light) 0 20%, transparent 50%);
-}
-
-.st-tile-preview[data-preview='ripples'] {
-  background-image: radial-gradient(
-    circle,
-    transparent 20%,
-    var(--accent) 22% 26%,
-    transparent 28% 40%,
-    var(--accent) 42% 45%,
-    transparent 47%
-  );
-}
-
-.st-tile-preview[data-preview='expanse'] {
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--accent) 20%, transparent),
-    var(--accent),
-    color-mix(in srgb, var(--accent) 20%, transparent)
-  );
-}
-
-.st-tile-preview[data-preview='nova'] {
-  background-image: radial-gradient(
-    circle,
-    #fff 0 6%,
-    var(--accent) 10% 25%,
-    transparent 50%
-  );
+.st-tile-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 /* ── Palette swatches ── */
@@ -665,7 +562,7 @@
   border: 0;
   border-radius: 12px;
   background: transparent;
-  color: #a3acb7;
+  color: #b2aaa0;
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
@@ -741,7 +638,7 @@
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.05);
-  color: #a3acb7;
+  color: #b2aaa0;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -753,11 +650,11 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #79828e;
+  background: #8a8279;
 }
 
 .st-chip:hover {
-  color: #e3e8ee;
+  color: #ebe5dd;
 }
 
 .st-chip[aria-pressed='true'] {
@@ -793,7 +690,7 @@
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  color: #a3acb7;
+  color: #b2aaa0;
   cursor: pointer;
 }
 

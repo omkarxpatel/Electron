@@ -530,18 +530,20 @@ export function ConfirmButton({
 /**
  * Picks judged by eye, each a preview plus its name, so a choice never rests
  * on colour alone. Each tile is a <button> whose only text is the style's
- * name: the demo tour clicks styles by their visible text. The previews are
- * CSS gradients keyed by style id in settings.css; an id with none gets a
- * plain preview rather than nothing.
+ * name: the demo tour clicks styles by their visible text. The preview is
+ * whatever `renderPreview` draws for the id (the Visuals page draws the real
+ * style); without one the box stays plain.
  */
 export function StyleTiles<T extends string>({
   value,
   options,
   onChange,
+  renderPreview,
 }: {
   value: T;
   options: { id: T; label: string }[];
   onChange: (v: T) => void;
+  renderPreview?: (id: T) => ReactNode;
 }) {
   const ids = options.map((o) => o.id);
   const stop = tabStopIndex(ids, value);
@@ -562,7 +564,9 @@ export function StyleTiles<T extends string>({
           className="st-tile"
           onClick={() => onChange(o.id)}
         >
-          <span className="st-tile-preview" data-preview={o.id} aria-hidden="true" />
+          <span className="st-tile-preview" aria-hidden="true">
+            {renderPreview?.(o.id)}
+          </span>
           <span className="st-tile-label">{o.label}</span>
         </button>
       ))}

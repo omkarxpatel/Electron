@@ -37,6 +37,7 @@ import {
   Switch,
 } from './settings/controls';
 import { VisualsPage } from './settings/VisualsPage';
+import type { Palette } from '../visualizers/palettes';
 
 // ── Rows shared by several pages ──────────────────────────────────────────
 
@@ -293,6 +294,8 @@ interface Props {
   spotifyAuthed: boolean;
   onReconnectSpotify: () => void;
   onSignOutSpotify: () => void;
+  /** The album-art palette while auto-tint is on, for the style previews. */
+  paletteOverride: Palette | null;
 }
 
 /**
@@ -378,6 +381,7 @@ export function SettingsPanel(props: Props) {
             ))}
           </div>
         ))}
+        <RailUpdate onAbout={() => onCategory('about')} />
       </nav>
 
       <div className="settings-main">
@@ -434,6 +438,8 @@ function SettingsPage(props: Props & { visualStage: StageKey; onVisualStage: (s:
           update={update}
           resetActiveProfile={props.resetActiveProfile}
           shared={settings}
+          paletteOverride={props.paletteOverride}
+          open={props.open}
         />
       );
     case 'display':
@@ -961,6 +967,37 @@ function UpdateNotice({ state, onRetry }: { state: UpdateState; onRetry: () => v
   }
 
   return notice && <div className="settings-about-notice">{notice}</div>;
+}
+
+/**
+ * The version and Check for updates at the foot of the rail, one click from
+ * any page instead of a trip to About. When there is an update to download or
+ * install, the button goes to About instead, where those actions and the
+ * release notes live; a second set of them here would be two places to keep
+ * in step with the update machine.
+ */
+function RailUpdate({ onAbout }: { onAbout: () => void }) {
+  const state = useUpdateState();
+  const actionable = state.kind === 'available' || state.kind === 'downloaded';
+  return (
+    <div className="settings-rail-foot">
+      <span className="settings-rail-version">Version {window.api.app.version}</span>
+      {/* Idle means no check has run yet; saying so tells nobody anything. */}
+      {state.kind !== 'idle' && (
+        <span className="settings-rail-status">{formatStateSummary(state)}</span>
+      )}
+      {actionable ? (
+        <SettingButton onClick={onAbout}>See update</SettingButton>
+      ) : (
+        <SettingButton
+          onClick={() => void checkForUpdate()}
+          busy={state.kind === 'checking' || state.kind === 'downloading'}
+        >
+          {state.kind === 'checking' ? 'Checking…' : 'Check for updates'}
+        </SettingButton>
+      )}
+    </div>
+  );
 }
 
 function formatStateSummary(state: UpdateState): string {

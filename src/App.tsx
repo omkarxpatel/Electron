@@ -995,6 +995,7 @@ function AppContent() {
         spotifyAuthed={library.authed}
         onReconnectSpotify={library.connect}
         onSignOutSpotify={library.signOut}
+        paletteOverride={albumPalette}
       />
 
       {(settings.immersive || stemsOpen) && settings.showLyrics && (

@@ -16,6 +16,8 @@ import {
   Switch,
 } from './controls';
 import { settingById } from '../../settings/catalog';
+import type { Palette } from '../../visualizers/palettes';
+import { StylePreview } from './StylePreview';
 
 // ── Styles ────────────────────────────────────────────────────────────────
 
@@ -46,8 +48,11 @@ const RADIAL_STYLES = new Set<WaveformStyle>(['lissajous', 'crystal', 'expanse',
  *  resolution rather than as how much of the trace is plotted. */
 const CURVE_STYLES = new Set<WaveformStyle>(['crystal', 'nova']);
 
+/** Named for where each visualizer is, not for the profile it stores: "look"
+ *  and "stage" are this code's words, and 1.7.0's "Look being edited" picker
+ *  read to people as a mystery. */
 const STAGE_OPTIONS: { id: StageKey; label: string }[] = [
-  { id: 'banner', label: 'Strip' },
+  { id: 'banner', label: 'Strip under EQ' },
   { id: 'immersive', label: 'Full screen' },
 ];
 
@@ -75,6 +80,11 @@ interface Props {
   /** Shared settings (palette, custom colours, auto-tint) are the same for
    *  both looks, so they read from the sheet's own resolved settings. */
   shared: ResolvedSettings;
+  /** The album-art palette when auto-tint is on, so the style previews wear
+   *  the colours the visualizer is wearing. */
+  paletteOverride: Palette | null;
+  /** Whether the sheet is open; the previews draw only then. */
+  open: boolean;
 }
 
 export function VisualsPage({
@@ -85,34 +95,28 @@ export function VisualsPage({
   update,
   resetActiveProfile,
   shared,
+  paletteOverride,
+  open,
 }: Props) {
   const s = resolveFor(stage);
   const style = s.waveformStyle;
   const styleLabel = STYLE_OPTIONS.find((o) => o.id === style)?.label ?? 'Bar shape';
-  const lookName = stage === 'banner' ? 'strip' : 'full-screen';
+  const otherName = stage === 'banner' ? 'full-screen' : 'strip';
   const set = <K extends keyof VisualProfile>(key: K, value: VisualProfile[K]) =>
     updateVisual(key, value, stage);
 
   return (
     <>
-      <SettingGroup title="Look being edited">
+      <SettingGroup title="Which visualizer">
         <SettingRow
           id="visualStage"
-          title="Editing"
           control={
             <Segmented<StageKey>
-              label="Editing"
+              label={settingById('visualStage').title}
               value={stage}
               options={STAGE_OPTIONS}
               onChange={onStage}
             />
-          }
-        />
-        <SettingRow
-          id="resetLook"
-          description={`Puts only the ${lookName} look back to its defaults. The other look and every other setting stay.`}
-          control={
-            <SettingButton onClick={() => resetActiveProfile(stage)}>Reset this look</SettingButton>
           }
         />
       </SettingGroup>
@@ -125,6 +129,9 @@ export function VisualsPage({
               value={style}
               options={STYLE_OPTIONS}
               onChange={(v) => set('waveformStyle', v)}
+              renderPreview={(id) => (
+                <StylePreview style={id} settings={s} palette={paletteOverride} active={open} />
+              )}
             />
           }
         />
@@ -314,6 +321,21 @@ export function VisualsPage({
               checked={shared.autoTintFromAlbumArt}
               onChange={(v) => update('autoTintFromAlbumArt', v)}
             />
+          }
+        />
+      </SettingGroup>
+
+      {/* Last, after everything it resets, and named for the visualizer it
+          acts on. Colour above is shared by both and is not reset. */}
+      <SettingGroup title="Reset">
+        <SettingRow
+          id="resetLook"
+          title={stage === 'banner' ? 'Reset the strip' : 'Reset full screen'}
+          description={`Puts this visualizer's style and motion back to their defaults. The ${otherName} visualizer, the colours and every other setting stay.`}
+          control={
+            <SettingButton onClick={() => resetActiveProfile(stage)}>
+              {stage === 'banner' ? 'Reset strip' : 'Reset full screen'}
+            </SettingButton>
           }
         />
       </SettingGroup>

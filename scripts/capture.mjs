@@ -242,7 +242,9 @@ const SCENES = [
     // Tune is the strip's own button: it is in the DOM while faded, so a
     // click needs no hover first.
     prepare: `window.__cap.clickWhenReady('.viz-banner-btn[aria-label="Tune visuals"]')`,
-    settleMs: 2500,
+    // The style tiles draw one at a time after the page opens (StylePreview),
+    // and an offscreen window runs them slower than a real one.
+    settleMs: 4500,
   },
   {
     name: 'check-settings-about',
