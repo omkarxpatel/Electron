@@ -21,6 +21,7 @@ body,
 }
 
 .stage-app {
+  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -169,4 +170,226 @@ input:focus-visible {
   color: var(--mute);
   font-size: 14px;
   margin: 10px 0 0;
+}
+
+/* ── Builder panel ───────── */
+:root {
+  --p1: #11151c;
+}
+
+.stage-app {
+  flex-direction: row;
+}
+
+.stage-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side {
+  flex: 0 0 360px;
+  width: 360px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--p1);
+  border-left: 1px solid var(--line);
+  min-height: 0;
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.side-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.side .in {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 14px 18px;
+}
+
+.side-open {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  z-index: 2;
+}
+
+.btn.danger {
+  border-color: #5a2131;
+  color: #ffb3bf;
+}
+
+.btn.on {
+  border-color: var(--acc);
+  background: #0d1b1f;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.row select {
+  flex: 1 1 170px;
+  width: auto;
+}
+
+.plan {
+  width: 100%;
+  height: 250px;
+  display: block;
+  background: #0c1016;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  touch-action: none;
+  cursor: pointer;
+  margin-top: 10px;
+  box-sizing: border-box;
+}
+
+.plan:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+.list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 8px;
+  max-height: 150px;
+  overflow: auto;
+  padding: 2px;
+}
+
+.list .btn,
+.acts .btn {
+  font-size: 14px;
+  padding: 0 11px;
+  min-height: 40px;
+}
+
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.grp {
+  margin: 6px 0 10px;
+}
+
+.grp b {
+  display: block;
+  font-size: 13px;
+  color: var(--mute);
+  font-weight: 500;
+  margin-bottom: 5px;
+}
+
+h3.sub {
+  font-size: 15px;
+  margin: 18px 0 4px;
+  color: var(--mute);
+}
+
+.f {
+  display: grid;
+  gap: 3px;
+  margin: 10px 0;
+}
+
+.f > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--mute);
+  font-size: 14px;
+}
+
+.f output {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.side input[type='range'] {
+  accent-color: var(--acc);
+  height: 30px;
+  width: 100%;
+  margin: 0;
+}
+
+.side select,
+.side input[type='text'] {
+  min-height: 44px;
+  font: 16px Inter, system-ui, sans-serif;
+  background: var(--p2);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 10px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.side input[type='color'] {
+  width: 100%;
+  height: 44px;
+  background: var(--p2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.side details summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--mute);
+}
+
+.side select:focus-visible,
+.side summary:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+/* Output mode keeps the canvas and nothing else. */
+.output .side,
+.output .side-open {
+  display: none;
 }

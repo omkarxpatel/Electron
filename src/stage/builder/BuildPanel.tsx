@@ -1,0 +1,147 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ADD_GROUPS, DEF, ROOM_LIMITS, duplicateItem, mirrorItem, newItem } from '../model';
+import type { StageStoreApi } from '../store';
+import type { ItemKind, Stage, StageItem, ViewId } from '../types';
+import { ItemFields } from './ItemFields';
+import { PlanView } from './PlanView';
+import { PresetBar } from './PresetBar';
+
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const takenIds = (s: Stage): Set<string> => new Set(s.items.map((i) => i.id));
+const defaultSel = (s: Stage): string | null => (s.items.find((i) => i.kind === 'laser') ?? s.items[0])?.id ?? null;
+const patchItem = (s: Stage, id: string, patch: Partial<StageItem>): Stage => ({
+  ...s, items: s.items.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+});
+
+/** Mockup placeNew (L1676): new gear lands where it belongs on the stage that is open, not at the default stage's coordinates. */
+function placeNew(stage: Stage, kind: ItemKind): StageItem {
+  const it = newItem(kind, takenIds(stage));
+  it.name = DEF[kind].name + ' ' + (stage.items.filter((i) => i.kind === kind).length + 1);
+  const dk = stage.items.find((i) => i.kind === 'deck'), tr = stage.items.find((i) => i.kind === 'truss'), r = stage.room;
+  if (dk && ['co2', 'flame', 'spark', 'blinder', 'tubes'].includes(kind)) { it.z = dk.z + (dk.d ?? 0) / 2 - 0.5; it.y = dk.h ?? 0; }
+  if (dk && kind === 'booth') { it.z = dk.z + (dk.d ?? 0) / 2 - 2.2; it.y = dk.h ?? 0; }
+  if (dk && kind === 'sub') it.z = dk.z + (dk.d ?? 0) / 2 + 0.8;
+  if (dk && kind === 'barrier') it.z = dk.z + (dk.d ?? 0) / 2 + 2.6;
+  if (tr && ['laser', 'heads', 'strobe'].includes(kind)) { it.y = tr.y - 0.35; it.z = tr.z; }
+  if (dk && kind === 'screen') {
+    const h = it.h ?? 0;
+    it.z = Math.max(r.z0 + 0.4, dk.z - (dk.d ?? 0) / 2 + 0.3);
+    it.y = Math.min(r.h - h / 2 - 0.2, (dk.h ?? 0) + h / 2 + 0.6);
+  }
+  if (kind === 'truss') it.y = Math.min(it.y, r.h - 0.5);
+  it.y = clamp(it.y, 0, r.h);
+  it.z = clamp(it.z, r.z0, r.z0 + r.d);
+  it.x = clamp(it.x, -r.w / 2, r.w / 2);
+  return it;
+}
+
+const ROOM_FIELDS = [
+  { key: 'w', label: 'Width', range: ROOM_LIMITS.w, step: 1 },
+  { key: 'd', label: 'Depth', range: ROOM_LIMITS.d, step: 1 },
+  { key: 'h', label: 'Ceiling', range: ROOM_LIMITS.h, step: 0.5 },
+] as const;
+
+export function BuildPanel({ api, view }: { api: StageStoreApi; view: ViewId }) {
+  const { stage, edit, endEdit } = api;
+  const [sel, setSel] = useState<string | null>(() => defaultSel(stage));
+  const item = stage.items.find((i) => i.id === sel) ?? null;
+
+  // Another stage has other ids; pick what the mockup does, the first laser.
+  useEffect(() => setSel(defaultSel(stage)), [stage.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Undo can remove the selected piece.
+  useEffect(() => {
+    if (sel && !item) setSel(stage.items[0]?.id ?? null);
+  }, [sel, item, stage.items]);
+
+  const move = useCallback((id: string, x: number, z: number, live: boolean) => {
+    edit((s) => {
+      const it = s.items.find((i) => i.id === id);
+      return !it || (it.x === x && it.z === z) ? s : patchItem(s, id, { x, z });
+    }, live);
+  }, [edit]);
+
+  const add = (kind: ItemKind): void => {
+    const it = placeNew(stage, kind);
+    edit((s) => ({ ...s, items: [...s.items, it] }));
+    setSel(it.id);
+  };
+  const mirror = (): void => {
+    if (!item) return;
+    const m = mirrorItem(item, takenIds(stage));
+    edit((s) => ({ ...s, items: [...s.items, m] }));
+    setSel(m.id);
+  };
+  const duplicate = (): void => {
+    if (!item) return;
+    const m = duplicateItem(item, stage.room, takenIds(stage));
+    edit((s) => ({ ...s, items: [...s.items, m] }));
+    setSel(m.id);
+  };
+  const del = (): void => {
+    if (!item) return;
+    const i = stage.items.findIndex((x) => x.id === item.id);
+    const rest = stage.items.filter((x) => x.id !== item.id);
+    edit((s) => ({ ...s, items: s.items.filter((x) => x.id !== item.id) }));
+    setSel(rest[Math.min(i, rest.length - 1)]?.id ?? null);
+  };
+
+  return (
+    <div id="pane-build">
+      <PresetBar api={api} />
+      <PlanView stage={stage} view={view} selId={sel} onSelect={setSel} onMove={move} onMoveEnd={endEdit} />
+      <p className="hint">Seen from above, stage at the top. Drag any piece; the arrow keys move the selected one.</p>
+      <details open>
+        <summary>Add equipment</summary>
+        <div id="adds">
+          {ADD_GROUPS.map(([group, kinds]) => (
+            <div className="grp" key={group}>
+              <b>{group}</b>
+              <div className="acts">
+                {kinds.map(([k, label]) => <button className="btn" key={k} data-add={k} onClick={() => add(k)}>{label}</button>)}
+              </div>
+            </div>
+          ))}
+        </div>
+      </details>
+      <div className="list" aria-label="Everything on this stage">
+        {stage.items.map((it) => (
+          <button className={it.id === sel ? 'btn on' : 'btn'} key={it.id} data-id={it.id} aria-pressed={it.id === sel} onClick={() => setSel(it.id)}>{it.name}</button>
+        ))}
+      </div>
+      <div className="acts">
+        <button className="btn" id="mirror" onClick={mirror} disabled={!item}>Mirror</button>
+        <button className="btn" id="dup" onClick={duplicate} disabled={!item}>Duplicate</button>
+        <button className="btn" id="del" onClick={del} disabled={!item}>Delete</button>
+        <button className="btn" id="undo" onClick={api.undo} disabled={!api.canUndo}>Undo</button>
+      </div>
+      <div id="props">
+        {item ? (
+          <ItemFields
+            item={item}
+            room={stage.room}
+            onChange={(key, value, live) => edit((s) => patchItem(s, item.id, { [key]: value }), live)}
+            onEnd={endEdit}
+          />
+        ) : (
+          <p className="hint">Pick something on the plan or in the list above.</p>
+        )}
+      </div>
+      <details>
+        <summary>Room size</summary>
+        <div id="roomf">
+          {ROOM_FIELDS.map((f) => (
+            <label className="f" key={f.key}>
+              <span>{f.label}<output id={'ro-' + f.key}>{stage.room[f.key]} m</output></span>
+              <input
+                type="range" id={'r-' + f.key} min={f.range[0]} max={f.range[1]} step={f.step} value={stage.room[f.key]}
+                onChange={(e) => edit((s) => ({ ...s, room: { ...s.room, [f.key]: +e.target.value } }), true)}
+                onPointerUp={endEdit} onKeyUp={endEdit} onBlur={endEdit}
+              />
+            </label>
+          ))}
+          <p className="hint">The back wall stays put; depth grows toward the back of the room.</p>
+        </div>
+      </details>
+    </div>
+  );
+}

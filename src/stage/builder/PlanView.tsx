@@ -1,0 +1,315 @@
+import { useEffect, useRef, useState } from 'react';
+import { viewsFor } from '../scene/views';
+import type { Stage, StageItem, ViewId } from '../types';
+
+// ── Constants ─────────
+const DEG = Math.PI / 180;
+const PLAN_PAD_PX = 16;
+const PICK_RADIUS_PX = 14;
+const AREA_SLOP_PX = 3;
+const TIE_PX = 1;
+const NUDGE_M = 0.5;
+const ACCENT = '#67d4e4';
+/** Positions snap to half a metre, as the sliders do. */
+const SNAP_M = 0.5;
+
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+
+type Pt = [number, number];
+type Shape =
+  | { t: 'rect'; x0: number; x1: number; z0: number; z1: number }
+  | { t: 'seg'; a: Pt; b: Pt }
+  | { t: 'pts'; p: Pt[] };
+
+// ── Shapes ─────────
+/** Where unit i of a row hangs: the same rule beamWorld uses, so the plan shows what the 3D view draws. */
+function rowPos(it: StageItem, i: number, n: number): Pt {
+  const yaw = it.yaw * DEG;
+  const o = (i - (n - 1) / 2) * (it.gap || 1);
+  return [it.x + Math.cos(yaw) * o, it.z - Math.sin(yaw) * o];
+}
+
+function shapeOf(it: StageItem): Shape {
+  const yaw = it.yaw * DEG, rx = Math.cos(yaw), rz = -Math.sin(yaw), w = it.w ?? 0, d = it.d ?? 0;
+  switch (it.kind) {
+    case 'deck': case 'crowd': case 'booth':
+      return { t: 'rect', x0: it.x - w / 2, x1: it.x + w / 2, z0: it.z - d / 2, z1: it.z + d / 2 };
+    case 'screen': case 'barrier': case 'truss':
+      return { t: 'seg', a: [it.x - rx * w / 2, it.z - rz * w / 2], b: [it.x + rx * w / 2, it.z + rz * w / 2] };
+    case 'laser': case 'speaker':
+      return { t: 'pts', p: [[it.x, it.z]] };
+    default: {
+      const n = Math.max(1, (it.count ?? 0) | 0);
+      return { t: 'pts', p: Array.from({ length: n }, (_, i) => rowPos(it, i, n)) };
+    }
+  }
+}
+
+function planColor(it: StageItem): string {
+  switch (it.kind) {
+    case 'screen': return ACCENT;
+    case 'laser': case 'heads': case 'tubes':
+      return it.colorMode === 'palette' || it.colorMode === 'beat' ? ACCENT : it.colorMode === 'rainbow' ? '#ff7aa8' : it.color ?? ACCENT;
+    case 'strobe': return '#f4f6fb';
+    case 'blinder': return it.color ?? '#ffb357';
+    case 'co2': return '#9fdcff';
+    case 'flame': return '#ff8a2a';
+    case 'spark': return '#ffd45e';
+    case 'speaker': return '#9aa5b5';
+    case 'barrier': return '#8792a3';
+    case 'truss': return '#4a5566';
+    default: return '#6f7b8b';
+  }
+}
+
+function segDist(px: number, py: number, a: Pt, b: Pt): number {
+  const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy || 1;
+  const t = clamp(((px - a[0]) * dx + (py - a[1]) * dy) / l, 0, 1);
+  return Math.hypot(px - a[0] - dx * t, py - a[1] - dy * t);
+}
+
+// ── Component ─────────
+interface Proj {
+  s: number;
+  ox: number;
+  oy: number;
+}
+
+export interface PlanViewProps {
+  stage: Stage;
+  view: ViewId;
+  selId: string | null;
+  onSelect: (id: string) => void;
+  /** `live` is true while a pointer drag is moving it. */
+  onMove: (id: string, x: number, z: number, live: boolean) => void;
+  onMoveEnd: () => void;
+}
+
+export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: PlanViewProps) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const pv = useRef<Proj>({ s: 1, ox: 0, oy: 0 });
+  const drag = useRef<{ id: string; dx: number; dz: number; moved: boolean } | null>(null);
+  const [size, setSize] = useState(0);
+
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const ro = new ResizeObserver(() => setSize(c.clientWidth));
+    ro.observe(c);
+    return () => ro.disconnect();
+  }, []);
+
+  // ── Drawing ─────────
+  useEffect(() => {
+    const c = ref.current, ctx = c?.getContext('2d');
+    if (!c || !ctx) return;
+    const W = c.clientWidth, H = c.clientHeight, r = stage.room;
+    if (!W || !H) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) {
+      c.width = Math.round(W * dpr);
+      c.height = Math.round(H * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const p = pv.current;
+    p.s = Math.min((W - PLAN_PAD_PX) / r.w, (H - PLAN_PAD_PX) / r.d);
+    p.ox = W / 2;
+    p.oy = H / 2 - (r.z0 + r.d / 2) * p.s;
+    // Read by the harness, which has to turn metres into pixels to drag.
+    c.dataset.scale = String(p.s);
+    c.dataset.ox = String(p.ox);
+    c.dataset.oy = String(p.oy);
+    const J = (x: number, z: number): Pt => [p.ox + x * p.s, p.oy + z * p.s];
+
+    ctx.clearRect(0, 0, W, H);
+    let [a, b] = J(-r.w / 2, r.z0);
+    let [e, f] = J(r.w / 2, r.z0 + r.d);
+    ctx.strokeStyle = '#262d39';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(a, b, e - a, f - b);
+    ctx.font = '12px Inter, sans-serif';
+    ctx.textBaseline = 'middle';
+    const order = (k: string): number => (k === 'crowd' ? 0 : k === 'deck' ? 1 : k === 'booth' ? 2 : 3);
+    let selPt: [number, number, string] | null = null;
+
+    for (const it of [...stage.items].sort((u, v) => order(u.kind) - order(v.kind))) {
+      const sh = shapeOf(it), col = planColor(it);
+      ctx.strokeStyle = ctx.fillStyle = col;
+      ctx.lineWidth = 1.5;
+      let cx = 0, cy = 0;
+      if (sh.t === 'rect') {
+        [a, b] = J(sh.x0, sh.z0);
+        [e, f] = J(sh.x1, sh.z1);
+        cx = (a + e) / 2;
+        cy = (b + f) / 2;
+        if (it.kind === 'crowd') {
+          ctx.fillStyle = 'rgba(103,212,228,.07)';
+          ctx.fillRect(a, b, e - a, f - b);
+          ctx.fillStyle = '#6f7b8b';
+          ctx.fillText(it.name, a + 5, f - 10);
+        } else if (it.kind === 'deck') {
+          ctx.fillStyle = '#1b222c';
+          ctx.fillRect(a, b, e - a, f - b);
+          if (e - a > 60) {
+            ctx.fillStyle = '#6f7b8b';
+            ctx.fillText(it.name, a + 5, b + 10);
+          }
+        } else {
+          ctx.fillStyle = '#3a4554';
+          ctx.fillRect(a, b, Math.max(3, e - a), Math.max(3, f - b));
+        }
+      } else if (sh.t === 'seg') {
+        const A = J(...sh.a), B = J(...sh.b);
+        cx = (A[0] + B[0]) / 2;
+        cy = (A[1] + B[1]) / 2;
+        ctx.lineWidth = it.kind === 'screen' ? 4 : 2;
+        if (it.kind === 'truss') ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(...A);
+        ctx.lineTo(...B);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        const pts = sh.p.map((q) => J(q[0], q[1])), yw = it.yaw * DEG;
+        cx = pts.reduce((s, q) => s + q[0], 0) / pts.length;
+        cy = pts.reduce((s, q) => s + q[1], 0) / pts.length;
+        for (const [x, y] of pts) {
+          switch (it.kind) {
+            case 'laser':
+              ctx.beginPath(); ctx.arc(x, y, 4.5, 0, 7); ctx.fill();
+              ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(yw) * 14, y + Math.cos(yw) * 14); ctx.stroke();
+              break;
+            case 'heads':
+              ctx.fillRect(x - 3, y - 2, 6, 4);
+              ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(yw) * 7, y + Math.cos(yw) * 7); ctx.stroke();
+              break;
+            case 'speaker': case 'sub':
+              ctx.fillRect(x - 3.5, y - 3.5, 7, 7);
+              break;
+            case 'flame':
+              ctx.beginPath(); ctx.moveTo(x, y - 5); ctx.lineTo(x + 4, y + 3); ctx.lineTo(x - 4, y + 3); ctx.fill();
+              break;
+            case 'co2':
+              ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.stroke();
+              break;
+            case 'blinder':
+              ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
+              break;
+            default:
+              ctx.fillRect(x - 2.5, y - 2.5, 5, 5);
+          }
+        }
+      }
+      if (it.id === selId) selPt = [cx, cy, it.name];
+    }
+
+    if (selPt) {
+      ctx.strokeStyle = ACCENT;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(selPt[0], selPt[1], 11, 0, 7); ctx.stroke();
+      const tw = ctx.measureText(selPt[2]).width;
+      const tx = clamp(selPt[0] + 14, 4, W - tw - 10), ty = clamp(selPt[1] - 14, 10, H - 10);
+      ctx.fillStyle = 'rgba(10,12,16,.88)';
+      ctx.fillRect(tx - 4, ty - 10, tw + 8, 20);
+      ctx.fillStyle = '#e9eef4';
+      ctx.fillText(selPt[2], tx, ty);
+    }
+
+    // Where the camera stands, so the plan answers "what am I looking at".
+    const v = viewsFor(stage)[view];
+    if (v) {
+      const [x, y] = J(clamp(v.pos[0], -r.w / 2, r.w / 2), clamp(v.pos[2], r.z0, r.z0 + r.d));
+      const yw = Math.atan2(v.look[0] - v.pos[0], v.look[2] - v.pos[2]);
+      ctx.fillStyle = '#e9eef4';
+      ctx.beginPath();
+      ctx.moveTo(x + Math.sin(yw) * 10, y + Math.cos(yw) * 10);
+      ctx.lineTo(x + Math.sin(yw + 2.5) * 7, y + Math.cos(yw + 2.5) * 7);
+      ctx.lineTo(x + Math.sin(yw - 2.5) * 7, y + Math.cos(yw - 2.5) * 7);
+      ctx.fill();
+    }
+  }, [stage, view, selId, size]);
+
+  // ── Picking and moving ─────────
+  const J = (x: number, z: number): Pt => [pv.current.ox + x * pv.current.s, pv.current.oy + z * pv.current.s];
+  const distTo = (it: StageItem, mx: number, my: number): number => {
+    const sh = shapeOf(it);
+    if (sh.t === 'rect') return Infinity;
+    if (sh.t === 'seg') return segDist(mx, my, J(...sh.a), J(...sh.b));
+    return Math.min(...sh.p.map((q) => { const o = J(q[0], q[1]); return Math.hypot(o[0] - mx, o[1] - my); }));
+  };
+  const pick = (mx: number, my: number): StageItem | null => {
+    let best: StageItem | null = null, bd = PICK_RADIUS_PX;
+    const areas: StageItem[] = [];
+    for (const it of stage.items) {
+      const sh = shapeOf(it);
+      if (sh.t === 'rect') {
+        const [a, b] = J(sh.x0, sh.z0), [c, d] = J(sh.x1, sh.z1);
+        if (mx >= a - AREA_SLOP_PX && mx <= c + AREA_SLOP_PX && my >= b - AREA_SLOP_PX && my <= d + AREA_SLOP_PX) areas.push(it);
+        continue;
+      }
+      const dd = distTo(it, mx, my);
+      if (dd < bd) { bd = dd; best = it; }
+    }
+    if (best) {
+      // A new laser lands exactly on its truss. Whatever is a pixel or so closer by float noise, the piece already
+      // selected wins, or the first drag after Add moves the truss instead.
+      const cur = stage.items.find((i) => i.id === selId);
+      if (cur && cur !== best && distTo(cur, mx, my) <= bd + TIE_PX) return cur;
+      return best;
+    }
+    // Areas sit under everything else, and a booth sits on a deck sits in a crowd.
+    const rank: Record<string, number> = { booth: 0, deck: 1, crowd: 2 };
+    areas.sort((p, q) => rank[p.kind] - rank[q.kind]);
+    return areas[0] ?? null;
+  };
+  const world = (e: React.PointerEvent<HTMLCanvasElement>): [number, number, number, number] => {
+    const rc = e.currentTarget.getBoundingClientRect(), p = pv.current;
+    return [(e.clientX - rc.left - p.ox) / p.s, (e.clientY - rc.top - p.oy) / p.s, e.clientX - rc.left, e.clientY - rc.top];
+  };
+  const snap = (x: number, z: number): [number, number] => {
+    const r = stage.room;
+    return [clamp(Math.round(x / SNAP_M) * SNAP_M, -r.w / 2, r.w / 2), clamp(Math.round(z / SNAP_M) * SNAP_M, r.z0, r.z0 + r.d)];
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>): void => {
+    const [wx, wz, mx, my] = world(e), it = pick(mx, my);
+    if (!it) return;
+    onSelect(it.id);
+    drag.current = { id: it.id, dx: it.x - wx, dz: it.z - wz, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>): void => {
+    const d = drag.current;
+    if (!d) return;
+    const [wx, wz] = world(e), [x, z] = snap(wx + d.dx, wz + d.dz);
+    d.moved = true;
+    onMove(d.id, x, z, true);
+  };
+  const end = (): void => {
+    if (drag.current?.moved) onMoveEnd();
+    drag.current = null;
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>): void => {
+    const it = stage.items.find((i) => i.id === selId);
+    const d: Record<string, Pt> = { ArrowLeft: [-NUDGE_M, 0], ArrowRight: [NUDGE_M, 0], ArrowUp: [0, -NUDGE_M], ArrowDown: [0, NUDGE_M] };
+    const v = d[e.key];
+    if (!it || !v) return;
+    e.preventDefault();
+    const [x, z] = snap(it.x + v[0], it.z + v[1]);
+    onMove(it.id, x, z, false);
+  };
+
+  return (
+    <canvas
+      ref={ref}
+      className="plan"
+      tabIndex={0}
+      aria-label="Top-down plan of the room. Drag a piece to move it; arrow keys move the selected piece."
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onKeyDown={onKeyDown}
+    />
+  );
+}

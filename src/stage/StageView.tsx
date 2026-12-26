@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createStageScene, type StageScene } from './scene';
 import { audienceZones } from './fixtures';
 import { useLiveShow } from './useLiveShow';
@@ -20,6 +20,12 @@ export interface StageViewProps {
   toggles: Toggles;
   onToggles: (patch: Partial<Toggles>) => void;
   onHaze: (haze: number) => void;
+  /** Ends a Haze drag, so the whole drag is one undo step. */
+  onHazeEnd?: () => void;
+  view: ViewId;
+  onView: (id: ViewId) => void;
+  /** The builder panel. It is dropped in Output mode, which keeps only the canvas. */
+  side?: (output: boolean) => ReactNode;
 }
 
 function zoneLine(stage: Stage, scene: StageScene): { text: string; ok: boolean } {
@@ -30,10 +36,9 @@ function zoneLine(stage: Stage, scene: StageScene): { text: string; ok: boolean 
   return { text: `All ${total} laser beams stay above 3 m over the crowd`, ok: true };
 }
 
-export function StageView({ stage, toggles, onToggles, onHaze }: StageViewProps) {
+export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side }: StageViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = useState<StageScene | null>(null);
-  const [view, setViewId] = useState<ViewId>('floor');
   const [output, setOutput] = useState(false);
   const [zone, setZone] = useState<{ text: string; ok: boolean } | null>(null);
   const show = useLiveShow(scene, stage, toggles, NO_OUTPUTS);
@@ -54,10 +59,10 @@ export function StageView({ stage, toggles, onToggles, onHaze }: StageViewProps)
     };
   }, []);
 
-  const setView = useCallback((id: ViewId) => {
-    setViewId(id);
-    scene?.setView(id);
-  }, [scene]);
+  // The view is the store's, so it survives a reload; the scene only follows it.
+  useEffect(() => {
+    scene?.setView(view);
+  }, [scene, view]);
 
   // ── Output mode ─────────
   const toggleOutput = useCallback(() => {
@@ -162,51 +167,54 @@ export function StageView({ stage, toggles, onToggles, onHaze }: StageViewProps)
 
   return (
     <div className={output ? 'stage-app output' : 'stage-app'}>
-      <div className="stage-view">
-        <canvas
-          ref={canvasRef}
-          tabIndex={0}
-          aria-label="3D view of the stage. Drag, or use the arrow keys, to look around."
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={() => { drag.current = null; }}
-          onPointerCancel={() => { drag.current = null; }}
-          onDoubleClick={() => scene?.resetLook()}
-          onKeyDown={onCanvasKey}
-        />
-        {!output && (
-          <div className="hud" id="hud">
-            {show.waiting ? (
-              <b>{WAITING_COPY}</b>
-            ) : (
-              <>
-                <b>{SECTION_NAMES[show.section]}</b>
-                <span>{show.track ? `${show.track.title} · ` : ''}{show.bpm} BPM</span>
-              </>
-            )}
-          </div>
-        )}
-        {!output && zone && <div className={zone.ok ? 'hud z ok' : 'hud z'} id="hzone">{zone.text}</div>}
-      </div>
-      <div className="chrome">
-        <div className="bar">
-          <div className="seg" role="group" aria-label="Where you watch from">
-            {(scene?.views() ?? []).map((v) => (
-              <button key={v.id} className="btn" aria-pressed={v.id === view} onClick={() => setView(v.id)}>{v.name}</button>
-            ))}
-          </div>
-          <button className="btn out" onClick={toggleOutput}>Output</button>
+      <div className="stage-main">
+        <div className="stage-view">
+          <canvas
+            ref={canvasRef}
+            tabIndex={0}
+            aria-label="3D view of the stage. Drag, or use the arrow keys, to look around."
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={() => { drag.current = null; }}
+            onPointerCancel={() => { drag.current = null; }}
+            onDoubleClick={() => scene?.resetLook()}
+            onKeyDown={onCanvasKey}
+          />
+          {!output && (
+            <div className="hud" id="hud">
+              {show.waiting ? (
+                <b>{WAITING_COPY}</b>
+              ) : (
+                <>
+                  <b>{SECTION_NAMES[show.section]}</b>
+                  <span>{show.track ? `${show.track.title} · ` : ''}{show.bpm} BPM</span>
+                </>
+              )}
+            </div>
+          )}
+          {!output && zone && <div className={zone.ok ? 'hud z ok' : 'hud z'} id="hzone">{zone.text}</div>}
         </div>
-        <div className="bar toggles">
-          <button className="btn" aria-pressed={toggles.freeze} onClick={() => onToggles({ freeze: !toggles.freeze })}>Freeze movement</button>
-          <button className="btn" aria-pressed={toggles.blinder} {...held('blinder')}>Blinder</button>
-          <button className="btn" aria-pressed={toggles.blackout} {...held('blackout')}>Blackout (hold)</button>
-          <button className="btn w" aria-pressed={toggles.safety} onClick={() => onToggles({ safety: !toggles.safety })}>Safety zone</button>
-          <label className="rng">Haze <input type="range" min="0" max="1" step="0.01" value={stage.haze} onChange={(e) => onHaze(+e.target.value)} /></label>
-          <label className="chk"><input type="checkbox" checked={toggles.fullStrobe} onChange={(e) => onToggles({ fullStrobe: e.target.checked })} /> Full-speed strobes</label>
+        <div className="chrome">
+          <div className="bar">
+            <div className="seg" role="group" aria-label="Where you watch from">
+              {(scene?.views() ?? []).map((v) => (
+                <button key={v.id} className="btn" aria-pressed={v.id === view} onClick={() => onView(v.id)}>{v.name}</button>
+              ))}
+            </div>
+            <button className="btn out" onClick={toggleOutput}>Output</button>
+          </div>
+          <div className="bar toggles">
+            <button className="btn" aria-pressed={toggles.freeze} onClick={() => onToggles({ freeze: !toggles.freeze })}>Freeze movement</button>
+            <button className="btn" aria-pressed={toggles.blinder} {...held('blinder')}>Blinder</button>
+            <button className="btn" aria-pressed={toggles.blackout} {...held('blackout')}>Blackout (hold)</button>
+            <button className="btn w" aria-pressed={toggles.safety} onClick={() => onToggles({ safety: !toggles.safety })}>Safety zone</button>
+            <label className="rng">Haze <input type="range" min="0" max="1" step="0.01" value={stage.haze} onChange={(e) => onHaze(+e.target.value)} onPointerUp={onHazeEnd} onKeyUp={onHazeEnd} onBlur={onHazeEnd} /></label>
+            <label className="chk"><input type="checkbox" checked={toggles.fullStrobe} onChange={(e) => onToggles({ fullStrobe: e.target.checked })} /> Full-speed strobes</label>
+          </div>
+          <p className="hint">Drag the view to look around; double-click to reset it. Strobes are held to three flashes a second unless you turn on full speed. Hold B for the blinder, X for blackout, F for output.</p>
         </div>
-        <p className="hint">Drag the view to look around; double-click to reset it. Strobes are held to three flashes a second unless you turn on full speed. Hold B for the blinder, X for blackout, F for output.</p>
       </div>
+      {side?.(output)}
     </div>
   );
 }

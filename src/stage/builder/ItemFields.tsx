@@ -1,0 +1,87 @@
+import { FIELDS } from '../model';
+import type { FieldSpec, Room, StageItem } from '../types';
+
+// Kinds with no height or no turn: the mockup's NOY and NOYAW (L463).
+const NO_HEIGHT = new Set(['deck', 'crowd', 'barrier', 'sub']);
+const NO_TURN = new Set(['deck', 'crowd']);
+const TEXT_MAX_CHARS = 24;
+
+const range = (key: string, label: string, min: number, max: number, step: number, unit: string): FieldSpec =>
+  ({ key, label, type: 'range', min, max, step, unit });
+
+/** Mockup commonFields (L1637): the fields every piece has, with ends that follow the room. */
+function commonFields(it: StageItem, r: Room): FieldSpec[] {
+  const f: FieldSpec[] = [
+    { key: 'name', label: 'Name', type: 'text' },
+    range('x', 'Left to right', -r.w / 2, r.w / 2, 0.5, ' m'),
+    range('z', 'Front to back', r.z0, r.z0 + r.d, 0.5, ' m'),
+  ];
+  if (!NO_HEIGHT.has(it.kind)) f.push(range('y', 'Height', 0, r.h, 0.1, ' m'));
+  if (!NO_TURN.has(it.kind)) f.push(range('yaw', 'Turn', -180, 180, 1, '°'));
+  return f;
+}
+
+function show(f: FieldSpec & { type: 'range' }, v: number): string {
+  return (f.step < 1 ? Math.round(v * 100) / 100 : Math.round(v)) + f.unit;
+}
+
+export interface ItemFieldsProps {
+  item: StageItem;
+  room: Room;
+  /** `live` is a slider or text move: it joins one undo step until `onEnd`. */
+  onChange: (key: string, value: number | string | boolean, live: boolean) => void;
+  onEnd: () => void;
+}
+
+export function ItemFields({ item, room, onChange, onEnd }: ItemFieldsProps) {
+  const rec = item as unknown as Record<string, unknown>;
+  const gesture = { onPointerUp: onEnd, onKeyUp: onEnd, onBlur: onEnd };
+  return (
+    <>
+      <h3 className="sub">{item.name}</h3>
+      {[...commonFields(item, room), ...FIELDS[item.kind]].map((f) => {
+        const id = 'p-' + f.key, v = rec[f.key];
+        if (f.type === 'range') {
+          const n = typeof v === 'number' ? v : f.min;
+          return (
+            <label className="f" key={f.key}>
+              <span>{f.label}<output id={'o-' + f.key}>{show(f, n)}</output></span>
+              <input type="range" id={id} min={f.min} max={f.max} step={f.step} value={n} onChange={(e) => onChange(f.key, +e.target.value, true)} {...gesture} />
+            </label>
+          );
+        }
+        if (f.type === 'select') {
+          return (
+            <label className="f" key={f.key}>
+              <span>{f.label}</span>
+              <select id={id} value={typeof v === 'string' ? v : ''} onChange={(e) => onChange(f.key, e.target.value, false)}>
+                {f.options.map(([val, label]) => <option key={val} value={val}>{label}</option>)}
+              </select>
+            </label>
+          );
+        }
+        if (f.type === 'color') {
+          return (
+            <label className="f" key={f.key}>
+              <span>{f.label}</span>
+              <input type="color" id={id} value={typeof v === 'string' ? v : '#ffffff'} onChange={(e) => onChange(f.key, e.target.value, true)} {...gesture} />
+            </label>
+          );
+        }
+        if (f.type === 'check') {
+          return (
+            <label className="chk" key={f.key}>
+              <input type="checkbox" id={id} checked={v === true} onChange={(e) => onChange(f.key, e.target.checked, false)} /> {f.label}
+            </label>
+          );
+        }
+        return (
+          <label className="f" key={f.key}>
+            <span>{f.label}</span>
+            <input type="text" id={id} maxLength={TEXT_MAX_CHARS} value={typeof v === 'string' ? v : ''} onChange={(e) => onChange(f.key, e.target.value, true)} onBlur={onEnd} />
+          </label>
+        );
+      })}
+    </>
+  );
+}
