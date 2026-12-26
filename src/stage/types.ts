@@ -5,7 +5,7 @@
 // ── Vocabulary ─────────
 export type ItemKind =
   | 'deck' | 'booth' | 'barrier' | 'truss' | 'crowd' | 'riser' | 'catwalk' | 'tower'
-  | 'speaker' | 'sub'
+  | 'speaker' | 'sub' | 'frontfill' | 'delaytower'
   | 'laser' | 'heads' | 'tubes' | 'strobe' | 'blinder' | 'screen'
   | 'co2' | 'flame' | 'spark'
   | 'mirrorball' | 'pixelbar' | 'par' | 'followspot' | 'confetti' | 'lowfog';
@@ -56,6 +56,18 @@ export interface StageItem {
   text?: string;
   /** A name a pad can target to light several items together, like "Truss left". */
   group?: string;
+  /**
+   * A sound item's vertical aim, in degrees up from level; its horizontal aim
+   * is `yaw`. Not `tilt`: on a line array that is the Curve, the splay
+   * between its boxes, which the 3D view draws and the acoustic model ignores.
+   */
+  aim?: number;
+  /** A sound item's coverage, in degrees: the full cone, edge to edge, where it is 6 dB down. */
+  coverage?: number;
+  levelDb?: number;
+  delayMs?: number;
+  /** A sub's polarity flipped. */
+  invert?: boolean;
 }
 
 export interface Stage {
@@ -74,6 +86,32 @@ export interface StageStore {
   currentId: string;
   user: Stage[];
   view: ViewId;
+}
+
+// ── Sound ─────────
+/**
+ * One point the acoustic model hears from, resolved by `fixtures.soundSources`:
+ * a speaker, front fill or delay tower is one source, and each unit of a sub
+ * row is its own, at the position its row slot puts it. `id` is the item's id
+ * and `unit` the sub unit's index (0 for everything else). `boxes` is a line
+ * array's box count (1 for everything else). Every field is filled, so the
+ * model never guesses at a default.
+ */
+export interface SoundSource {
+  id: string;
+  unit: number;
+  name: string;
+  kind: 'speaker' | 'sub' | 'frontfill' | 'delaytower';
+  x: number;
+  y: number;
+  z: number;
+  yawDeg: number;
+  aimDeg: number;
+  coverageDeg: number;
+  levelDb: number;
+  delayMs: number;
+  invert: boolean;
+  boxes: number;
 }
 
 // ── Builder fields ─────────
@@ -402,7 +440,7 @@ export interface FixtureFrame {
   /** The beat the movement was computed at: the live beat, or the one Freeze is holding. */
   beat: number;
   haze: number;
-  /** In `stage.items` order, with the structure items (deck, booth, barrier, truss, crowd, riser, catwalk, tower, speaker, sub) left out. */
+  /** In `stage.items` order, with the structure and sound items (deck, booth, barrier, truss, crowd, riser, catwalk, tower, speaker, sub, frontfill, delaytower) left out. */
   fixtures: FixtureState[];
 }
 

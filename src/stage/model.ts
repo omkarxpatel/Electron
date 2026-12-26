@@ -24,8 +24,8 @@ export const DEF: Record<ItemKind, Defaults> = {
   barrier: { name: 'Barrier', x: 0, y: 0, z: -12.6, yaw: 0, w: 30 },
   truss: { name: 'Truss', x: 0, y: 11, z: -15, yaw: 0, w: 30, legs: true },
   crowd: { name: 'Crowd', x: 0, y: 0, z: 7, yaw: 0, w: 31, d: 38, density: 0.5 },
-  speaker: { name: 'Line array', x: -14, y: 9, z: -14, yaw: 0, count: 8, tilt: 8 },
-  sub: { name: 'Subs', x: 0, y: 0, z: -13.6, yaw: 0, count: 6, gap: 1.3 },
+  speaker: { name: 'Line array', x: -14, y: 9, z: -14, yaw: 0, count: 8, tilt: 8, aim: -5, coverage: 90, levelDb: 0, delayMs: 0 },
+  sub: { name: 'Subs', x: 0, y: 0, z: -13.6, yaw: 0, count: 6, gap: 1.3, levelDb: 0, delayMs: 0, invert: false },
   laser: { name: 'Laser', x: 0, y: 10.4, z: -15, yaw: 0, tilt: -10, beams: 16, spread: 50, pattern: 'fan', speed: 1, colorMode: 'solid', color: '#39ff7a', color2: '#ff3df0', driver: 'kick', flip: false },
   heads: { name: 'Moving heads', x: 0, y: 10.6, z: -10, yaw: 0, count: 6, gap: 3.5, spread: 8, tilt: -55, pattern: 'sweep', speed: 1, colorMode: 'solid', color: '#ffffff', color2: '#7a6bff', driver: 'bass', flip: false },
   tubes: { name: 'Light tubes', x: -10, y: 1.4, z: -15, yaw: 0, count: 6, gap: 0.9, h: 6.5, pattern: 'chase', colorMode: 'palette', color: '#ffffff', color2: '#ff3df0', driver: 'kick', flip: false },
@@ -48,12 +48,24 @@ export const DEF: Record<ItemKind, Defaults> = {
   riser: { name: 'Riser', x: 0, y: 0, z: -12, yaw: 0, w: 6, d: 3, h: 0.6 },
   catwalk: { name: 'Catwalk', x: 0, y: 0, z: -4, yaw: 0, w: 2, d: 14, h: 1.2 },
   tower: { name: 'Tower', x: 10, y: 0, z: 10, yaw: 0, w: 2, d: 2, h: 8 },
+  // Sound added with the acoustic model. A front fill sits on the deck lip for
+  // the first rows the hang flies over; a delay tower stands out in the crowd.
+  frontfill: { name: 'Front fill', x: 0, y: 1.2, z: -13.6, yaw: 0, aim: -10, coverage: 90, levelDb: -6, delayMs: 0 },
+  delaytower: { name: 'Delay tower', x: -10, y: 9, z: 12, yaw: 0, aim: -5, coverage: 70, levelDb: -3, delayMs: 0 },
 };
 
 // ── Editable fields ─────────
 const RG = (key: string, label: string, min: number, max: number, step: number, unit: string): FieldSpec =>
   ({ key, label, type: 'range', min, max, step, unit });
 const SEL = (key: string, label: string, options: Opts): FieldSpec => ({ key, label, type: 'select', options });
+// What the acoustic model reads off a speaker, front fill or delay tower. Aim
+// is the whole box's vertical aim; a line array's own splay is its Curve.
+const AIMED: FieldSpec[] = [
+  RG('aim', 'Aim up or down', -30, 15, 1, '°'),
+  RG('coverage', 'Coverage', 30, 120, 5, '°'),
+  RG('levelDb', 'Level', -20, 6, 0.5, ' dB'),
+  RG('delayMs', 'Delay', 0, 300, 0.1, ' ms'),
+];
 const COLF: FieldSpec[] = [
   SEL('colorMode', 'Own colors', CMODES),
   { key: 'color', label: 'First color', type: 'color' },
@@ -68,8 +80,8 @@ export const FIELDS: Record<ItemKind, FieldSpec[]> = {
   barrier: [RG('w', 'Length', 2, 60, 0.5, ' m')],
   truss: [RG('w', 'Length', 2, 60, 0.5, ' m'), { key: 'legs', label: 'Legs to the floor', type: 'check' }],
   crowd: [RG('w', 'Width', 4, 70, 1, ' m'), RG('d', 'Depth', 4, 70, 1, ' m'), RG('density', 'People per m²', 0.1, 1.2, 0.05, '')],
-  speaker: [RG('count', 'Boxes', 1, 16, 1, ''), RG('tilt', 'Curve', 0, 20, 1, '°')],
-  sub: [RG('count', 'Subs', 1, 16, 1, ''), RG('gap', 'Gap', 0.8, 3, 0.1, ' m')],
+  speaker: [RG('count', 'Boxes', 1, 16, 1, ''), RG('tilt', 'Curve', 0, 20, 1, '°'), ...AIMED],
+  sub: [RG('count', 'Subs', 1, 16, 1, ''), RG('gap', 'Gap', 0.8, 3, 0.1, ' m'), RG('levelDb', 'Level', -20, 6, 0.5, ' dB'), RG('delayMs', 'Delay', 0, 300, 0.1, ' ms'), { key: 'invert', label: 'Flip polarity', type: 'check' }],
   laser: [SEL('pattern', 'Own pattern', PATTERNS), RG('beams', 'Beams', 1, 48, 1, ''), RG('spread', 'Spread', 2, 60, 1, '°'), RG('tilt', 'Tilt', -80, 80, 1, '°'), RG('speed', 'Speed', 0.25, 4, 0.25, '×'), ...COLF],
   heads: [SEL('pattern', 'Own movement', HPATTERNS), RG('count', 'Heads', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 6, 0.5, ' m'), RG('spread', 'Beam angle', 2, 30, 1, '°'), RG('tilt', 'Tilt', -85, 85, 1, '°'), RG('speed', 'Speed', 0.25, 4, 0.25, '×'), ...COLF],
   tubes: [SEL('pattern', 'Own pattern', TPATTERNS), RG('count', 'Tubes', 1, 16, 1, ''), RG('gap', 'Gap', 0.3, 3, 0.1, ' m'), RG('h', 'Tube height', 1, 12, 0.5, ' m'), ...COLF],
@@ -90,11 +102,13 @@ export const FIELDS: Record<ItemKind, FieldSpec[]> = {
   riser: [RG('w', 'Width', 1, 20, 0.5, ' m'), RG('d', 'Depth', 1, 10, 0.5, ' m'), RG('h', 'Height', 0.2, 3, 0.1, ' m')],
   catwalk: [RG('w', 'Width', 1, 6, 0.5, ' m'), RG('d', 'Length', 2, 40, 0.5, ' m'), RG('h', 'Height', 0.3, 2, 0.1, ' m')],
   tower: [RG('w', 'Width', 1, 4, 0.5, ' m'), RG('d', 'Depth', 1, 4, 0.5, ' m'), RG('h', 'Height', 2, 20, 0.5, ' m')],
+  frontfill: [...AIMED],
+  delaytower: [...AIMED],
 };
 
 export const ADD_GROUPS: [string, [ItemKind, string][]][] = [
   ['Structure', [['deck', 'Stage deck'], ['booth', 'DJ booth'], ['barrier', 'Barrier'], ['truss', 'Truss'], ['crowd', 'Crowd area'], ['riser', 'Riser'], ['catwalk', 'Catwalk'], ['tower', 'Tower']]],
-  ['Sound', [['speaker', 'Line array'], ['sub', 'Subs']]],
+  ['Sound', [['speaker', 'Line array'], ['sub', 'Subs'], ['frontfill', 'Front fill'], ['delaytower', 'Delay tower']]],
   ['Light', [['laser', 'Laser'], ['heads', 'Moving heads'], ['tubes', 'Light tubes'], ['strobe', 'Strobes'], ['blinder', 'Blinders'], ['screen', 'Screen'], ['mirrorball', 'Mirror ball'], ['pixelbar', 'Pixel bar'], ['par', 'PAR wash'], ['followspot', 'Followspot']]],
   ['Effects', [['co2', 'CO2 jets'], ['flame', 'Flames'], ['spark', 'Cold sparks'], ['confetti', 'Confetti'], ['lowfog', 'Low fog']]],
 ];
@@ -172,6 +186,10 @@ function festivalStage(): Stage {
     mk('truss', { name: 'Upstage truss', x: 0, y: 15.5, z: -23, w: 36 }),
     ...pair('speaker', { name: 'Line array', x: -21, y: 12.5, z: -15.5, count: 12, tilt: 10 }),
     mk('sub', { name: 'Sub row', x: 0, z: -14.2, count: 10, gap: 2.6 }),
+    // 97 ms is acoustics.alignDelays for these: the 29.82 m from each hang,
+    // 86.95 ms, plus the 10 ms that keeps the sound coming from the stage.
+    // check:stage holds the two equal, so moving either says so.
+    ...pair('delaytower', { name: 'Delay tower', x: -10, y: 9, z: 12, delayMs: 97 }),
     mk('barrier', { x: 0, z: -12.4, w: 44 }),
     mk('crowd', { x: 0, z: 10, w: 52, d: 44, density: 0.45 }),
     ...[-12, -4].flatMap((x) => pair('laser', { name: x < -8 ? 'Truss laser outer' : 'Truss laser inner', x, y: 13.6, z: -16, yaw: -8, tilt: -10, beams: 12, spread: 60, pattern: 'fan', colorMode: 'rainbow', driver: 'kick' })),

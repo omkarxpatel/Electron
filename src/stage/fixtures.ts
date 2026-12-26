@@ -7,7 +7,7 @@
 // output blanks audience-scanning beams with the maths the Safety zone draws.
 // Import-free (bar `import type`) so check:stage can run it under plain node.
 import type {
-  BeamState, Driver, Features, FixtureFrame, FixtureState, LaneLook, Lanes, Rgb, Room, Stage, StageItem, Toggles,
+  BeamState, Driver, Features, FixtureFrame, FixtureState, LaneLook, Lanes, Rgb, Room, SoundSource, Stage, StageItem, Toggles,
 } from './types';
 
 // ── Constants ─────────
@@ -47,6 +47,18 @@ const MIRROR_SPOT_DROP_M = 2;
 const FOLLOW_EYE_M = 1.7;
 /** With no booth or deck to find, it aims this far in from the back wall. */
 const FOLLOW_NO_STAGE_INSET_M = 5;
+/**
+ * A sound item's aim, coverage and level when it leaves them off: model.ts
+ * DEF's, which this module cannot import and stay runnable in check:stage.
+ * check:stage holds the two equal, so a default changed in one place says so.
+ */
+const SOUND_DEFAULTS = {
+  speaker: { aimDeg: -5, coverageDeg: 90, levelDb: 0 },
+  frontfill: { aimDeg: -10, coverageDeg: 90, levelDb: -6 },
+  delaytower: { aimDeg: -5, coverageDeg: 70, levelDb: -3 },
+} as const;
+/** A sub has no horn to aim: the acoustic model hears every sub unit the same way round. */
+const SUB_COVERAGE_DEG = 360;
 
 // ── Types ─────────
 export type Vec3 = [number, number, number];
@@ -720,4 +732,41 @@ export function beamInZone(stage: Stage, o: Readonly<Vec3>, d: Readonly<Vec3>, l
     return true;
   }
   return false;
+}
+
+// ── Sound ─────────
+/** beamWorld's straight-ahead beam: only its origin is read, so a sub unit sits where its row slot is. */
+const ROW_SLOT: BeamState = { pan: 0, tilt: 0, color: { r: 0, g: 0, b: 0 }, dimmer: 0 };
+
+/**
+ * Every point the acoustic model hears from, in `stage.items` order: the one
+ * place sound geometry is resolved. A speaker, front fill or delay tower is
+ * one source, with a line array's boxes in `boxes`. Each sub unit is its own
+ * source at the origin beamWorld gives that unit, the same row maths the 3D
+ * rig and the plan place it with: acoustics.ts takes these points and does no
+ * row maths of its own, so a sub it hears is never somewhere other than where
+ * it is drawn. A field the item leaves off takes its kind's default.
+ */
+export function soundSources(stage: Stage): SoundSource[] {
+  const out: SoundSource[] = [];
+  for (const it of stage.items) {
+    const kind = it.kind;
+    if (kind === 'sub') {
+      for (let u = 0; u < unitCount(it); u++) {
+        const o = beamWorld(it, u, ROW_SLOT).origin;
+        out.push({
+          id: it.id, unit: u, name: it.name, kind, x: o[0], y: o[1], z: o[2], yawDeg: it.yaw,
+          aimDeg: 0, coverageDeg: SUB_COVERAGE_DEG, levelDb: it.levelDb ?? 0, delayMs: it.delayMs ?? 0, invert: it.invert ?? false, boxes: 1,
+        });
+      }
+    } else if (kind === 'speaker' || kind === 'frontfill' || kind === 'delaytower') {
+      const d = SOUND_DEFAULTS[kind];
+      out.push({
+        id: it.id, unit: 0, name: it.name, kind, x: it.x, y: it.y, z: it.z, yawDeg: it.yaw,
+        aimDeg: it.aim ?? d.aimDeg, coverageDeg: it.coverage ?? d.coverageDeg, levelDb: it.levelDb ?? d.levelDb,
+        delayMs: it.delayMs ?? 0, invert: it.invert ?? false, boxes: unitCount(it),
+      });
+    }
+  }
+  return out;
 }

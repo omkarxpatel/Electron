@@ -72,6 +72,7 @@ async function loadModules() {
       'src/stage/replay.ts',
       'src/stage/takeEdit.ts',
       'src/stage/songMap.ts',
+      'src/stage/acoustics.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -95,7 +96,8 @@ async function loadModules() {
   const replay = await import(pathToFileURL(join(out, 'stage/replay.js')).href);
   const takeEdit = await import(pathToFileURL(join(out, 'stage/takeEdit.js')).href);
   const songMap = await import(pathToFileURL(join(out, 'stage/songMap.js')).href);
-  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, songMap, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const acoustics = await import(pathToFileURL(join(out, 'stage/acoustics.js')).href);
+  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, songMap, acoustics, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -105,7 +107,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, songMap, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, songMap, acoustics, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 // The mockup's eight lanes, and the six fixture kinds added after it with their lanes, in LANES order.
 const PHASE1_LANES = ['screens', 'lasers', 'beams', 'tubes', 'strobes', 'co2', 'flame', 'spark'];
@@ -113,6 +115,8 @@ const NEW_KINDS = ['mirrorball', 'pixelbar', 'par', 'followspot', 'confetti', 'l
 const NEW_LANES = ['mirrorball', 'pixels', 'wash', 'follow', 'confetti', 'fog'];
 // Structure added with the builder's item list: nothing to light, so no lane.
 const STRUCTURE_KINDS = ['riser', 'catwalk', 'tower'];
+// What the acoustic model hears. Front fills and delay towers emit no light either.
+const SOUND_KINDS = ['speaker', 'sub', 'frontfill', 'delaytower'];
 
 // ── Built-in stages ─────────
 console.log('Built-in stages');
@@ -1643,8 +1647,10 @@ check('targets: a group lists only that lane\'s members, in stage order',
   // The new kinds (the six fixtures, then riser, catwalk and tower) are in no
   // built-in, so their defaults ride on a stage of their own: a default outside
   // its own slider is clamped on reload, and the piece someone just added
-  // changes under them.
-  const added = [...NEW_KINDS, ...STRUCTURE_KINDS];
+  // changes under them. The sound kinds ride along too: the speaker and sub
+  // gained aim, coverage, level, delay and polarity, and a front fill is in no
+  // built-in either.
+  const added = [...NEW_KINDS, ...STRUCTURE_KINDS, ...SOUND_KINDS];
   const sixStage = { ...BUILT_IN[0], id: 'six', items: added.map((k) => newItem(k, new Set())) };
   check('model: built-ins pass sanitizeStage unchanged, and so do the new kinds\' defaults',
     BUILT_IN.every((s) => isDeepStrictEqual(sanitizeStage(JSON.parse(JSON.stringify(s))), s)) &&
@@ -3178,6 +3184,259 @@ console.log('Song map and the AI bake');
       t !== null && capped.worst <= 3 && capped.flashes >= 10 && full.worst > 3,
       `worst ${capped.worst}/s over ${capped.flashes} strobe flashes; ${full.worst}/s with Full-speed strobes`);
   }
+}
+
+// ── Sound: the acoustic model ─────────
+// What the Sound tab will draw: a listener's level per band, who arrives
+// first, the image, clarity and the delay-tower notes (D17). Every failure
+// here is silent by construction: a sign slip in the yaw, a coverage term off
+// by a factor of two, or subs summed in power instead of pressure all draw a
+// plausible heatmap and a confident note. So each case puts its sources where
+// the answer is known in closed form. The model is visual only: nothing here
+// touches the app's real audio.
+console.log('Sound');
+{
+  const { soundSources } = fixtures;
+  const { hearAt, alignedDelayMs, alignDelays, heatmap, BANDS, MS_PER_M, EAR_HEIGHT_M } = acoustics;
+  const EAR = 1.7;
+  const AHEAD = { pan: 0, tilt: 0, color: { r: 0, g: 0, b: 0 }, dimmer: 0 };
+  // Hand-placed items at ear height, level and facing +z (one box, no delay)
+  // unless a case says otherwise, resolved through soundSources as the Sound
+  // tab will resolve them.
+  const ON_AXIS = {
+    speaker: { count: 1, aim: 0, coverage: 90, levelDb: 0, delayMs: 0 },
+    sub: { count: 1, levelDb: 0, delayMs: 0, invert: false },
+    delaytower: { aim: 0, coverage: 70, levelDb: -3, delayMs: 0 },
+  };
+  const place = (items) => ({
+    ...festival, id: 'sound',
+    items: items.map((o, i) => ({ id: `${o.kind}-${i + 1}`, name: o.kind === 'delaytower' ? 'Delay tower' : o.kind, x: 0, y: EAR, z: 0, yaw: 0, ...ON_AXIS[o.kind], ...o })),
+  });
+  const hear = (items, x, z) => hearAt(soundSources(place(items)), { x, z, y: EAR });
+  const near = (a, b, eps) => Math.abs(a - b) <= eps;
+  const f3 = (v) => (Number.isFinite(v) ? v.toFixed(3) : String(v));
+  const MAIN = { kind: 'speaker' };
+  // The plan's worked example: a main at z 0, a tower 7.2 m out, a listener 10 m behind the tower.
+  const TOWER_AT = (delayMs, o = {}) => [MAIN, { kind: 'delaytower', z: 7.2, delayMs, ...o }];
+  const towerNotes = (h) => h.notes.filter((n) => n.startsWith('Delay tower'));
+
+  checkTry('acoustics: 2.915 ms per metre', () => {
+    const ms = hear([MAIN], 0, 34.3).arrivals[0].ms;
+    return { ok: near(MS_PER_M, 2.915, 0.001) && near(ms, 100, 0.01), detail: `${MS_PER_M} ms/m; 34.3 m arrives at ${f3(ms)} ms` };
+  });
+
+  checkTry('acoustics: inverse square', () => {
+    const a = hear([MAIN], 0, 10).db.mid, b = hear([MAIN], 0, 20).db.mid;
+    // A listener with no height stands at ear height.
+    const src = soundSources(place([MAIN]));
+    const ear = EAR_HEIGHT_M === 1.7 && isDeepStrictEqual(hearAt(src, { x: 0, z: 10 }), hearAt(src, { x: 0, z: 10, y: 1.7 }));
+    return { ok: near(a - b, 6.02, 0.01) && ear, detail: `${f3(a - b)} dB; y defaults to ear height: ${ear}` };
+  });
+
+  checkTry('acoustics: air absorption on the high band only', () => {
+    const a = hear([MAIN], 0, 10).db, b = hear([MAIN], 0, 20).db;
+    const drop = Object.fromEntries(BANDS.map((k) => [k, a[k] - b[k]]));
+    const ok = BANDS.join() === 'sub,low,mid,high' && near(drop.high, 7.02, 0.01) && ['sub', 'low', 'mid'].every((k) => near(drop[k], 6.02, 0.01));
+    return { ok, detail: BANDS.map((k) => `${k} ${f3(drop[k])}`).join(', ') };
+  });
+
+  checkTry('acoustics: coverage edge at -6 dB', () => {
+    const rad = Math.PI / 180;
+    const at = (deg) => hear([MAIN], 10 * Math.sin(deg * rad), 10 * Math.cos(deg * rad)).db.mid;
+    const on = at(0), half = on - at(45), full = on - at(90);
+    // The turn and the aim are beamWorld's: yaw 90 faces +x, and a box aimed
+    // 10° down is on axis for a listener 10° below it (124 dB at 1 m, less the distance).
+    const turned = hear([{ kind: 'speaker', yaw: 90 }], 10, 0).db.mid;
+    const down = hear([{ kind: 'speaker', y: EAR + 10 * Math.tan(10 * rad), aim: -10 }], 0, 10).db.mid;
+    const downWant = 124 - 20 * Math.log10(10 / Math.cos(10 * rad));
+    const ok = near(half, 6, 0.05) && near(full, 24, 0.05) && near(turned, on, 1e-9) && near(down, downWant, 1e-9);
+    return { ok, detail: `half ${f3(half)} dB, full ${f3(full)} dB; yaw 90 at +x ${f3(turned)} vs ${f3(on)}; aimed down ${f3(down)} vs ${f3(downWant)}` };
+  });
+
+  checkTry('acoustics: subs are omnidirectional', () => {
+    const ring = [[0, 10], [10, 0], [0, -10], [-10, 0]].map(([x, z]) => hear([{ kind: 'sub' }], x, z).db);
+    const unitOmni = ring.every((db) => BANDS.every((k) => near(db[k], ring[0][k], 1e-9)));
+    // A box's own sub band is omnidirectional too; its mid, 90° off axis, is the control.
+    const front = hear([MAIN], 0, 10).db, side = hear([MAIN], 10, 0).db;
+    const ok = unitOmni && near(front.sub, side.sub, 1e-9) && front.mid - side.mid > 20;
+    return { ok, detail: `sub unit round a ring: ${ring.map((db) => f3(db.sub)).join(' ')}; a box's sub ${f3(front.sub)} vs ${f3(side.sub)}, mid ${f3(front.mid)} vs ${f3(side.mid)}` };
+  });
+
+  checkTry('acoustics: uncorrelated sources add in power', () => {
+    const one = hear([{ kind: 'speaker', x: -5 }], 0, 10).db.mid;
+    const two = hear([{ kind: 'speaker', x: -5 }, { kind: 'speaker', x: 5 }], 0, 10).db.mid;
+    return { ok: near(two - one, 3.01, 0.01), detail: `+${f3(two - one)} dB` };
+  });
+
+  checkTry('acoustics: subs add coherently', () => {
+    const L = { kind: 'sub', x: -3 }, R = { kind: 'sub', x: 3 };
+    const one = hear([L], 0, 10).db.sub, pair = hear([L, R], 0, 10).db.sub;
+    const flipped = hear([L, { ...R, invert: true }], 0, 10).db.sub;
+    // Half a 60 Hz period late cancels too: delay is as honest a control as polarity.
+    const late = hear([L, { ...R, delayMs: 1000 / 120 }], 0, 10).db.sub;
+    const ok = near(pair - one, 6.02, 0.01) && one - flipped > 30 && one - late > 30;
+    return { ok, detail: `pair +${f3(pair - one)} dB; one flipped ${f3(flipped - one)} dB; one half a period late ${f3(late - one)} dB` };
+  });
+
+  checkTry('acoustics: levelDb and delayMs add exactly', () => {
+    const a = hear([MAIN], 3, 12), b = hear([{ kind: 'speaker', levelDb: 3.5, delayMs: 12.5 }], 3, 12);
+    const ok = BANDS.every((k) => near(b.db[k] - a.db[k], 3.5, 1e-9)) && near(b.arrivals[0].ms - a.arrivals[0].ms, 12.5, 1e-9);
+    return { ok, detail: `${BANDS.map((k) => f3(b.db[k] - a.db[k])).join(' ')} dB; +${f3(b.arrivals[0].ms - a.arrivals[0].ms)} ms` };
+  });
+
+  checkTry('acoustics: alignDelays', () => {
+    // A second main, farther off, proves the nearest one is used.
+    const st = place([MAIN, { kind: 'speaker', z: -30 }, { kind: 'delaytower', z: 40 }]);
+    const src = soundSources(st), id = st.items[2].id;
+    const ms = alignedDelayMs(src, id), set = alignDelays(st, src).items[2].delayMs;
+    // A main that is itself delayed moves the tower with it, or Align would
+    // leave the tower early and its note would ask for the value it already has.
+    const late = place([{ kind: 'speaker', delayMs: 20 }, { kind: 'delaytower', z: 40 }]);
+    const lateMs = alignedDelayMs(soundSources(late), late.items[1].id);
+    // Out of the field's reach, a tower lands on the slider's end, not past it.
+    const far = place([MAIN, { kind: 'delaytower', z: 120 }]);
+    const clamped = alignDelays(far, soundSources(far)).items[1].delayMs;
+    const max = FIELDS.delaytower?.find((f) => f.key === 'delayMs')?.max;
+    const ok = near(ms, 126.6, 0.1) && set === ms && near(lateMs, 146.6, 0.1) && max === 300 && clamped === max &&
+      alignedDelayMs(src, 'nope') === null && alignedDelayMs(soundSources(place([{ kind: 'delaytower', z: 40 }])), 'delaytower-1') === null;
+    return { ok, detail: `${ms} ms, set ${set}; behind a 20 ms main ${lateMs}; 120 m out ${clamped} (field max ${max})` };
+  });
+
+  checkTry("acoustics: the spec's late-tower note", () => {
+    const st = place(TOWER_AT(53)), src = soundSources(st);
+    const before = hearAt(src, { x: 0, z: 17.2, y: EAR });
+    const fixed = alignDelays(st, src);
+    const after = hearAt(soundSources(fixed), { x: 0, z: 17.2, y: EAR });
+    const msOf = (h, id) => h.arrivals.find((a) => a.itemId === id).ms;
+    const delta = msOf(after, st.items[1].id) - msOf(after, st.items[0].id);
+    const want = 'Delay tower arrives 22 ms late: set it to 31 ms.';
+    const ok = before.notes.includes(want) && near(delta, 10, 0.1) && towerNotes(after).length === 0;
+    return { ok, detail: `before ${JSON.stringify(before.notes)}; aligned to ${fixed.items[1].delayMs} ms, Δ ${f3(delta)} ms; after ${JSON.stringify(after.notes)}` };
+  });
+
+  checkTry('acoustics: early tower note', () => {
+    const h = hear(TOWER_AT(0), 0, 17.2);
+    const want = 'Delay tower arrives 21 ms before the stage, so the sound seems to come from it. Set it to 31 ms.';
+    return { ok: h.notes.includes(want), detail: JSON.stringify(h.notes) };
+  });
+
+  checkTry('acoustics: image', () => {
+    const pair = [{ kind: 'speaker', x: -20 }, { kind: 'speaker', x: 20 }];
+    const mid = hear(pair, 0, 10), left = hear(pair, -10, 10), right = hear(pair, 10, 10);
+    const side = (h) => h.notes.filter((n) => n.startsWith('You hear mostly'));
+    const ok = Math.abs(mid.image) <= 1e-9 && left.image < 0 && right.image > 0 && side(mid).length === 0 &&
+      side(left).join() === 'You hear mostly the left speakers here.' && side(right).join() === 'You hear mostly the right speakers here.';
+    return { ok, detail: `centre ${mid.image}, 10 m left ${f3(left.image)}, 10 m right ${f3(right.image)}` };
+  });
+
+  checkTry('acoustics: clarity', () => {
+    const one = hear([MAIN], 0, 10).clarity;
+    const two = hear([{ kind: 'speaker', x: -5 }, { kind: 'speaker', x: 5, delayMs: 60 }], 0, 10).clarity;
+    // A sub unit a metre away arrives 55 ms before the main, but its mid is
+    // 28 dB under: it is masked, so it neither opens the D50 window nor counts
+    // as first. Opened by it, the window would shut before the main arrived
+    // and read the pit in front of every sub row as mud.
+    const pit = hear([MAIN, { kind: 'sub', z: 21 }], 0, 20);
+    const ok = near(one, 100, 1e-9) && near(two, 50, 0.5) && near(pit.clarity, 100, 1e-9) && pit.firstId === 'speaker-1' && pit.arrivals[0].itemId === 'sub-2';
+    return { ok, detail: `one ${f3(one)}, two 60 ms apart ${f3(two)}; a sub beside the listener: ${f3(pit.clarity)}, first ${pit.firstId}` };
+  });
+
+  checkTry('acoustics: an inaudible tower gets no note', () => {
+    // The late-tower layout with the tower turned away and turned down: still
+    // 32 ms late, but about 40 dB under the main. The audible one is the control.
+    const loud = towerNotes(hear(TOWER_AT(53), 0, 17.2));
+    const quiet = hear(TOWER_AT(53, { yaw: 180, levelDb: -20 }), 0, 17.2);
+    return { ok: loud.length === 1 && towerNotes(quiet).length === 0, detail: `audible: ${loud.length} note(s); turned away: ${JSON.stringify(quiet.notes)}` };
+  });
+
+  checkTry('acoustics: festival heatmap', () => {
+    const src = soundSources(festival), bad = [], seen = [];
+    for (const [mode, cells] of [['level', undefined], ['clarity', undefined], ['level', 16]]) {
+      const h = heatmap(festival, src, mode, cells), n = cells ?? 64;
+      if (!(h.cols >= 1 && h.rows >= 1 && h.cols <= n && h.rows <= n && h.values.length === h.cols * h.rows)) bad.push(`${mode}/${n}: ${h.cols}x${h.rows}, ${h.values.length} values`);
+      if (!h.values.every(Number.isFinite)) bad.push(`${mode}/${n}: a value is not finite`);
+      if (!(Number.isFinite(h.x0) && Number.isFinite(h.z0) && h.cellM > 0)) bad.push(`${mode}/${n}: grid ${h.x0} ${h.z0} ${h.cellM}`);
+      seen.push(`${mode} ${h.cols}x${h.rows} ${f3(Math.min(...h.values))}..${f3(Math.max(...h.values))}`);
+    }
+    return { ok: bad.length === 0, detail: bad.join('; ') || seen.join('; ') };
+  });
+
+  checkTry("model: the festival's delay towers equal alignDelays(stage, soundSources(stage)) within 0.1 ms", () => {
+    const towers = festival.items.filter((i) => i.kind === 'delaytower');
+    const aligned = alignDelays(festival, soundSources(festival));
+    const pairs = towers.map((t) => [t.delayMs, aligned.items.find((i) => i.id === t.id).delayMs]);
+    // The plan's arithmetic, by hand: line array L (-21, 12.5, -15.5) to tower L (-10, 9, 12).
+    const path = Math.hypot(-21 + 10, 12.5 - 9, -15.5 - 12), byHand = path * MS_PER_M + 10;
+    const ok = towers.length === 2 && pairs.every(([a, b]) => near(a, b, 0.1)) && near(path, 29.82, 0.01) && near(byHand, 96.95, 0.01) && towers.every((t) => t.delayMs === 97);
+    return { ok, detail: `${f3(path)} m, ${f3(path * MS_PER_M)} + 10 ms; ${pairs.map(([a, b]) => `${a} vs ${b}`).join(', ')}` };
+  });
+
+  checkTry('fixtures: soundSources puts each sub unit where beamWorld puts it', () => {
+    const row = festival.items.find((i) => i.kind === 'sub');
+    // Turned as well: the festival's row faces straight out, so x alone would pass a row that ignored yaw.
+    const turned = { ...row, id: 'sub-turned', x: 4, z: -10, yaw: 30 };
+    const bad = [];
+    for (const it of [row, turned]) {
+      const src = soundSources({ ...festival, items: [it] });
+      if (src.length !== it.count) bad.push(`${it.id}: ${src.length} sources for ${it.count} subs`);
+      src.forEach((s, u) => {
+        const o = beamWorld(it, u, AHEAD).origin;
+        if (!(s.kind === 'sub' && s.id === it.id && s.unit === u && near(s.x, o[0], 1e-9) && near(s.y, o[1], 1e-9) && near(s.z, o[2], 1e-9))) bad.push(`${it.id} unit ${u}`);
+      });
+    }
+    const all = soundSources(festival);
+    for (const it of festival.items.filter((i) => i.kind === 'speaker')) {
+      const s = all.filter((x) => x.id === it.id);
+      if (s.length !== 1 || s[0].boxes !== it.count) bad.push(`${it.id}: boxes ${s.map((x) => x.boxes).join()} for count ${it.count}`);
+    }
+    if (all.length !== 2 + row.count + 2) bad.push(`${all.length} festival sources`);
+    return { ok: bad.length === 0, detail: bad.join('; ') || `${all.length} festival sources` };
+  });
+
+  // A front fill and a delay tower emit no light: a state for one would shift
+  // every fixture after it out of the preview's index walk (draw.ts), as a
+  // structure kind's would. Cleaned through sanitizeStage first, so they are
+  // really on the stage.
+  checkTry('fixtures: sound kinds stay out of the frame', () => {
+    const taken = new Set(festival.items.map((i) => i.id));
+    const withSound = sanitizeStage(JSON.parse(JSON.stringify({ ...festival, items: [...festival.items, newItem('frontfill', taken), newItem('delaytower', taken)] })));
+    const soundIds = new Set(withSound.items.filter((i) => SOUND_KINDS.includes(i.kind)).map((i) => i.id));
+    const lightsOnly = { ...festival, items: festival.items.filter((i) => !SOUND_KINDS.includes(i.kind)) };
+    const f = frameAt(withSound, { beat: 10 }), n0 = frameAt(lightsOnly, { beat: 10 }).fixtures.length;
+    const ok = withSound.items.filter((i) => i.kind === 'frontfill' || i.kind === 'delaytower').length === 4 &&
+      f.fixtures.every((s) => !soundIds.has(s.id)) && f.fixtures.length === n0 && !fixtures.isFixture('frontfill') && !fixtures.isFixture('delaytower');
+    return { ok, detail: `${soundIds.size} sound items; ${f.fixtures.length} vs ${n0} fixtures` };
+  });
+
+  checkTry('model: sound fields, defaults and Add equipment are the plan\'s, and soundSources fills a missing field the same way', () => {
+    const want = {
+      speaker: { name: 'Line array', x: -14, y: 9, z: -14, yaw: 0, count: 8, tilt: 8, aim: -5, coverage: 90, levelDb: 0, delayMs: 0 },
+      sub: { name: 'Subs', x: 0, y: 0, z: -13.6, yaw: 0, count: 6, gap: 1.3, levelDb: 0, delayMs: 0, invert: false },
+      frontfill: { name: 'Front fill', x: 0, y: 1.2, z: -13.6, yaw: 0, aim: -10, coverage: 90, levelDb: -6, delayMs: 0 },
+      delaytower: { name: 'Delay tower', x: -10, y: 9, z: 12, yaw: 0, aim: -5, coverage: 70, levelDb: -3, delayMs: 0 },
+    };
+    const AIMED = 'aim Aim up or down -30..15/1°,coverage Coverage 30..120/5°,levelDb Level -20..6/0.5dB,delayMs Delay 0..300/0.1ms';
+    const ranges = {
+      speaker: 'count Boxes 1..16/1,tilt Curve 0..20/1°,' + AIMED,
+      sub: 'count Subs 1..16/1,gap Gap 0.8..3/0.1m,levelDb Level -20..6/0.5dB,delayMs Delay 0..300/0.1ms,invert Flip polarity check',
+      frontfill: AIMED,
+      delaytower: AIMED,
+    };
+    const fmt = (k) => (FIELDS[k] ?? []).map((f) => (f.type === 'range' ? `${f.key} ${f.label} ${f.min}..${f.max}/${f.step}${f.unit.trim()}` : `${f.key} ${f.label} ${f.type}`)).join();
+    const bad = [];
+    for (const k of SOUND_KINDS) {
+      if (!isDeepStrictEqual(DEF[k], want[k])) bad.push(`DEF.${k} ${JSON.stringify(DEF[k])}`);
+      if (fmt(k) !== ranges[k]) bad.push(`${k}: ${fmt(k)}`);
+      // An item that leaves the acoustic fields off is heard as its DEF says.
+      const at0 = { id: 'a', name: 'a', x: 0, y: 0, z: 0, yaw: 0 };
+      const [bare] = soundSources({ ...festival, items: [{ ...at0, kind: k }] });
+      const [full] = soundSources({ ...festival, items: [{ ...newItem(k, new Set()), ...at0, count: 1 }] });
+      for (const key of ['aimDeg', 'coverageDeg', 'levelDb', 'delayMs', 'invert', 'boxes']) if (bare?.[key] !== full?.[key]) bad.push(`${k}.${key}: ${bare?.[key]} vs ${full?.[key]}`);
+    }
+    const sound = (model.ADD_GROUPS.find(([g]) => g === 'Sound')?.[1] ?? []).map(([k, label]) => `${k}:${label}`).join();
+    if (sound !== 'speaker:Line array,sub:Subs,frontfill:Front fill,delaytower:Delay tower') bad.push(`Sound offers ${sound}`);
+    return { ok: bad.length === 0, detail: bad.join(' | ') };
+  });
 }
 
 cleanup();
