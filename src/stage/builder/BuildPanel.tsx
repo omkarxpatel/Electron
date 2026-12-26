@@ -7,6 +7,16 @@ import { PlanView } from './PlanView';
 import { PresetBar } from './PresetBar';
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const DEG = Math.PI / 180;
+/** Effects on the deck sit this far back from its front edge, as CO2 jets do. */
+const DECK_EDGE_INSET_M = 0.5;
+/** A pixel bar runs along the very lip of the deck, just above its floor. */
+const PIXEL_BAR_LIP_M = 0.2;
+const PIXEL_BAR_RISE_M = 0.1;
+const FOLLOW_BACK_INSET_M = 1.5;
+const CEILING_GAP_M = 1;
+/** An outdoor stage's "ceiling" is 40 m up; a ball hung there is a speck nobody sees. */
+const MIRROR_MAX_HANG_M = 12;
 const takenIds = (s: Stage): Set<string> => new Set(s.items.map((i) => i.id));
 const defaultSel = (s: Stage): string | null => (s.items.find((i) => i.kind === 'laser') ?? s.items[0])?.id ?? null;
 const patchItem = (s: Stage, id: string, patch: Partial<StageItem>): Stage => ({
@@ -29,6 +39,31 @@ function placeNew(stage: Stage, kind: ItemKind): StageItem {
     it.y = Math.min(r.h - h / 2 - 0.2, (dk.h ?? 0) + h / 2 + 0.6);
   }
   if (kind === 'truss') it.y = Math.min(it.y, r.h - 0.5);
+  // The six venue-builder kinds have DEF positions from a 48 m hall, which land
+  // outside a small room or in mid-air; each goes where it is rigged instead.
+  if (dk && ['confetti', 'pixelbar', 'lowfog'].includes(kind)) {
+    it.z = dk.z + (dk.d ?? 0) / 2 - (kind === 'pixelbar' ? PIXEL_BAR_LIP_M : DECK_EDGE_INSET_M);
+    it.y = (dk.h ?? 0) + (kind === 'pixelbar' ? PIXEL_BAR_RISE_M : 0);
+  }
+  // A PAR row hangs on the truss with the heads, else just under the ceiling.
+  if (kind === 'par') {
+    if (tr) { it.y = tr.y - 0.35; it.z = tr.z; } else it.y = Math.min(it.y, r.h - CEILING_GAP_M);
+  }
+  if (kind === 'followspot') {
+    // Facing the deck from the back of the room; the frame aims it at the DJ
+    // from there. Off the centre line, where it stood in the Balcony view's camera.
+    it.x = r.w / 4;
+    it.z = r.z0 + r.d - FOLLOW_BACK_INSET_M;
+    it.y = Math.min(it.y, r.h - CEILING_GAP_M);
+    if (dk) it.yaw = Math.round(Math.atan2(dk.x - it.x, dk.z - it.z) / DEG);
+  }
+  if (kind === 'mirrorball') {
+    // Over the middle of the dance floor, hung just under the ceiling.
+    const cr = stage.items.find((i) => i.kind === 'crowd');
+    it.x = cr ? cr.x : 0;
+    it.z = cr ? cr.z : r.z0 + r.d / 2;
+    it.y = Math.min(r.h - CEILING_GAP_M - (it.w ?? 0) / 2, MIRROR_MAX_HANG_M);
+  }
   it.y = clamp(it.y, 0, r.h);
   it.z = clamp(it.z, r.z0, r.z0 + r.d);
   it.x = clamp(it.x, -r.w / 2, r.w / 2);

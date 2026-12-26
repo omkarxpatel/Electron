@@ -126,7 +126,9 @@ export function sectionCues(type: SectionId, s: number, e: number, dropIndex: nu
       add('lasers', s, e, { pat: 'sheet', lvl: 0.35 });
       add('beams', s, e, { pat: 'still', pal: 'fixture', lvl: 0.3 });
       add('tubes', s, e, { pat: 'still', lvl: 0.25 });
-      add('mirrorball', s, e, { lvl: 0.8 });
+      // The ball's own Pin spot color (R72): with the song's palette here, that
+      // field did nothing under the AI, a control that lied.
+      add('mirrorball', s, e, { lvl: 0.8, pal: 'fixture' });
       add('wash', s, e, { pal: 'fixture', lvl: 0.25 });
       add('follow', s, e, { lvl: 0.9 });
       add('fog', s, e, { lvl: 0.5 });

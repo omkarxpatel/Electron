@@ -68,6 +68,7 @@ export function ItemFields({ item, room, onChange, onEnd, groups = [] }: ItemFie
             <label className="f" key={f.key}>
               <span>{f.label}</span>
               <input type="color" id={id} value={typeof v === 'string' ? v : '#ffffff'} onChange={(e) => onChange(f.key, e.target.value, true)} {...gesture} />
+              {f.hint && <small className="hint">{f.hint}</small>}
             </label>
           );
         }

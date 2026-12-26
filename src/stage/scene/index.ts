@@ -17,6 +17,7 @@ import { createCrowd } from './crowd';
 import { createPainter } from './draw';
 import { createRig } from './rig';
 import { createScreens, type ScreenInputs } from './screens';
+import { createSpecials } from './specials';
 import { VIEW_NAMES, VIEW_ORDER, viewsFor, type View } from './views';
 
 export interface StageScene {
@@ -79,7 +80,8 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
   const rig = createRig(scene);
   const crowd = createCrowd(scene, rig.dark);
   const screens = createScreens(scene);
-  const paint = createPainter(layers);
+  const specials = createSpecials(scene, rig.dj);
+  const paint = createPainter(layers, specials);
 
   // ── State ─────────
   const cam = {
@@ -249,6 +251,7 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
       stage = s;
       rig.sync(s);
       screens.sync(s);
+      specials.sync(s);
       crowd.build(s);
       zones = audienceZones(s);
       views = viewsFor(s);
@@ -276,6 +279,7 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
       layers.dispose();
       crowd.dispose();
       screens.dispose();
+      specials.dispose();
       rig.dispose();
       renderer.dispose();
     },

@@ -76,7 +76,7 @@ export const FIELDS: Record<ItemKind, FieldSpec[]> = {
   co2: [RG('count', 'Jets', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 20, 0.5, ' m'), RG('h', 'Jet height', 2, 12, 0.5, ' m')],
   flame: [RG('count', 'Flame heads', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 10, 0.5, ' m'), RG('h', 'Flame height', 1, 10, 0.5, ' m')],
   spark: [RG('count', 'Fountains', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 10, 0.5, ' m'), RG('h', 'Fountain height', 1, 8, 0.5, ' m')],
-  mirrorball: [RG('w', 'Ball size', 0.3, 2, 0.1, ' m'), RG('count', 'Pin spots', 1, 4, 1, ''), RG('speed', 'Spin speed', 0.25, 4, 0.25, '×'), { key: 'color', label: 'Pin spot color', type: 'color' }],
+  mirrorball: [RG('w', 'Ball size', 0.3, 2, 0.1, ' m'), RG('count', 'Pin spots', 1, 4, 1, ''), RG('speed', 'Spin speed', 0.25, 4, 0.25, '×'), { key: 'color', label: 'Pin spot color', type: 'color', hint: "Used when a cue plays the fixture's own colors, as the AI's break does." }],
   pixelbar: [SEL('pattern', 'Own pattern', TPATTERNS), RG('w', 'Length', 1, 8, 0.5, ' m'), RG('speed', 'Speed', 0.25, 4, 0.25, '×'), ...COLF],
   par: [RG('count', 'Cans', 1, 24, 1, ''), RG('gap', 'Gap', 0.5, 6, 0.5, ' m'), RG('tilt', 'Tilt', -90, 30, 1, '°'), RG('spread', 'Beam angle', 10, 60, 1, '°'), ...COLF],
   followspot: [RG('spread', 'Iris', 2, 20, 1, '°'), { key: 'color', label: 'Color', type: 'color' }],

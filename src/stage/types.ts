@@ -77,7 +77,8 @@ export interface StageStore {
 }
 
 // ── Builder fields ─────────
-export type FieldSpec = { key: string; label: string } & (
+/** `hint` is the field's visible one-line description, for a field whose label alone would mislead. */
+export type FieldSpec = { key: string; label: string; hint?: string } & (
   | { type: 'range'; min: number; max: number; step: number; unit: string }
   | { type: 'select'; options: [string, string][] }
   | { type: 'check' }

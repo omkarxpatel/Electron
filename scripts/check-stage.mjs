@@ -694,7 +694,7 @@ check('LANES lists the mockup\'s eight lanes in mockup order, then the six new o
     drop0: ['pixels@0-64:1 chase', 'wash@0-64:1', 'follow@0-64:1'],
     drop1: ['pixels@0-64:1 chase songAlt', 'wash@0-64:1 songAlt', 'follow@0-64:1', 'confetti@0-2:1 once'],
     drop2: ['pixels@0-64:1 chase songAlt', 'wash@0-64:1 songAlt', 'follow@0-64:1'],
-    break: ['mirrorball@0-64:0.8', 'wash@0-64:0.25 fixture', 'follow@0-64:0.9', 'fog@0-64:0.5', 'pixels@0-64:0.3 still'],
+    break: ['mirrorball@0-64:0.8 fixture', 'wash@0-64:0.25 fixture', 'follow@0-64:0.9', 'fog@0-64:0.5', 'pixels@0-64:0.3 still'],
   };
   const bad = Object.entries(want).filter(([k, w]) => {
     const [type, di] = k.startsWith('drop') ? ['drop', +k.slice(4)] : [k, 0];
@@ -711,6 +711,12 @@ checkTry('director: only the break lights the mirror ball', () => {
   const cued = ['intro', 'groove', 'build', 'drop', 'break'].filter((t) => [0, 1, 2].some((di) => sectionCues(t, 0, 64, di, false).some((c) => c.lane === 'mirrorball')));
   return { ok: lit.join() === 'break@0.8' && cued.join() === 'break', detail: `lit ${lit.join() || 'none'}, cued ${cued.join() || 'none'}` };
 });
+// R72: the mirror ball's Pin spot color is a control, so the AI's break must
+// use it. With the song's palette there, the field did nothing under the AI.
+{
+  const ball = sectionCues('break', 0, 64, 0, false).find((c) => c.lane === 'mirrorball');
+  check('director: the break\'s mirror ball cue plays the fixture\'s own colors (R72)', ball?.pal === 'fixture', ball?.pal);
+}
 checkTry('director: confetti fires once at the second drop and never at the first', () => {
   const d = createDirector(), bpm = 124, fires = new Set();
   const script = [[0, 40, 'drop', 0, 0], [40, 56, 'break', 40, 1], [56, 96, 'drop', 56, 1], [96, 112, 'break', 96, 2], [112, 150, 'drop', 112, 2]];
@@ -1244,7 +1250,8 @@ const MOCK = (() => {
     });
     const still = stateOf(brk, 'pixelbar').pixels.every((c, k) => nearRgb(c, rgbOf(NEON[k % 3]), 0.3 * 0.8));
     const ball = stateOf(brk, 'mirrorball');
-    const spotsOk = ball.spots.every((s) => s.dimmer === 0.8 && nearRgb(s.color, rgbOf(NEON[0])));
+    // The break cues the ball in its own colors (R72), so the spots are the item's Pin spot color.
+    const spotsOk = ball.spots.every((s) => s.dimmer === 0.8 && nearRgb(s.color, rgbOf(DEF.mirrorball.color)));
     const followOk = fs.beam.dimmer === 1 && stateOf(brk, 'followspot').beam.dimmer === 0.9 && nearRgb(fs.beam.color, rgbOf(DEF.followspot.color));
     const fogOk = stateOf(brk, 'lowfog').output === 0.5 && stateOf(drop, 'lowfog').output === 0;
     return { ok: parOk && pxOk && still && spotsOk && followOk && fogOk, detail: `par ${parOk} chase ${pxOk} still ${still} spots ${spotsOk} follow ${followOk} fog ${fogOk}` };

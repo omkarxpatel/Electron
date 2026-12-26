@@ -16,6 +16,7 @@ import type { BeamState, FixtureFrame, FixtureState, Rgb, Room, Stage, StageItem
 import { PIXELS_PER_TUBE, beamInZone, beamWorld, rayLength, type BeamRay } from '../fixtures';
 import { finish, finishPoints, pointAt, putBeam, type Layers, type PointLayer } from './beams';
 import type { ScreenInputs, ScreenSet } from './screens';
+import type { Emit, Specials } from './specials';
 
 const DEG = Math.PI / 180;
 /** Below this the mockup's emitTube draws nothing (L985). */
@@ -73,7 +74,8 @@ export interface Painter {
   end(): void;
 }
 
-export function createPainter(Ls: Layers): Painter {
+/** `sp` draws the venue builder's six kinds, into its own layers and, through `Emit`, into these. */
+export function createPainter(Ls: Layers, sp: Specials): Painter {
   const { coreL, glowL, coreT, glowT, wash, flares, hits, bigF, fxS, fxM, fxB } = Ls;
   let nL = 0, nT = 0, nW = 0, nF = 0, nH = 0, nG = 0, nS = 0, nM = 0, nB = 0;
   let room: Room = { w: 0, d: 0, h: 0, z0: 0 }, haze = 0, BL = 0;
@@ -101,10 +103,8 @@ export function createPainter(Ls: Layers): Painter {
   function laserBeam(c: Rgb, I: number): number {
     if (nL >= coreL.max) return 0;
     const o = ray.origin, d = ray.dir;
-    const L = rayLength(room, o, d), k = I * (0.06 + 0.94 * haze) * 1.5, g = I * haze * 0.24;
-    putBeam(coreL, nL, o[0], o[1], o[2], d[0], d[1], d[2], L, 0.01, c.r * k, c.g * k, c.b * k);
-    putBeam(glowL, nL, o[0], o[1], o[2], d[0], d[1], d[2], L, 0.15, c.r * g, c.g * g, c.b * g);
-    nL++;
+    const L = rayLength(room, o, d);
+    thinRay(o[0], o[1], o[2], d[0], d[1], d[2], L, c.r, c.g, c.b, I);
     if (nH < hits.max) {
       const h = I * 0.45;
       pointAt(hits, nH++, o[0] + d[0] * L, o[1] + d[1] * L, o[2] + d[2] * L, c.r * h, c.g * h, c.b * h);
@@ -123,16 +123,30 @@ export function createPainter(Ls: Layers): Painter {
     nT++;
   }
 
+  /** A laser's core and glow, with no hit dot and no Safety count: the mirror ball's rays use it too. */
+  function thinRay(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, L: number, r: number, g: number, b: number, I: number): void {
+    if (nL >= coreL.max) return;
+    const k = I * (0.06 + 0.94 * haze) * 1.5, gl = I * haze * 0.24;
+    putBeam(coreL, nL, ox, oy, oz, dx, dy, dz, L, 0.01, r * k, g * k, b * k);
+    putBeam(glowL, nL, ox, oy, oz, dx, dy, dz, L, 0.15, r * gl, g * gl, b * gl);
+    nL++;
+  }
+
   /** A moving head's cone, `ang` radians across, to the first surface it hits. */
   function washBeam(ang: number, c: Rgb, I: number): void {
-    if (nW >= wash.max) return;
     const o = ray.origin, d = ray.dir;
-    const L = rayLength(room, o, d), R = L * Math.tan(ang / 2), k = I * (0.04 + 0.96 * haze) * 0.85;
-    putBeam(wash, nW++, o[0], o[1], o[2], d[0], d[1], d[2], L, R, c.r * k, c.g * k, c.b * k);
-    hz[0] += c.r * I * 2;
-    hz[1] += c.g * I * 2;
-    hz[2] += c.b * I * 2;
+    const L = rayLength(room, o, d);
+    cone(o[0], o[1], o[2], d[0], d[1], d[2], L, L * Math.tan(ang / 2), c.r, c.g, c.b, I);
   }
+  function cone(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, L: number, R: number, r: number, g: number, b: number, I: number): void {
+    if (nW >= wash.max) return;
+    const k = I * (0.04 + 0.96 * haze) * 0.85;
+    putBeam(wash, nW++, ox, oy, oz, dx, dy, dz, L, R, r * k, g * k, b * k);
+    hz[0] += r * I * 2;
+    hz[1] += g * I * 2;
+    hz[2] += b * I * 2;
+  }
+  const E: Emit = { hz, cone, ray: thinRay, flare };
 
   function flare(x: number, y: number, z: number, r: number, g: number, b: number, I: number): void {
     if (nF < flares.max) pointAt(flares, nF++, x, y, z, r * I + BL, g * I + BL, b * I + BL);
@@ -301,6 +315,7 @@ export function createPainter(Ls: Layers): Painter {
   function fixtures(stage: Stage, f: FixtureFrame, screens: ScreenSet, sx: ScreenInputs): number {
     const list = f.fixtures;
     let n = 0, sg = 0;
+    sp.begin(stage.room, f.tS);
     for (const it of stage.items) {
       if (!FIXTURE_KINDS.has(it.kind)) continue;
       const s = list[n++];
@@ -320,14 +335,12 @@ export function createPainter(Ls: Layers): Painter {
           sg += screens.paint(it, s, sx);
           edge(it, s);
           break;
-        // Task 7b replaces this: the six new kinds are in the frame but not drawn yet.
-        case 'mirrorball':
-        case 'pixelbar':
-        case 'par':
-        case 'followspot':
-        case 'confetti':
-        case 'lowfog':
-          break;
+        case 'mirrorball': sp.mirrorball(it, s, E); break;
+        case 'pixelbar': sp.pixelbar(it, s, E); break;
+        case 'par': sp.par(it, s, E); break;
+        case 'followspot': sp.followspot(it, s, stage, E); break;
+        case 'confetti': sp.confetti(it, s); break;
+        case 'lowfog': sp.lowfog(it, s); break;
       }
     }
     return sg;
@@ -345,6 +358,7 @@ export function createPainter(Ls: Layers): Painter {
     finishPoints(fxS, nS);
     finishPoints(fxM, nM);
     finishPoints(fxB, nB);
+    sp.end(hz);
   }
 
   return P;

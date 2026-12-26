@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { followTarget, mirrorSpotWorld } from '../fixtures';
+import { LANE_COLORS } from '../perform';
 import { viewsFor } from '../scene/views';
 import type { Stage, StageItem, ViewId } from '../types';
 
@@ -34,9 +36,10 @@ function shapeOf(it: StageItem): Shape {
   switch (it.kind) {
     case 'deck': case 'crowd': case 'booth':
       return { t: 'rect', x0: it.x - w / 2, x1: it.x + w / 2, z0: it.z - d / 2, z1: it.z + d / 2 };
-    case 'screen': case 'barrier': case 'truss':
+    case 'screen': case 'barrier': case 'truss': case 'pixelbar':
       return { t: 'seg', a: [it.x - rx * w / 2, it.z - rz * w / 2], b: [it.x + rx * w / 2, it.z + rz * w / 2] };
-    case 'laser': case 'speaker':
+    // One thing on the plan each: a mirror ball's count is its pin spots, a fog machine's w and d are its fog.
+    case 'laser': case 'speaker': case 'mirrorball': case 'followspot': case 'lowfog':
       return { t: 'pts', p: [[it.x, it.z]] };
     default: {
       const n = Math.max(1, (it.count ?? 0) | 0);
@@ -48,13 +51,18 @@ function shapeOf(it: StageItem): Shape {
 function planColor(it: StageItem): string {
   switch (it.kind) {
     case 'screen': return ACCENT;
-    case 'laser': case 'heads': case 'tubes':
+    case 'laser': case 'heads': case 'tubes': case 'pixelbar': case 'par':
       return it.colorMode === 'palette' || it.colorMode === 'beat' ? ACCENT : it.colorMode === 'rainbow' ? '#ff7aa8' : it.color ?? ACCENT;
     case 'strobe': return '#f4f6fb';
     case 'blinder': return it.color ?? '#ffb357';
     case 'co2': return '#9fdcff';
     case 'flame': return '#ff8a2a';
     case 'spark': return '#ffd45e';
+    // The Perform tab's lane colours, so a fixture and the pads that light it match.
+    case 'mirrorball': return LANE_COLORS.mirrorball;
+    case 'followspot': return it.color ?? LANE_COLORS.follow;
+    case 'confetti': return LANE_COLORS.confetti;
+    case 'lowfog': return LANE_COLORS.fog;
     case 'speaker': return '#9aa5b5';
     case 'barrier': return '#8792a3';
     case 'truss': return '#4a5566';
@@ -129,7 +137,8 @@ export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: Pl
     ctx.strokeRect(a, b, e - a, f - b);
     ctx.font = '12px Inter, sans-serif';
     ctx.textBaseline = 'middle';
-    const order = (k: string): number => (k === 'crowd' ? 0 : k === 'deck' ? 1 : k === 'booth' ? 2 : 3);
+    // Fog lies over the deck and the booth, so its area is drawn on top of theirs.
+    const order = (k: string): number => (k === 'crowd' ? 0 : k === 'deck' ? 1 : k === 'booth' ? 2 : k === 'lowfog' ? 2.5 : 3);
     let selPt: [number, number, string] | null = null;
 
     for (const it of [...stage.items].sort((u, v) => order(u.kind) - order(v.kind))) {
@@ -162,8 +171,10 @@ export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: Pl
         const A = J(...sh.a), B = J(...sh.b);
         cx = (A[0] + B[0]) / 2;
         cy = (A[1] + B[1]) / 2;
-        ctx.lineWidth = it.kind === 'screen' ? 4 : 2;
+        ctx.lineWidth = it.kind === 'screen' ? 4 : it.kind === 'pixelbar' ? 3 : 2;
         if (it.kind === 'truss') ctx.setLineDash([5, 4]);
+        // A row of pixels, not a solid strip.
+        if (it.kind === 'pixelbar') ctx.setLineDash([2.5, 1.5]);
         ctx.beginPath();
         ctx.moveTo(...A);
         ctx.lineTo(...B);
@@ -195,6 +206,51 @@ export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: Pl
             case 'blinder':
               ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
               break;
+            case 'mirrorball': {
+              // The ball, faceted, and a small dot where each pin spot hangs.
+              ctx.beginPath(); ctx.arc(x, y, 5.5, 0, 7); ctx.stroke();
+              ctx.beginPath(); ctx.moveTo(x - 5.5, y); ctx.lineTo(x + 5.5, y); ctx.moveTo(x, y - 5.5); ctx.lineTo(x, y + 5.5); ctx.stroke();
+              for (let k = 0; k < Math.max(1, (it.count ?? 0) | 0); k++) {
+                const o = mirrorSpotWorld(it, k).origin, [sx, sy] = J(o[0], o[2]);
+                ctx.beginPath(); ctx.arc(sx, sy, 1.8, 0, 7); ctx.fill();
+              }
+              break;
+            }
+            case 'par':
+              ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
+              ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(yw) * 7, y + Math.cos(yw) * 7); ctx.stroke();
+              break;
+            case 'followspot': {
+              // A cone along its turn, and a dashed line to the DJ it follows.
+              const t = followTarget(stage), [tx, ty] = J(t[0], t[2]);
+              ctx.save(); ctx.globalAlpha = 0.5; ctx.setLineDash([3, 4]);
+              ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(tx, ty); ctx.stroke();
+              ctx.restore();
+              ctx.beginPath(); ctx.moveTo(x + Math.sin(yw) * 9, y + Math.cos(yw) * 9);
+              ctx.lineTo(x + Math.sin(yw + 2.6) * 6, y + Math.cos(yw + 2.6) * 6);
+              ctx.lineTo(x + Math.sin(yw - 2.6) * 6, y + Math.cos(yw - 2.6) * 6);
+              ctx.fill();
+              break;
+            }
+            case 'confetti':
+              ctx.beginPath(); ctx.moveTo(x, y - 4.5); ctx.lineTo(x + 4.5, y); ctx.lineTo(x, y + 4.5); ctx.lineTo(x - 4.5, y); ctx.fill();
+              break;
+            case 'lowfog': {
+              // The fog's own area, turned with the machine, under the machine itself.
+              const hw = (it.w ?? 0) / 2, hd = (it.d ?? 0) / 2, rx = Math.cos(yw), rz = -Math.sin(yw), fx = Math.sin(yw), fz = Math.cos(yw);
+              ctx.beginPath();
+              for (const [u, v] of [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]) {
+                const [px, py] = J(it.x + rx * u + fx * v, it.z + rz * u + fz * v);
+                ctx.lineTo(px, py);
+              }
+              ctx.closePath();
+              ctx.fillStyle = 'rgba(143,163,184,.12)';
+              ctx.fill();
+              ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
+              ctx.fillStyle = col;
+              ctx.fillRect(x - 4, y - 3, 8, 6);
+              break;
+            }
             default:
               ctx.fillRect(x - 2.5, y - 2.5, 5, 5);
           }

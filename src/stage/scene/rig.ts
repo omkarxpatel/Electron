@@ -5,7 +5,7 @@
 // costs nothing worth caching and leaks nothing when the old group is dropped.
 import * as THREE from 'three';
 import type { BeamState, Stage } from '../types';
-import { beamWorld, type BeamRay } from '../fixtures';
+import { beamWorld, followTarget, mirrorSpotWorld, type BeamRay, type Vec3 } from '../fixtures';
 
 const DEG = Math.PI / 180;
 /** The Safety zone's sheet sits at the height a beam must stay above. */
@@ -14,6 +14,12 @@ const AUDIENCE_SAFE_HEIGHT_M = 3;
 export interface Rig {
   /** The silhouette material, shared with the crowd so the room reads as one. */
   dark: THREE.MeshBasicMaterial;
+  /**
+   * The first booth's DJ: a silhouette until a followspot lights the side of
+   * them facing it (`uLight`, `uDir`, set by specials.ts each frame). The
+   * followspot's target is that DJ (fixtures.followTarget), so only they light.
+   */
+  dj: THREE.ShaderMaterial;
   sync(stage: Stage): void;
   setSafety(on: boolean): void;
   dispose(): void;
@@ -34,6 +40,22 @@ export function createRig(scene: THREE.Scene): Rig {
     body: basic(0x14171c), glow: basic(0x1d3a46),
     zone: new THREE.MeshBasicMaterial({ color: 0xff2a44, transparent: true, opacity: 0.05, depthWrite: false, side: THREE.DoubleSide, fog: false }),
   };
+  const dark = new THREE.Color(0x030405);
+  const dj = new THREE.ShaderMaterial({
+    fog: true,
+    uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), uBase: { value: new THREE.Vector3(dark.r, dark.g, dark.b) }, uLight: { value: new THREE.Vector3() }, uDir: { value: new THREE.Vector3(0, 0, 1) } },
+    vertexShader: `#include <fog_pars_vertex>
+varying vec3 vN;
+void main(){vN=normalize(mat3(modelMatrix)*normal);vec4 mvPosition=modelViewMatrix*vec4(position,1.0);gl_Position=projectionMatrix*mvPosition;
+#include <fog_vertex>
+}`,
+    fragmentShader: `uniform vec3 uBase;uniform vec3 uLight;uniform vec3 uDir;
+#include <fog_pars_fragment>
+varying vec3 vN;
+void main(){gl_FragColor=vec4(uBase+uLight*max(dot(normalize(vN),uDir),0.0),1.0);
+#include <fog_fragment>
+}`,
+  });
   let group: THREE.Group | null = null;
   const zones: THREE.Mesh[] = [];
   let safety = false;
@@ -41,9 +63,11 @@ export function createRig(scene: THREE.Scene): Rig {
   // where its light leaves; the beam itself is not used.
   const still: BeamState = { pan: 0, tilt: 0, color: { r: 0, g: 0, b: 0 }, dimmer: 0 };
   const ray: BeamRay = { origin: [0, 0, 0], dir: [0, 0, 0] };
+  const UP = new THREE.Vector3(0, 1, 0), aim = new THREE.Vector3(), tgt: Vec3 = [0, 0, 0];
 
   function sync(stage: Stage): void {
     if (group) scene.remove(group);
+    let djDone = false;
     const top = (group = new THREE.Group());
     scene.add(top);
     zones.length = 0;
@@ -67,6 +91,22 @@ export function createRig(scene: THREE.Scene): Rig {
       top.add(g);
       return g;
     };
+    /** A can of radius rad and length len whose lens is at (x, y, z), pointing along d: it sits behind its light. */
+    const can = (x: number, y: number, z: number, d: Readonly<Vec3>, rad: number, len: number) => {
+      const m = mesh(GEO.cyl, MAT.body);
+      aim.set(d[0], d[1], d[2]).normalize();
+      m.quaternion.setFromUnitVectors(UP, aim);
+      m.position.set(x - aim.x * len / 2, y - aim.y * len / 2, z - aim.z * len / 2);
+      m.scale.set(rad, len, rad);
+    };
+    /** A thin pipe from (x, y, z) up to the ceiling, which is what a light out in the room hangs from. */
+    const drop = (x: number, y: number, z: number) => {
+      const len = r.h - y;
+      if (len <= 0) return;
+      const m = mesh(GEO.cyl, MAT.truss);
+      m.position.set(x, y + len / 2, z);
+      m.scale.set(0.025, len, 0.025);
+    };
     const fl = mesh(GEO.plane, MAT.floor);
     fl.rotation.x = -Math.PI / 2;
     fl.position.set(0, 0, r.z0 + r.d / 2);
@@ -89,10 +129,11 @@ export function createRig(scene: THREE.Scene): Rig {
           gl.rotation.x = -Math.PI / 2;
           gl.position.set(Math.min(0.55, w / 2 - 0.3), h + 0.02, -0.1);
           gl.scale.set(0.5, 0.3, 1);
-          const bz = -d / 2 - 0.1;
-          mesh(GEO.djBody, MAT.dark, q).position.set(0, 1.22, bz);
-          mesh(GEO.djHead, MAT.dark, q).position.set(0, 1.82, bz);
-          for (const s of [-1, 1]) box(q, s * 0.26, 1.3, bz + 0.23, 0.08, 0.55, 0.08, MAT.dark, 0.9);
+          const bz = -d / 2 - 0.1, who = djDone ? MAT.dark : dj;
+          djDone = true;
+          mesh(GEO.djBody, who, q).position.set(0, 1.22, bz);
+          mesh(GEO.djHead, who, q).position.set(0, 1.82, bz);
+          for (const s of [-1, 1]) box(q, s * 0.26, 1.3, bz + 0.23, 0.08, 0.55, 0.08, who, 0.9);
           break;
         }
         case 'barrier': {
@@ -146,6 +187,60 @@ export function createRig(scene: THREE.Scene): Rig {
           }
           break;
         }
+        // The ball itself turns, so specials.ts draws it; here is what it and its pin spots hang from.
+        case 'mirrorball': {
+          const crown = it.y + w / 2;
+          drop(it.x, crown + 0.16, it.z);
+          box(top, it.x, crown + 0.08, it.z, 0.18, 0.16, 0.18, MAT.body);
+          for (let k = 0; k < Math.max(1, (it.count ?? 0) | 0); k++) {
+            mirrorSpotWorld(it, k, ray);
+            can(ray.origin[0], ray.origin[1], ray.origin[2], ray.dir, 0.07, 0.24);
+            drop(ray.origin[0], ray.origin[1] + 0.1, ray.origin[2]);
+          }
+          break;
+        }
+        case 'pixelbar': {
+          const q = grp(it.x, it.y, it.z, it.yaw);
+          box(q, 0, 0, 0, w, 0.11, 0.09, MAT.body);
+          break;
+        }
+        case 'par': {
+          // Each can points where its light goes: the item's tilt, straight ahead.
+          still.tilt = it.tilt ?? 0;
+          for (let k = 0; k < Math.max(1, (it.count ?? 0) | 0); k++) {
+            beamWorld(it, k, still, ray);
+            can(ray.origin[0], ray.origin[1], ray.origin[2], ray.dir, 0.14, 0.3);
+          }
+          still.tilt = 0;
+          break;
+        }
+        case 'followspot': {
+          // On a platform at the back of the room, its barrel pointing at the DJ the frame aims it at.
+          followTarget(stage, tgt);
+          ray.dir[0] = tgt[0] - it.x; ray.dir[1] = tgt[1] - it.y; ray.dir[2] = tgt[2] - it.z;
+          can(it.x, it.y, it.z, ray.dir, 0.17, 1.2);
+          box(top, it.x, it.y - 0.75, it.z, 1.2, 0.1, 1.2, MAT.truss);
+          if (it.y > 0.8) box(top, it.x, (it.y - 0.8) / 2, it.z, 0.12, it.y - 0.8, 0.12, MAT.truss);
+          break;
+        }
+        case 'confetti': {
+          const n = Math.max(1, (it.count ?? 0) | 0);
+          for (let k = 0; k < n; k++) {
+            beamWorld(it, k, still, ray);
+            const q = grp(ray.origin[0], it.y, ray.origin[2], it.yaw);
+            box(q, 0, 0.05, 0, 0.36, 0.1, 0.36, MAT.body);
+            const m = mesh(GEO.cyl, MAT.body, q);
+            m.position.set(0, 0.38, 0);
+            m.scale.set(0.11, 0.6, 0.11);
+          }
+          break;
+        }
+        case 'lowfog': {
+          const q = grp(it.x, it.y, it.z, it.yaw);
+          box(q, 0, 0.17, 0, 0.7, 0.34, 0.42, MAT.body);
+          box(q, 0, 0.12, 0.26, 0.18, 0.1, 0.12, MAT.body);
+          break;
+        }
         case 'crowd': {
           const z = mesh(GEO.plane, MAT.zone);
           z.rotation.x = -Math.PI / 2;
@@ -161,6 +256,7 @@ export function createRig(scene: THREE.Scene): Rig {
 
   return {
     dark: MAT.dark,
+    dj,
     sync,
     setSafety(on: boolean) {
       if (on === safety) return;
@@ -172,6 +268,7 @@ export function createRig(scene: THREE.Scene): Rig {
       group = null;
       for (const g of Object.values(GEO)) g.dispose();
       for (const m of Object.values(MAT)) m.dispose();
+      dj.dispose();
     },
   };
 }
