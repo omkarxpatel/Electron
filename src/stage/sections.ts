@@ -31,6 +31,16 @@ const BUILD_BASS_MAX = 0.4;
  * with a steady drop (after about 16 s) would end it at the entry ratio.
  */
 const DROP_HOLD_RATIO = 0.9;
+/**
+ * A build or break that hands over to groove keeps the drop test armed, and
+ * dwell-exempt, for this many bars. A hard-cut drop is judged at bar lines
+ * against a 2 s average, so one that lands shortly before a bar line is judged
+ * before its energy has risen; with the first such line already spent on
+ * "kick is back, so groove", and groove never entering drop, the whole drop
+ * played as groove. The spec's drop comes after a build or break, however it
+ * is cut in.
+ */
+const DROP_ARM_BARS = 2;
 
 // ── State ─────────
 export interface SectionState {
@@ -50,6 +60,8 @@ export interface SectionState {
   section: SectionId;
   startBar: number;
   drops: number;
+  /** Last bar (exclusive) on which a groove that followed a build or break may still become a drop. */
+  dropArmedUntilBar: number;
   /** Returned by every step; reused so a 60 fps loop allocates nothing. */
   out: { section: SectionId; startBeat: number; dropIndex: number };
 }
@@ -59,7 +71,7 @@ export function createSectionState(): SectionState {
     started: false, lastT: 0,
     shortLevel: 0, longLevel: 0, shortBass: 0, longBass: 0, shortHats: 0, longHats: 0,
     lastKickBeat: -Infinity, prevShortLevel: 0,
-    firstBar: 0, lastBar: 0, section: 'intro', startBar: 0, drops: 0,
+    firstBar: 0, lastBar: 0, section: 'intro', startBar: 0, drops: 0, dropArmedUntilBar: -Infinity,
     out: { section: 'intro', startBeat: 0, dropIndex: 0 },
   };
 }
@@ -133,7 +145,7 @@ function evaluate(s: SectionState, beat: number, bar: number): void {
   // A drop arriving from a build or break is exempt from the minimum dwell:
   // that is the whole point of a drop, it lands the bar the energy does.
   if (
-    (cur === 'build' || cur === 'break') && kickBack &&
+    (cur === 'build' || cur === 'break' || (cur === 'groove' && bar < s.dropArmedUntilBar)) && kickBack &&
     s.shortLevel > DROP_RATIO * s.longLevel && s.shortBass > DROP_RATIO * s.longBass
   ) {
     enter(s, 'drop', bar);
@@ -155,6 +167,7 @@ function evaluate(s: SectionState, beat: number, bar: number): void {
 }
 
 function enter(s: SectionState, next: SectionId, bar: number): void {
+  s.dropArmedUntilBar = next === 'groove' && (s.section === 'build' || s.section === 'break') ? bar + DROP_ARM_BARS : -Infinity;
   s.section = next;
   s.startBar = bar;
   if (next === 'drop') s.drops++;

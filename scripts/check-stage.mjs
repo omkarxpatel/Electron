@@ -476,6 +476,27 @@ const drop2Run = runSections([[24, groove], [8, breakF], [8, dropF], [6, breakF]
 const dr2 = drop2Run.trace.filter((x) => x.section === 'drop').at(-1);
 check('a second drop reports dropIndex 1', dr2 && dr2.dropIndex === 1, dr2 && String(dr2.dropIndex));
 
+// A hard cut into the drop, at every distance before a bar line. The detector
+// judges only at bar lines against a 2 s average, so a cut shortly before one
+// is judged before the energy has risen; it used to hand the break to groove
+// there, and groove never enters drop.
+for (const off of [0, 0.25, 0.5, 0.75, 0.95]) {
+  const cut = 132 - 4 * off;
+  const run = runSections([[24, groove], [(cut - 96) / 4, breakF], [3, dropF]]);
+  const d = firstAt(run.trace, 'drop', cut);
+  check(`a hard-cut drop ${off} of a bar before a bar line reads drop within 2 bars, dropIndex 0`,
+    d !== undefined && d.beat - cut <= 8 + 0.1 && d.dropIndex === 0,
+    d && `${(d.beat - cut).toFixed(2)} beats after the cut, dropIndex ${d.dropIndex}`);
+}
+// The other side of that rule: a kick returning at the SAME energy is groove, not a drop.
+const softBreak = () => mkF(0, 0.5, 0.2, 0.5);
+const softGroove = (beat) => mkF(kickPulse(beat), 0.52, 0.4, 0.52);
+const softRun = runSections([[24, groove], [8, softBreak], [8, softGroove]]);
+check('the soft break is seen as a break', firstAt(softRun.trace, 'break', 96) !== undefined);
+check('a groove that does not exceed 1.15x the long average after a break never reads drop',
+  !softRun.trace.some((x) => x.section === 'drop') && softRun.trace.at(-1).section === 'groove',
+  [...new Set(softRun.trace.map((x) => x.section))].join(','));
+
 // Every change of section lands on a bar line, within one frame, on a full song.
 const songRun = runSections([[24, groove], [8, breakF], [8, dropF], [8, groove], [8, buildF], [8, dropF], [6, breakF], [4, dropF]]);
 const frameBeats = 1 / FPS / SEC_SPB;
