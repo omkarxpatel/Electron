@@ -643,6 +643,8 @@ function AppContent() {
           title: heardItem?.name ?? '',
           artist: heardItem?.artists.map((a) => a.name).join(', ') ?? '',
           isPlaying: heard.playback.is_playing,
+          positionMs: heard.playback.progress_ms,
+          durationMs: heardItem?.duration_ms ?? 0,
         }
       : null,
     albumPalette,

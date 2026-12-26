@@ -44,6 +44,12 @@ export interface StageViewProps {
  * it, typing a name with a B, X or F in the builder fired the blinder, blacked
  * out the rig or threw the window into Output mode.
  */
+/** 83000 -> "1:23". Whole seconds, floored, as a player shows them. */
+function fmtClock(ms: number): string {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 function isTextEntry(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -211,6 +217,7 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
                 <>
                   <b>{SECTION_NAMES[show.section]}</b>
                   <span>{show.track ? `${show.track.title} · ` : ''}{show.bpm ?? '—'} BPM</span>
+                  {show.time && <span id="htime">{fmtClock(show.time.positionMs)} / {fmtClock(show.time.durationMs)}{show.time.isPlaying ? '' : ' · paused'}</span>}
                 </>
               )}
             </div>

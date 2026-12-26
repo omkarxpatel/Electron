@@ -55,6 +55,7 @@ async function loadModules() {
       'src/stage/fixtures.ts',
       'src/stage/mixer.ts',
       'src/stage/perform.ts',
+      'src/stage/trackClock.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -73,7 +74,8 @@ async function loadModules() {
   const fixtures = await import(pathToFileURL(join(out, 'stage/fixtures.js')).href);
   const mixer = await import(pathToFileURL(join(out, 'stage/mixer.js')).href);
   const perform = await import(pathToFileURL(join(out, 'stage/perform.js')).href);
-  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const trackClock = await import(pathToFileURL(join(out, 'stage/trackClock.js')).href);
+  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -83,7 +85,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -1841,6 +1843,89 @@ console.log('Perform');
       && isDeepStrictEqual(P.sanitizePerform(def, ids).store, def) && P.sanitizePerform(def, ids).notice === null
       && def.banks[0].pads !== pads && def.banks[1].pads.length === 0 && def.learn === true);
   }
+}
+
+// ── Track clock ─────────
+console.log('Track clock');
+{
+  const T = trackClock;
+  const pos = (trackId, positionMs, atMs, isPlaying = true, durationMs = 180000) => ({ kind: 'position', trackId, positionMs, atMs, isPlaying, durationMs });
+  const mk = (m, nowMs = m.atMs) => { const s = T.createTrackClock(); T.noteTrackPosition(s, m, nowMs); return s; };
+  check('trackClock: no message reads null', T.trackTimeAt(T.createTrackClock(), 1000) === null);
+  check('trackClock: the first message is a track jump from null', isDeepStrictEqual(T.noteTrackPosition(T.createTrackClock(), pos('a', 5000, 1000), 1000), { kind: 'track', prevId: null, prevEnded: false, toMs: 5000 }));
+  {
+    const s = mk(pos('a', 10000, 1000));
+    check('trackClock: extrapolates', T.trackTimeAt(s, 3500).positionMs === 12500, T.trackTimeAt(s, 3500).positionMs);
+    const p = mk(pos('a', 10000, 1000, false));
+    const t = T.trackTimeAt(p, 3500);
+    check('trackClock: paused holds', t.positionMs === 10000 && t.isPlaying === false, t.positionMs);
+  }
+  {
+    const s = mk(pos('a', 179000, 1000, true, 180000));
+    check('trackClock: clamps to the duration', T.trackTimeAt(s, 2500).positionMs === 180000, T.trackTimeAt(s, 2500).positionMs);
+    check('trackClock: a read before atMs gives positionMs', T.trackTimeAt(s, 500).positionMs === 179000);
+  }
+  {
+    const s = mk(pos('a', 10000, 1000));
+    const j = T.noteTrackPosition(s, pos('a', 40000, 3000), 3000);
+    check('trackClock: seeks', isDeepStrictEqual(j, { kind: 'seek', fromMs: 12000, toMs: 40000 }), JSON.stringify(j));
+    const s2 = mk(pos('a', 10000, 1000));
+    const up = T.noteTrackPosition(s2, pos('a', 13400, 3000), 3000).kind;
+    const s3 = mk(pos('a', 10000, 1000));
+    const dn = T.noteTrackPosition(s3, pos('a', 10600, 3000), 3000).kind;
+    const s4 = mk(pos('a', 10000, 1000));
+    const dn2 = T.noteTrackPosition(s4, pos('a', 10400, 3000), 3000).kind;
+    check('trackClock: +1400 and -1400 are not seeks, -1600 is', up === 'none' && dn === 'none' && dn2 === 'seek', `${up} ${dn} ${dn2}`);
+  }
+  {
+    const s = mk(pos('a', 10000, 1000));
+    const j = T.noteTrackPosition(s, pos('b', 500, 3000), 3000);
+    check('trackClock: a new id mid-track is a track change, not a seek, with prevEnded false', isDeepStrictEqual(j, { kind: 'track', prevId: 'a', prevEnded: false, toMs: 500 }), JSON.stringify(j));
+  }
+  {
+    const s = mk(pos('a', 176000, 1000));
+    const j = T.noteTrackPosition(s, pos('b', 0, 3000), 3000);
+    check('trackClock: a new id at duration - 2000 has prevEnded true', j.kind === 'track' && j.prevEnded === true && j.prevId === 'a', JSON.stringify(j));
+  }
+  {
+    const s = mk(pos('a', 179000, 1000));
+    const j = T.noteTrackPosition(s, pos('a', 300, 1000), 1000);
+    check('trackClock: the same id falling from duration - 1000 to 300 is a track change with prevEnded true', isDeepStrictEqual(j, { kind: 'track', prevId: 'a', prevEnded: true, toMs: 300 }), JSON.stringify(j));
+    const s2 = mk(pos('a', 100000, 1000));
+    check('trackClock: a fall to 300 from mid-track is a seek', T.noteTrackPosition(s2, pos('a', 300, 1000), 1000).kind === 'seek');
+  }
+  {
+    const s = mk(pos('a', 10000, 1000));
+    const at = T.trackTimeAt(s, 4000), late = T.trackTimeAt(s, 4001), later = T.trackTimeAt(s, 9000);
+    check('trackClock: still live at exactly 3 s', at.isPlaying === true && at.positionMs === 13000);
+    check('trackClock: stale after 3 s', late.isPlaying === false && later.isPlaying === false && later.positionMs === late.positionMs && late.positionMs <= 13001, `${late.positionMs} ${later.positionMs}`);
+  }
+  {
+    // Spotify's clock runs 0.3 % fast against the wall clock; messages are 2 Hz, reads 60 fps.
+    const s = T.createTrackClock();
+    let seeks = 0, maxCorr = 0, maxBack = 0, prevRead = -Infinity, prevAt = 0;
+    for (let at = 0; at <= 600000; at += 500) {
+      const m = pos('a', at * 1.003, at, true, 3600000);
+      if (at > 0) {
+        const before = T.trackTimeAt(s, at).positionMs;
+        maxCorr = Math.max(maxCorr, Math.abs(m.positionMs - before));
+      }
+      if (T.noteTrackPosition(s, m, at).kind === 'seek') seeks++;
+      for (let r = at; r < at + 500; r += 1000 / 60) {
+        const p = T.trackTimeAt(s, r).positionMs;
+        maxBack = Math.max(maxBack, prevRead - p);
+        prevRead = p;
+      }
+    }
+    check('trackClock: 10 min of 0.3 % drift is never a seek', seeks === 0 && maxCorr < 20 && maxBack <= maxCorr + 1e-6, `seeks ${seeks} corr ${maxCorr.toFixed(2)} back ${maxBack.toFixed(2)}`);
+  }
+  {
+    const s = T.createTrackClock();
+    T.noteTrackPosition(s, pos(null, 1000, 1000), 1000);
+    const j = T.noteTrackPosition(s, pos(null, 90000, 2000), 2000);
+    check('trackClock: a null trackId reports trackId null and never seeks', j.kind === 'none' && T.trackTimeAt(s, 2000).trackId === null, JSON.stringify(j));
+  }
+  check('trackClock: constants', T.SEEK_THRESHOLD_MS === 1500 && T.EARLY_SWITCH_MS === 3000 && T.POSITION_STALE_MS === 3000);
 }
 
 cleanup();

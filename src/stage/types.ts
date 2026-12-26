@@ -238,7 +238,9 @@ export interface Toggles {
 /** What the main window sends the Stage over the MessagePort. */
 export type FeedMessage =
   | { kind: 'audio'; t: number; features: Features; spectrum: number[]; bpm: number | null; bpmConfidence: number }
-  | { kind: 'track'; id: string | null; title: string; artist: string; key: string | null; palette: string[] | null; isPlaying: boolean };
+  | { kind: 'track'; id: string | null; title: string; artist: string; key: string | null; palette: string[] | null; isPlaying: boolean }
+  /** `atMs` is `Date.now()` in the main window: both windows share the wall clock, but `performance.now()` origins differ. */
+  | { kind: 'position'; trackId: string | null; positionMs: number; atMs: number; isPlaying: boolean; durationMs: number };
 
 // ── Fixture frame ─────────
 // What every fixture should be doing this frame, in the units hardware speaks

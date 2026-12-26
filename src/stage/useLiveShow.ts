@@ -11,6 +11,7 @@ import { liveCues, pruneLive } from './perform';
 import { pickPalette } from './palette';
 import type { StageScene } from './scene';
 import type { ShowRuntime } from './showRuntime';
+import { noteTrackPosition, trackTimeAt, type TrackJump, type TrackTime } from './trackClock';
 import type { Features, FeedMessage, FixtureFrame, SectionId, ShowOutput, Stage, Toggles } from './types';
 
 // ── Constants ─────────
@@ -43,10 +44,12 @@ export interface LiveShowState {
   waiting: boolean;
   /** The pads with a cue lighting something now, from its start to its hand back. */
   padsLive: readonly string[];
+  /** Where the song is, refreshed with the 4 Hz HUD tick. Null until the feed has sent a position. */
+  time: TrackTime | null;
 }
 
 const NO_PADS: readonly string[] = [];
-const START: LiveShowState = { section: 'idle', bpm: null, locked: false, track: null, waiting: true, padsLive: NO_PADS };
+const START: LiveShowState = { section: 'idle', bpm: null, locked: false, track: null, waiting: true, padsLive: NO_PADS, time: null };
 
 /** The pad ids `rt` has lit at `beat`, for the HUD tick: 4 Hz, so the array is not a per-frame cost. */
 function padsLit(rt: ShowRuntime, beat: number): readonly string[] {
@@ -154,6 +157,11 @@ export function useLiveShow(
         } else quietSinceMs = -1;
         return;
       }
+      if (m.kind === 'position') {
+        const j = noteTrackPosition(rtRef.current.track, m, Date.now());
+        if (j.kind !== 'none') rtRef.current.jumps.push(j);
+        return;
+      }
       if (trackId !== m.id) {
         // Old cues and the CO2 cooldown are in the old track's beats; kept,
         // they would outrank the new section's cues and block its first drop.
@@ -178,6 +186,8 @@ export function useLiveShow(
 
     // ── Frame ─────────
     let raf = 0;
+    /** Preallocated: the loop copies the runtime's jumps into it and empties theirs, so no frame allocates. */
+    const frameJumps: TrackJump[] = [];
     let lastFrameMs = -Infinity;
     let prevMs = 0;
     const frameFn = (nowMs: number): void => {
@@ -220,6 +230,10 @@ export function useLiveShow(
 
       // Handlers quantize against this, so a press lands on the beat this frame shows.
       const R = rtRef.current;
+      // Tasks that replay against the song read `frameJumps`, in order, each frame.
+      frameJumps.length = 0;
+      for (let i = 0; i < R.jumps.length; i++) frameJumps.push(R.jumps[i]);
+      R.jumps.length = 0;
       R.now.tS = tS;
       R.now.beat = clk.beat;
       R.now.bpm = clk.bpm;
@@ -282,11 +296,15 @@ export function useLiveShow(
       const padsLive = padsLit(R, R.now.beat);
       const bpm = L.bpm === null ? null : Math.round(L.bpm);
       const track = L.hasTrack ? { title: L.title, artist: L.artist } : null;
+      const time = trackTimeAt(R.track, Date.now());
+      // The HUD shows whole seconds, so only a change of second (or of play state) is a new state.
       if (
+        prev.time?.trackId === time?.trackId && Math.floor((prev.time?.positionMs ?? -1) / 1000) === Math.floor((time?.positionMs ?? -1) / 1000) &&
+        prev.time?.isPlaying === time?.isPlaying && prev.time?.durationMs === time?.durationMs &&
         prev.section === L.section && prev.bpm === bpm && prev.locked === L.locked && prev.waiting === L.waiting &&
         prev.track?.title === track?.title && prev.track?.artist === track?.artist && samePads(prev.padsLive, padsLive)
       ) return;
-      const next: LiveShowState = { section: L.section, bpm, locked: L.locked, track, waiting: L.waiting, padsLive };
+      const next: LiveShowState = { section: L.section, bpm, locked: L.locked, track, waiting: L.waiting, padsLive, time };
       hudRef.current = next;
       setHud(next);
     }, HUD_INTERVAL_MS);

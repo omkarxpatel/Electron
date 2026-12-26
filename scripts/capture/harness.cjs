@@ -533,6 +533,25 @@ async function runStageScene(scene) {
     if (!STAGE_SECTIONS.includes(hud.b)) throw new Error(`section "${hud.b}" is not one of ${STAGE_SECTIONS.join(', ')}`);
     say(`[capture] ${scene.name}: HUD ${JSON.stringify(hud.text.replace(/\s+/g, ' '))} (section ${hud.b}, ${bpm[1]} BPM)`);
 
+    // ── The song clock reaches the stage ──────────────────────────────────
+    // Position messages are the only thing that fills #htime; a clock that
+    // never arrives leaves it absent and every replay later has no time.
+    const readTime = () => stageWin.webContents.executeJavaScript(
+      "(() => { const e = document.querySelector('#htime'); return e ? e.textContent : null; })()");
+    const clockS = (t) => {
+      const m = /^(\d+):(\d\d) \/ \d+:\d\d/.exec(t || '');
+      if (!m) throw new Error(`#htime is not a clock: ${JSON.stringify(t)}`);
+      return Number(m[1]) * 60 + Number(m[2]);
+    };
+    const time0 = await readTime();
+    const time0S = clockS(time0);
+    await sleep(2000);
+    const time1 = await readTime();
+    const advancedS = clockS(time1) - time0S;
+    say(`[capture] ${scene.name}: #htime ${JSON.stringify(time0)} then, 2 s later, ${JSON.stringify(time1)} (advanced ${advancedS} s)`);
+    // The readout floors to whole seconds, so 2 s of clock can read as 1 to 3.
+    if (!(Math.abs(advancedS - 2) <= 1)) throw new Error(`#htime advanced ${advancedS} s in 2 s: ${JSON.stringify([time0, time1])}`);
+
     const shot = await shoot(stageWin, scene.name, scene.scale);
     const count = async () => {
       const n = await stageWin.webContents.executeJavaScript('window.__capStageMsgs');
