@@ -155,6 +155,8 @@ export function PadEditor({ pad, bank, stage, api }: PadEditorProps) {
   const kinds = info.kinds as readonly string[];
   const onLane = stage.items.filter((it) => kinds.includes(it.kind));
   const groups = [...new Set(onLane.flatMap((it) => (it.group?.trim() ? [it.group.trim()] : [])))];
+  // Read before the pad's own group joins the list: a group nothing on the lane is in any more is not one to pick.
+  const noGroups = groups.length === 0;
   const t = pad.target;
   if (t.kind === 'group' && !groups.includes(t.group.trim())) groups.push(t.group);
   const missingItem = t.kind === 'item' && !onLane.some((it) => it.id === t.itemId);
@@ -224,8 +226,9 @@ export function PadEditor({ pad, bank, stage, api }: PadEditorProps) {
           <option value="item" disabled={onLane.length === 0 && !missingItem}>One item</option>
         </select>
         <small className="hint">The whole lane, a group you named in the Build tab, or one piece.</small>
+        {noGroups && <small className="hint" id="pad-no-groups">No groups yet. Name one in the Build tab.</small>}
       </label>
-      {t.kind === 'group' && (
+      {t.kind === 'group' && !noGroups && (
         <label className="f">
           <span>Group</span>
           <select id="pad-group" value={t.group} onChange={(e) => set({ target: { ...t, group: e.target.value } })}>

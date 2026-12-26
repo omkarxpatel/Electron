@@ -236,6 +236,8 @@ input:focus-visible {
 .btn.on {
   border-color: var(--acc);
   background: #0d1b1f;
+  /* The selected row is also aria-pressed, whose dark ink on this dark fill made its name unreadable. */
+  color: var(--ink);
 }
 
 .btn:disabled {
@@ -284,12 +286,81 @@ input:focus-visible {
 
 .list {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 12px 0 8px;
-  max-height: 150px;
+  flex-direction: column;
+  gap: 2px;
+  margin: 10px 0 8px;
+  max-height: 320px;
   overflow: auto;
   padding: 2px;
+}
+
+/* A group's header folds its rows; the arrow is decoration, so it has no text to read out. */
+.lgrp-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--mute);
+  font: 600 13px/1.2 Inter, system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lgrp-h::before {
+  content: '▾' / '';
+  width: 10px;
+}
+
+.lgrp-h[aria-expanded='false']::before {
+  content: '▸' / '';
+}
+
+.lgrp-h:hover {
+  color: var(--ink);
+}
+
+.lgrp-h:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+
+.lrow {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+
+/* The name takes the row and cuts off long ones; Solo and Mute keep their size. */
+.list .lrow .btn {
+  min-height: 36px;
+}
+
+.lrow > .btn:first-child {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  line-height: 34px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lrow .solo,
+.lrow .mute {
+  flex: none;
+  padding: 0 9px;
+  font-size: 13px;
+}
+
+/* Hidden by solo or mute: the row stays, dimmed, so it is plain why its light is gone. */
+.lrow.off > .btn:first-child {
+  opacity: 0.5;
 }
 
 .list .btn,

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { BuildPanel } from './builder/BuildPanel';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BuildPanel, type Preview } from './builder/BuildPanel';
+import { isFixture } from './fixtures';
 import { PerformPanel } from './perform/PerformPanel';
 import { RecordBar } from './perform/RecordBar';
 import { usePerform } from './perform/usePerform';
@@ -10,7 +11,7 @@ import { StageView } from './StageView';
 import { useStageStore } from './store';
 import { TimelineDock } from './timeline/TimelineDock';
 import { trackTimeAt } from './trackClock';
-import type { Toggles } from './types';
+import type { StageItem, Toggles } from './types';
 import type { LiveShowState } from './useLiveShow';
 
 // Full-speed strobes lives here and nowhere else: it is never persisted, so a
@@ -20,6 +21,20 @@ const INITIAL_TOGGLES: Toggles = { freeze: false, blinder: false, blackout: fals
 
 type Tab = 'build' | 'perform';
 const TABS: readonly (readonly [Tab, string])[] = [['build', 'Build'], ['perform', 'Perform']];
+
+// ── Solo and mute ─────────
+const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * What solo and mute hide in the preview: the muted fixtures and, while
+ * anything is soloed, every fixture that is not. Only ids on the stage count,
+ * so deleting the one soloed piece does not leave everything else dark.
+ */
+function hiddenIds(items: readonly StageItem[], solo: ReadonlySet<string>, mute: ReadonlySet<string>): ReadonlySet<string> {
+  const fx = items.filter((i) => isFixture(i.kind));
+  const soloing = fx.some((i) => solo.has(i.id));
+  return new Set(fx.filter((i) => mute.has(i.id) || (soloing && !solo.has(i.id))).map((i) => i.id));
+}
 
 export function StageApp() {
   const api = useStageStore();
@@ -66,6 +81,25 @@ export function StageApp() {
   const onToggles = useCallback((patch: Partial<Toggles>) => setToggles((t) => ({ ...t, ...patch })), []);
   // Haze is the stage's own, so it is an ordinary stage edit (undoable, saved with your own stages).
   const onHaze = useCallback((haze: number) => edit((s) => (s.haze === haze ? s : { ...s, haze }), true), [edit]);
+
+  // Solo and mute are preview only (goal 7): held here, never persisted, and
+  // handed to nothing but the 3D view, so the frame, the mixer and every
+  // output see the show as it is. They belong to the stage they were set on:
+  // another stage opens with everything showing, not with whatever shares an
+  // id there (every built-in has a laser-1) hidden.
+  const [preview, setPreview] = useState<{ stageId: string; solo: ReadonlySet<string>; mute: ReadonlySet<string> }>(
+    { stageId: '', solo: NONE, mute: NONE },
+  );
+  const mine = preview.stageId === stage.id;
+  const solo = mine ? preview.solo : NONE, mute = mine ? preview.mute : NONE;
+  const togglePreview = useCallback((which: 'solo' | 'mute', id: string) => setPreview((p) => {
+    const cur = p.stageId === stage.id ? p : { stageId: stage.id, solo: NONE, mute: NONE };
+    const next = new Set(cur[which]);
+    if (!next.delete(id)) next.add(id);
+    return { ...cur, [which]: next };
+  }), [stage.id]);
+  const hidden = useMemo(() => hiddenIds(stage.items, solo, mute), [stage.items, solo, mute]);
+  const previewApi: Preview = { solo, mute, hidden, toggle: togglePreview };
   // Both stores can fail to save at once; one line saying so is enough.
   const notices = [...new Set([perform.notice, songs.notice].filter((n): n is string => n !== null))];
   const side = (output: boolean, show: LiveShowState) =>
@@ -82,7 +116,7 @@ export function StageApp() {
         {notices.map((n) => <p key={n} className="notice" role="status">{n}</p>)}
         <div className="in" role="tabpanel" aria-labelledby={'tab-' + tab}>
           {tab === 'build'
-            ? <BuildPanel api={api} view={api.store.view} />
+            ? <BuildPanel api={api} view={api.store.view} preview={previewApi} />
             : (
               <PerformPanel
                 api={perform} stage={stage} padsLive={show.padsLive} padsReplay={show.padsReplay} lanesReplay={show.lanesReplay}
@@ -101,7 +135,7 @@ export function StageApp() {
   return (
     <StageView
       stage={stage} toggles={toggles} onToggles={onToggles} onHaze={onHaze} onHazeEnd={api.endEdit}
-      view={api.store.view} onView={api.setView} side={side} bottom={bottom} rt={rt} songs={songs}
+      view={api.store.view} onView={api.setView} side={side} bottom={bottom} rt={rt} songs={songs} hidden={hidden}
     />
   );
 }

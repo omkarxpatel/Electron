@@ -111,6 +111,8 @@ const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixt
 const PHASE1_LANES = ['screens', 'lasers', 'beams', 'tubes', 'strobes', 'co2', 'flame', 'spark'];
 const NEW_KINDS = ['mirrorball', 'pixelbar', 'par', 'followspot', 'confetti', 'lowfog'];
 const NEW_LANES = ['mirrorball', 'pixels', 'wash', 'follow', 'confetti', 'fog'];
+// Structure added with the builder's item list: nothing to light, so no lane.
+const STRUCTURE_KINDS = ['riser', 'catwalk', 'tower'];
 
 // ── Built-in stages ─────────
 console.log('Built-in stages');
@@ -1324,6 +1326,18 @@ const MOCK = (() => {
   });
 }
 
+// A riser, a catwalk and a tower are structure: a DMX output has nothing to
+// send them, and a state for one would shift every fixture after it out of
+// the preview's index walk (draw.ts). Cleaned through sanitizeStage first, so
+// the three really are on the stage: a kind the model does not know is
+// dropped, and a frame without it would pass for the wrong reason.
+checkTry('fixtures: structure kinds stay out of the frame', () => {
+  const withStructure = sanitizeStage(JSON.parse(JSON.stringify({ ...festival, items: [...festival.items, ...STRUCTURE_KINDS.map((k) => newItem(k, new Set()))] })));
+  const on = STRUCTURE_KINDS.filter((k) => withStructure.items.some((i) => i.kind === k));
+  const n0 = frameAt(festival, { beat: 10 }).fixtures.length, n1 = frameAt(withStructure, { beat: 10 }).fixtures.length;
+  return { ok: on.length === STRUCTURE_KINDS.length && n1 === n0, detail: `on the stage: ${on.join() || 'none'}; ${n0} vs ${n1} fixtures` };
+});
+
 // ── Mixer: pads over the AI, lane by lane ─────────
 // The director's lanes are what the AI is doing; stepMixer lays what a person
 // is doing over them before computeFixtures. It runs every frame, and the
@@ -1626,13 +1640,47 @@ check('targets: a group lists only that lane\'s members, in stage order',
   check('model: group is trimmed, cut to 40, dropped when not a string or empty',
     mk('  Truss left  ').group === 'Truss left' && mk('x'.repeat(50)).group === 'x'.repeat(40) && mk('  ' + 'y'.repeat(45)).group === 'y'.repeat(40) &&
     !('group' in mk('   ')) && !('group' in mk('')) && !('group' in mk(7)) && !('group' in mk(null)) && !('group' in mk(undefined)));
-  // The six new kinds are in no built-in, so their defaults ride on a stage of
-  // their own: a default outside its own slider is clamped on reload, and the
-  // piece someone just added changes under them.
-  const sixStage = { ...BUILT_IN[0], id: 'six', items: NEW_KINDS.map((k) => newItem(k, new Set())) };
-  check('model: built-ins pass sanitizeStage unchanged, and so do the six new kinds\' defaults',
+  // The new kinds (the six fixtures, then riser, catwalk and tower) are in no
+  // built-in, so their defaults ride on a stage of their own: a default outside
+  // its own slider is clamped on reload, and the piece someone just added
+  // changes under them.
+  const added = [...NEW_KINDS, ...STRUCTURE_KINDS];
+  const sixStage = { ...BUILT_IN[0], id: 'six', items: added.map((k) => newItem(k, new Set())) };
+  check('model: built-ins pass sanitizeStage unchanged, and so do the new kinds\' defaults',
     BUILT_IN.every((s) => isDeepStrictEqual(sanitizeStage(JSON.parse(JSON.stringify(s))), s)) &&
-    NEW_KINDS.every((k) => k in DEF && k in FIELDS) && isDeepStrictEqual(sanitizeStage(JSON.parse(JSON.stringify(sixStage))), sixStage));
+    added.every((k) => k in DEF && k in FIELDS) && isDeepStrictEqual(sanitizeStage(JSON.parse(JSON.stringify(sixStage))), sixStage));
+}
+{
+  // The plan's riser, catwalk and tower, and the slider each field gets. A
+  // stored size outside a slider comes back on its end, not as it was: the
+  // builder could not show it, and the next drag would jump.
+  const want = {
+    riser: { name: 'Riser', x: 0, y: 0, z: -12, yaw: 0, w: 6, d: 3, h: 0.6 },
+    catwalk: { name: 'Catwalk', x: 0, y: 0, z: -4, yaw: 0, w: 2, d: 14, h: 1.2 },
+    tower: { name: 'Tower', x: 10, y: 0, z: 10, yaw: 0, w: 2, d: 2, h: 8 },
+  };
+  const ranges = {
+    riser: 'w Width 1..20/0.5,d Depth 1..10/0.5,h Height 0.2..3/0.1',
+    catwalk: 'w Width 1..6/0.5,d Length 2..40/0.5,h Height 0.3..2/0.1',
+    tower: 'w Width 1..4/0.5,d Depth 1..4/0.5,h Height 2..20/0.5',
+  };
+  const fmt = (k) => (FIELDS[k] ?? []).map((f) => `${f.key} ${f.label} ${f.min}..${f.max}/${f.step}`).join();
+  const bad = [];
+  for (const k of STRUCTURE_KINDS) {
+    if (!isDeepStrictEqual(DEF[k], want[k])) bad.push(`DEF.${k}`);
+    if (fmt(k) !== ranges[k]) bad.push(`${k}: ${fmt(k)}`);
+    const specs = (FIELDS[k] ?? []).filter((f) => f.type === 'range');
+    const clean = (o) => sanitizeStage({ id: 's', items: [{ kind: k, id: 'a', ...o }] })?.items[0];
+    const hi = clean(Object.fromEntries(specs.map((f) => [f.key, f.max + 100])));
+    const lo = clean(Object.fromEntries(specs.map((f) => [f.key, f.min - 100])));
+    const junk = clean(Object.fromEntries(specs.map((f) => [f.key, 'tall'])));
+    for (const f of specs) {
+      if (hi?.[f.key] !== f.max || lo?.[f.key] !== f.min || junk?.[f.key] !== want[k][f.key]) bad.push(`${k}.${f.key}: ${hi?.[f.key]} ${lo?.[f.key]} ${junk?.[f.key]}`);
+    }
+  }
+  const structure = (model.ADD_GROUPS.find(([g]) => g === 'Structure')?.[1] ?? []).map(([k, label]) => `${k}:${label}`).join();
+  if (!/riser:Riser,catwalk:Catwalk,tower:Tower$/.test(structure)) bad.push(`Structure offers ${structure}`);
+  check('model: riser, catwalk and tower sanitize within their ranges', bad.length === 0, bad.join(' | '));
 }
 {
   const want = {

@@ -46,6 +46,8 @@ export interface StageViewProps {
   rt: ShowRuntime;
   /** The window's one songs store: the loop replays its takes and saves the one a track change stops. */
   songs: SongsApi;
+  /** What solo and mute hide. Only the 3D view is told: the show loop and its outputs never see it. */
+  hidden: ReadonlySet<string>;
 }
 
 /** 83000 -> "1:23". Whole seconds, floored, as a player shows them. */
@@ -75,7 +77,7 @@ function zoneLine(stage: Stage, scene: StageScene): { text: string; ok: boolean 
   return { text: `All ${total} laser beams stay above 3 m over the crowd`, ok: true };
 }
 
-export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side, bottom, rt, songs }: StageViewProps) {
+export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side, bottom, rt, songs, hidden }: StageViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = useState<StageScene | null>(null);
   const [output, setOutput] = useState(false);
@@ -103,6 +105,9 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
   useEffect(() => {
     scene?.setView(view);
   }, [scene, view]);
+  useEffect(() => {
+    scene?.setHidden(hidden);
+  }, [scene, hidden]);
 
   // ── Output mode ─────────
   const toggleOutput = useCallback(() => {

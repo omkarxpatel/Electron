@@ -34,6 +34,14 @@ export interface StageScene {
   resetLook(): void;
   safety(): { inZone: number; total: number };
   setTrackText(title: string, artist: string): void;
+  /**
+   * The ids solo and mute hide: their light and effects are not drawn, and
+   * their bodies stay. Preview only: the frame is drawn from, never written,
+   * so no hidden id reaches an output.
+   */
+  setHidden(ids: ReadonlySet<string>): void;
+  /** How many of the frame's fixture states the last `render` drew, lit or dark. Hidden ones never count. */
+  drawnFixtures(): number;
   dispose(): void;
 }
 
@@ -93,6 +101,7 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
   let views: Record<ViewId, View> | null = null;
   let view: ViewId = 'floor';
   let zones: ReturnType<typeof audienceZones> = [];
+  let hidden: ReadonlySet<string> = new Set();
   const bgc = [BG[0], BG[1], BG[2]];
   let energy = 0, energyFresh = true;
   const bands = new Float32Array(BANDS), wave = new Float32Array(WAVE_POINTS);
@@ -205,7 +214,7 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
 
     updateCamera(dtS, f.beat);
     paint.begin(stage.room, haze, BL);
-    const sg = paint.fixtures(stage, f, screens, sx);
+    const sg = paint.fixtures(stage, f, screens, sx, hidden);
     // The lit lip along the deck's front edge, in the song's second colour, breathing with the bass.
     if (!T.blackout) {
       const c = hex(v.palette[1]), I = 0.3 + 0.7 * F.bass;
@@ -275,6 +284,10 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
     setTrackText(title: string, _artist: string) {
       sx.title = title;
     },
+    setHidden(ids: ReadonlySet<string>) {
+      hidden = ids;
+    },
+    drawnFixtures: () => paint.drawn,
     dispose() {
       layers.dispose();
       crowd.dispose();

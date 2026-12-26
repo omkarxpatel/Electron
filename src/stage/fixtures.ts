@@ -86,7 +86,8 @@ const FIXTURE_KINDS: ReadonlySet<string> = new Set<FixtureKind>([
   'laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark',
   'mirrorball', 'pixelbar', 'par', 'followspot', 'confetti', 'lowfog',
 ]);
-const isFixture = (k: string): k is FixtureKind => FIXTURE_KINDS.has(k);
+/** Whether a kind is in the frame. The builder asks too: only a fixture has a light to solo or mute. */
+export const isFixture = (k: string): k is FixtureKind => FIXTURE_KINDS.has(k);
 
 // ── Small helpers ─────────
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);

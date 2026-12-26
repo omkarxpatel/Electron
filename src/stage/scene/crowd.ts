@@ -13,6 +13,9 @@ const MAX_PEOPLE = 1200;
 const HIDE_NEAR_SQ_M = 0.9;
 /** People keep this far from a deck or booth, so nobody stands inside one. */
 const BLOCK_CLEARANCE_M = 1.2;
+/** What people stand clear of. A catwalk runs out into the crowd, so without it here people stood inside the walk. */
+const BLOCK_KINDS: ReadonlySet<string> = new Set(['deck', 'booth', 'riser', 'catwalk', 'tower']);
+const DEG = Math.PI / 180;
 const WALL_CLEARANCE_M = 0.4;
 
 interface Person {
@@ -58,12 +61,12 @@ export function createCrowd(scene: THREE.Scene, mat: THREE.Material): Crowd {
 
   function build(stage: Stage): void {
     const k = JSON.stringify(
-      stage.items.filter((i) => i.kind === 'crowd' || i.kind === 'deck' || i.kind === 'booth').map((i) => [i.id, i.x, i.z, i.w, i.d, i.density]),
+      stage.items.filter((i) => i.kind === 'crowd' || BLOCK_KINDS.has(i.kind)).map((i) => [i.id, i.x, i.z, i.w, i.d, i.yaw, i.density]),
     ) + JSON.stringify(stage.room);
     if (k === key) return;
     key = k;
     people.length = 0;
-    const r = stage.room, blocks = stage.items.filter((i) => i.kind === 'deck' || i.kind === 'booth');
+    const r = stage.room, blocks = stage.items.filter((i) => BLOCK_KINDS.has(i.kind));
     for (const c of stage.items) {
       if (c.kind !== 'crowd') continue;
       // Seeded from the crowd's id, so the same stage always has the same people.
@@ -77,7 +80,12 @@ export function createCrowd(scene: THREE.Scene, mat: THREE.Material): Crowd {
       for (let i = 0; i < n && people.length < MAX_PEOPLE; i++) {
         const x = c.x + (R() - 0.5) * w, z = c.z + (R() - 0.5) * d, s = 0.9 + R() * 0.2, ph = R(), ry = R() * 6.28, raise = 0.35 + R() * 0.75, j = R() < 0.35 ? 1 : 0;
         if (Math.abs(x) > r.w / 2 - WALL_CLEARANCE_M || z < r.z0 + WALL_CLEARANCE_M || z > r.z0 + r.d - WALL_CLEARANCE_M) continue;
-        if (blocks.some((b) => Math.abs(x - b.x) < (b.w ?? 0) / 2 + BLOCK_CLEARANCE_M && Math.abs(z - b.z) < (b.d ?? 0) / 2 + BLOCK_CLEARANCE_M)) continue;
+        // In each block's own frame: a catwalk turned across the floor clears the walk, not the box around it.
+        if (blocks.some((b) => {
+          const a = b.yaw * DEG, dx = x - b.x, dz = z - b.z;
+          return Math.abs(dx * Math.cos(a) - dz * Math.sin(a)) < (b.w ?? 0) / 2 + BLOCK_CLEARANCE_M
+            && Math.abs(dx * Math.sin(a) + dz * Math.cos(a)) < (b.d ?? 0) / 2 + BLOCK_CLEARANCE_M;
+        })) continue;
         people.push({ x, z, s, ph, ry, raise, j });
       }
     }

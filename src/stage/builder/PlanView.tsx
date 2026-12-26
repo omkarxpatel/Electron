@@ -20,6 +20,8 @@ const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > 
 type Pt = [number, number];
 type Shape =
   | { t: 'rect'; x0: number; x1: number; z0: number; z1: number }
+  /** A footprint that turns with its piece, corners in order. */
+  | { t: 'quad'; p: Pt[] }
   | { t: 'seg'; a: Pt; b: Pt }
   | { t: 'pts'; p: Pt[] };
 
@@ -36,6 +38,11 @@ function shapeOf(it: StageItem): Shape {
   switch (it.kind) {
     case 'deck': case 'crowd': case 'booth':
       return { t: 'rect', x0: it.x - w / 2, x1: it.x + w / 2, z0: it.z - d / 2, z1: it.z + d / 2 };
+    // Turned, as the 3D view turns them: a catwalk can run out into the crowd at any angle.
+    case 'riser': case 'catwalk': case 'tower': {
+      const fx = Math.sin(yaw), fz = Math.cos(yaw);
+      return { t: 'quad', p: [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]].map(([u, v]): Pt => [it.x + rx * u + fx * v, it.z + rz * u + fz * v]) };
+    }
     case 'screen': case 'barrier': case 'truss': case 'pixelbar':
       return { t: 'seg', a: [it.x - rx * w / 2, it.z - rz * w / 2], b: [it.x + rx * w / 2, it.z + rz * w / 2] };
     // One thing on the plan each: a mirror ball's count is its pin spots, a fog machine's w and d are its fog.
@@ -68,6 +75,14 @@ function planColor(it: StageItem): string {
     case 'truss': return '#4a5566';
     default: return '#6f7b8b';
   }
+}
+
+/** Whether (mx, my) is inside the rectangle with corners p, give or take `slop`. */
+function inQuad(p: Pt[], mx: number, my: number, slop: number): boolean {
+  const [a, b, , d] = p, ux = b[0] - a[0], uy = b[1] - a[1], vx = d[0] - a[0], vy = d[1] - a[1];
+  const lu = Math.hypot(ux, uy) || 1, lv = Math.hypot(vx, vy) || 1;
+  const u = ((mx - a[0]) * ux + (my - a[1]) * uy) / lu, v = ((mx - a[0]) * vx + (my - a[1]) * vy) / lv;
+  return u >= -slop && u <= lu + slop && v >= -slop && v <= lv + slop;
 }
 
 function segDist(px: number, py: number, a: Pt, b: Pt): number {
@@ -138,7 +153,8 @@ export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: Pl
     ctx.font = '12px Inter, sans-serif';
     ctx.textBaseline = 'middle';
     // Fog lies over the deck and the booth, so its area is drawn on top of theirs.
-    const order = (k: string): number => (k === 'crowd' ? 0 : k === 'deck' ? 1 : k === 'booth' ? 2 : k === 'lowfog' ? 2.5 : 3);
+    // A riser or catwalk stands on the deck or in the crowd, and the booth can stand on a riser.
+    const order = (k: string): number => (k === 'crowd' ? 0 : k === 'deck' ? 1 : k === 'riser' || k === 'catwalk' || k === 'tower' ? 1.5 : k === 'booth' ? 2 : k === 'lowfog' ? 2.5 : 3);
     let selPt: [number, number, string] | null = null;
 
     for (const it of [...stage.items].sort((u, v) => order(u.kind) - order(v.kind))) {
@@ -166,6 +182,23 @@ export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: Pl
         } else {
           ctx.fillStyle = '#3a4554';
           ctx.fillRect(a, b, Math.max(3, e - a), Math.max(3, f - b));
+        }
+      } else if (sh.t === 'quad') {
+        const pts = sh.p.map((q) => J(q[0], q[1]));
+        cx = pts.reduce((s, q) => s + q[0], 0) / pts.length;
+        cy = pts.reduce((s, q) => s + q[1], 0) / pts.length;
+        ctx.beginPath();
+        for (const [x, y] of pts) ctx.lineTo(x, y);
+        ctx.closePath();
+        ctx.fillStyle = '#232b36';
+        ctx.fill();
+        ctx.stroke();
+        // A tower is crossed, as scaffolding is drawn on a plan.
+        if (it.kind === 'tower') {
+          ctx.beginPath();
+          ctx.moveTo(...pts[0]); ctx.lineTo(...pts[2]);
+          ctx.moveTo(...pts[1]); ctx.lineTo(...pts[3]);
+          ctx.stroke();
         }
       } else if (sh.t === 'seg') {
         const A = J(...sh.a), B = J(...sh.b);
@@ -289,7 +322,7 @@ export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: Pl
   const J = (x: number, z: number): Pt => [pv.current.ox + x * pv.current.s, pv.current.oy + z * pv.current.s];
   const distTo = (it: StageItem, mx: number, my: number): number => {
     const sh = shapeOf(it);
-    if (sh.t === 'rect') return Infinity;
+    if (sh.t === 'rect' || sh.t === 'quad') return Infinity;
     if (sh.t === 'seg') return segDist(mx, my, J(...sh.a), J(...sh.b));
     return Math.min(...sh.p.map((q) => { const o = J(q[0], q[1]); return Math.hypot(o[0] - mx, o[1] - my); }));
   };
@@ -303,6 +336,10 @@ export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: Pl
         if (mx >= a - AREA_SLOP_PX && mx <= c + AREA_SLOP_PX && my >= b - AREA_SLOP_PX && my <= d + AREA_SLOP_PX) areas.push(it);
         continue;
       }
+      if (sh.t === 'quad') {
+        if (inQuad(sh.p.map((q) => J(q[0], q[1])), mx, my, AREA_SLOP_PX)) areas.push(it);
+        continue;
+      }
       const dd = distTo(it, mx, my);
       if (dd < bd) { bd = dd; best = it; }
     }
@@ -313,8 +350,8 @@ export function PlanView({ stage, view, selId, onSelect, onMove, onMoveEnd }: Pl
       if (cur && cur !== best && distTo(cur, mx, my) <= bd + TIE_PX) return cur;
       return best;
     }
-    // Areas sit under everything else, and a booth sits on a deck sits in a crowd.
-    const rank: Record<string, number> = { booth: 0, deck: 1, crowd: 2 };
+    // Areas sit under everything else, and a booth sits on a riser sits on a deck sits in a crowd.
+    const rank: Record<string, number> = { booth: 0, riser: 1, catwalk: 1, tower: 1, deck: 2, crowd: 3 };
     areas.sort((p, q) => rank[p.kind] - rank[q.kind]);
     return areas[0] ?? null;
   };

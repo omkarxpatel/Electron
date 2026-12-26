@@ -36,6 +36,8 @@ const FIXTURE_KINDS: ReadonlySet<string> = new Set<FixtureState['kind']>([
   'laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark',
   'mirrorball', 'pixelbar', 'par', 'followspot', 'confetti', 'lowfog',
 ]);
+/** specials.ts's kinds. They skip a hidden id's light themselves: three keep something past the frame (a ball, paper, fog). */
+const SPECIAL_KINDS: ReadonlySet<string> = new Set<FixtureState['kind']>(['mirrorball', 'pixelbar', 'par', 'followspot', 'confetti', 'lowfog']);
 
 // ── Seeds ─────────
 // The mockup's rand01 and hashStr (L557-L558). Only the look depends on them
@@ -65,10 +67,17 @@ export interface Painter {
   /** Laser beams this frame, and how many dip under 3 m over a crowd area. */
   zIn: number;
   zAll: number;
+  /** Fixture states drawn this frame, lit or dark: matched to their item and not hidden by solo or mute. */
+  drawn: number;
   /** `blast` is the Blinder button's white over every flare (the mockup's BL). */
   begin(room: Room, haze: number, blast: number): void;
-  /** Draws every fixture, and each screen through `screens`. Returns the screens' glow for the haze. */
-  fixtures(stage: Stage, f: FixtureFrame, screens: ScreenSet, sx: ScreenInputs): number;
+  /**
+   * Draws every fixture, and each screen through `screens`. Returns the
+   * screens' glow for the haze. A `hidden` id's light is not drawn and its
+   * body (rig.ts) stays; the frame itself is only read, so solo and mute never
+   * reach an output.
+   */
+  fixtures(stage: Stage, f: FixtureFrame, screens: ScreenSet, sx: ScreenInputs, hidden: ReadonlySet<string>): number;
   /** One lit strip: a tube segment, a deck lip or a zone outline. */
   tube(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, L: number, r: number, cr: number, cg: number, cb: number, I: number): void;
   end(): void;
@@ -84,13 +93,17 @@ export function createPainter(Ls: Layers, sp: Specials): Painter {
   // Rows of strobes, tubes and effects have no beam; beamWorld still says where each unit hangs.
   const still: BeamState = { pan: 0, tilt: 0, color: { r: 0, g: 0, b: 0 }, dimmer: 0 };
   const P: Painter = {
-    hz, flash: 0, zIn: 0, zAll: 0,
+    hz, flash: 0, zIn: 0, zAll: 0, drawn: 0,
     begin, fixtures, tube, end,
   };
+  // A hidden screen stays up as a black panel. It is painted from this copy
+  // with the light taken out, never from the frame's own state: an output
+  // reads that same object after the preview.
+  const darkScreen: ScreenState = { kind: 'screen', id: '', content: 'off', dimmer: 0, blast: 0, palette: [{ r: 0, g: 0, b: 0 }, { r: 0, g: 0, b: 0 }, { r: 0, g: 0, b: 0 }], edge: null };
 
   function begin(r: Room, h: number, blast: number): void {
     nL = nT = nW = nF = nH = nG = nS = nM = nB = 0;
-    P.zIn = P.zAll = 0;
+    P.zIn = P.zAll = P.drawn = 0;
     hz[0] = hz[1] = hz[2] = 0;
     P.flash = 0;
     room = r;
@@ -312,16 +325,26 @@ export function createPainter(Ls: Layers, sp: Specials): Painter {
     tube(bx + rx * w, y0, bz + rz * w, 0, 1, 0, h, EDGE_RADIUS_M, e.r, e.g, e.b, 1);
   }
 
-  function fixtures(stage: Stage, f: FixtureFrame, screens: ScreenSet, sx: ScreenInputs): number {
+  function fixtures(stage: Stage, f: FixtureFrame, screens: ScreenSet, sx: ScreenInputs, hidden: ReadonlySet<string>): number {
     const list = f.fixtures;
     let n = 0, sg = 0;
-    sp.begin(stage.room, f.tS);
+    sp.begin(stage.room, f.tS, hidden);
     for (const it of stage.items) {
       if (!FIXTURE_KINDS.has(it.kind)) continue;
       const s = list[n++];
       // A frame from before an edit can be a unit short or a fixture behind;
       // drawing it against the wrong item would light the wrong thing for a frame.
       if (s === undefined || s.id !== it.id || s.kind !== it.kind) continue;
+      if (hidden.has(it.id)) {
+        // Solo and mute hide a fixture's light; its body (rig.ts) stays. A
+        // skipped screen's canvas would hold its last picture, a muted wall
+        // frozen mid-frame, so it is painted black instead.
+        if (s.kind === 'screen') {
+          darkScreen.id = s.id;
+          screens.paint(it, darkScreen, sx);
+        }
+        if (!SPECIAL_KINDS.has(s.kind)) continue;
+      } else P.drawn++;
       switch (s.kind) {
         case 'laser': laser(it, s.beams, stage); break;
         case 'heads': heads(it, s.heads); break;

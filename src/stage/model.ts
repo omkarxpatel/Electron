@@ -43,6 +43,11 @@ export const DEF: Record<ItemKind, Defaults> = {
   followspot: { name: 'Followspot', x: 0, y: 12, z: 20, yaw: 180, spread: 6, color: '#fff4e0' },
   confetti: { name: 'Confetti', x: 0, y: 1.4, z: -14.4, yaw: 0, count: 2, gap: 8, h: 10 },
   lowfog: { name: 'Low fog', x: 0, y: 1.4, z: -14, yaw: 0, w: 20, d: 8, density: 0.6 },
+  // Structure added with the builder's item list. Each stands on the floor, so
+  // `h` is how tall it is and `y` stays 0 (the builder offers no height for them).
+  riser: { name: 'Riser', x: 0, y: 0, z: -12, yaw: 0, w: 6, d: 3, h: 0.6 },
+  catwalk: { name: 'Catwalk', x: 0, y: 0, z: -4, yaw: 0, w: 2, d: 14, h: 1.2 },
+  tower: { name: 'Tower', x: 10, y: 0, z: 10, yaw: 0, w: 2, d: 2, h: 8 },
 };
 
 // ── Editable fields ─────────
@@ -82,10 +87,13 @@ export const FIELDS: Record<ItemKind, FieldSpec[]> = {
   followspot: [RG('spread', 'Iris', 2, 20, 1, '°'), { key: 'color', label: 'Color', type: 'color' }],
   confetti: [RG('count', 'Cannons', 1, 8, 1, ''), RG('gap', 'Gap', 0.5, 20, 0.5, ' m'), RG('h', 'Throw height', 4, 20, 0.5, ' m')],
   lowfog: [RG('w', 'Width', 4, 40, 1, ' m'), RG('d', 'Depth', 2, 20, 1, ' m'), RG('density', 'Thickness', 0.1, 1, 0.05, '')],
+  riser: [RG('w', 'Width', 1, 20, 0.5, ' m'), RG('d', 'Depth', 1, 10, 0.5, ' m'), RG('h', 'Height', 0.2, 3, 0.1, ' m')],
+  catwalk: [RG('w', 'Width', 1, 6, 0.5, ' m'), RG('d', 'Length', 2, 40, 0.5, ' m'), RG('h', 'Height', 0.3, 2, 0.1, ' m')],
+  tower: [RG('w', 'Width', 1, 4, 0.5, ' m'), RG('d', 'Depth', 1, 4, 0.5, ' m'), RG('h', 'Height', 2, 20, 0.5, ' m')],
 };
 
 export const ADD_GROUPS: [string, [ItemKind, string][]][] = [
-  ['Structure', [['deck', 'Stage deck'], ['booth', 'DJ booth'], ['barrier', 'Barrier'], ['truss', 'Truss'], ['crowd', 'Crowd area']]],
+  ['Structure', [['deck', 'Stage deck'], ['booth', 'DJ booth'], ['barrier', 'Barrier'], ['truss', 'Truss'], ['crowd', 'Crowd area'], ['riser', 'Riser'], ['catwalk', 'Catwalk'], ['tower', 'Tower']]],
   ['Sound', [['speaker', 'Line array'], ['sub', 'Subs']]],
   ['Light', [['laser', 'Laser'], ['heads', 'Moving heads'], ['tubes', 'Light tubes'], ['strobe', 'Strobes'], ['blinder', 'Blinders'], ['screen', 'Screen'], ['mirrorball', 'Mirror ball'], ['pixelbar', 'Pixel bar'], ['par', 'PAR wash'], ['followspot', 'Followspot']]],
   ['Effects', [['co2', 'CO2 jets'], ['flame', 'Flames'], ['spark', 'Cold sparks'], ['confetti', 'Confetti'], ['lowfog', 'Low fog']]],

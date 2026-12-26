@@ -4,7 +4,7 @@
 
 // ── Vocabulary ─────────
 export type ItemKind =
-  | 'deck' | 'booth' | 'barrier' | 'truss' | 'crowd'
+  | 'deck' | 'booth' | 'barrier' | 'truss' | 'crowd' | 'riser' | 'catwalk' | 'tower'
   | 'speaker' | 'sub'
   | 'laser' | 'heads' | 'tubes' | 'strobe' | 'blinder' | 'screen'
   | 'co2' | 'flame' | 'spark'
@@ -402,7 +402,7 @@ export interface FixtureFrame {
   /** The beat the movement was computed at: the live beat, or the one Freeze is holding. */
   beat: number;
   haze: number;
-  /** In `stage.items` order, with the structure items (deck, booth, barrier, truss, crowd, speaker, sub) left out. */
+  /** In `stage.items` order, with the structure items (deck, booth, barrier, truss, crowd, riser, catwalk, tower, speaker, sub) left out. */
   fixtures: FixtureState[];
 }
 

@@ -15,6 +15,12 @@
 //   places the paper analytically from that, as CO2 is placed from `ageS`.
 // - Fog hangs: its density follows the machine's output a second or two
 //   late, as a real one does, so a cue ending does not snap it out of the air.
+//
+// Solo and mute hide a fixture's light in the preview only. Each kind here
+// skips a hidden id's light itself rather than not being called, because
+// three of them keep something past the frame: a mirror ball still hangs and
+// turns, and paper and fog keep being tracked, so unhiding one shows the show
+// as it is now, not as it was when it was hidden.
 import * as THREE from 'three';
 import type { BeamState, FixtureState, Rgb, Room, Stage, StageItem } from '../types';
 import { PIXELS_PER_BAR, beamWorld, followTarget, mirrorSpotWorld, rayLength, type BeamRay, type Vec3 } from '../fixtures';
@@ -42,7 +48,8 @@ export interface Emit {
 export interface Specials {
   /** Builds the per-item meshes and slots. Only on a stage change. */
   sync(stage: Stage): void;
-  begin(room: Room, tS: number): void;
+  /** `hidden` is the ids solo and mute hide in the preview. */
+  begin(room: Room, tS: number, hidden: ReadonlySet<string>): void;
   mirrorball(it: StageItem, s: MirrorState, E: Emit): void;
   pixelbar(it: StageItem, s: PixelBarState, E: Emit): void;
   par(it: StageItem, s: ParState, E: Emit): void;
@@ -249,7 +256,7 @@ function putQuad(m: Float32Array, i: number, px: number, py: number, pz: number,
 }
 
 interface Ball { mesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>; drawn: boolean }
-interface Fog { geo: THREE.BufferGeometry; layers: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[]; amt: number; target: number; w: number; d: number; drawn: boolean }
+interface Fog { geo: THREE.BufferGeometry; layers: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[]; amt: number; target: number; w: number; d: number; drawn: boolean; hidden: boolean }
 
 /** `dj` is rig.ts's material for the DJ a followspot aims at: it lights them from the spot's side. */
 export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Specials {
@@ -326,7 +333,7 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
   const ballList: Ball[] = [], fogList: Fog[] = [];
   const pixBase = new Map<string, number>(), paperBase = new Map<string, number>();
   let pixDrawn = new Uint8Array(0), shots = new Float64Array(0), gens = new Float64Array(0), gen = 0;
-  let room: Room = { w: 0, d: 0, h: 0, z0: 0 }, tS = 0, lastS = NaN;
+  let room: Room = { w: 0, d: 0, h: 0, z0: 0 }, tS = 0, lastS = NaN, hidden: ReadonlySet<string> = new Set();
   let nDot = 0, nSoft = 0, nHard = 0, nGlow = 0, nPaper = 0, nPix = 0, nShaft = 0;
   const ray: BeamRay = { origin: [0, 0, 0], dir: [0, 0, 0] };
   const at: Vec3 = [0, 0, 0], nrm: Vec3 = [0, 0, 0];
@@ -364,7 +371,7 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
           scene.add(m);
           return m;
         });
-        fogs.set(it.id, { geo, layers, amt: was?.amt ?? 0, target: 0, w, d, drawn: false });
+        fogs.set(it.id, { geo, layers, amt: was?.amt ?? 0, target: 0, w, d, drawn: false, hidden: false });
       } else if (it.kind === 'pixelbar' && (bars + 1) * PIXELS_PER_BAR <= MAX_PIXELS) {
         pixBase.set(it.id, bars * PIXELS_PER_BAR);
         // Where each pixel hangs never changes with the show, so it is written here, once.
@@ -425,14 +432,15 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
   }
 
   // ── Frame ─────────
-  function begin(r: Room, t: number): void {
+  function begin(r: Room, t: number, h: ReadonlySet<string>): void {
     room = r;
+    hidden = h;
     lastS = Number.isNaN(lastS) ? t : tS;
     tS = t;
     nDot = nSoft = nHard = nGlow = nPaper = nShaft = 0;
     djLight[0] = djLight[1] = djLight[2] = djDir[0] = djDir[1] = djDir[2] = 0;
     for (let i = 0; i < ballList.length; i++) ballList[i].drawn = false;
-    for (let i = 0; i < fogList.length; i++) fogList[i].drawn = false;
+    for (let i = 0; i < fogList.length; i++) fogList[i].drawn = fogList[i].hidden = false;
     pixDrawn.fill(0);
   }
 
@@ -490,8 +498,10 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
     u.uRot.value = rot;
     b.drawn = true;
     b.mesh.visible = true;
+    // Hidden, the ball still hangs and turns, with no pin spot on it and no dots thrown.
+    const off = hidden.has(it.id);
     for (let i = 0; i < MAX_PIN_SPOTS; i++) {
-      const sp = i < n ? s.spots[i] : null, I = sp ? sp.dimmer : 0;
+      const sp = i < n && !off ? s.spots[i] : null, I = sp ? sp.dimmer : 0;
       u.uCol.value[i].set(sp ? sp.color.r * I : 0, sp ? sp.color.g * I : 0, sp ? sp.color.b * I : 0);
       if (!sp || I <= 0) continue;
       mirrorSpotWorld(it, i, ray);
@@ -519,7 +529,8 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
   // ── Pixel bars ─────────
   function pixelbar(it: StageItem, s: PixelBarState, E: Emit): void {
     const base = pixBase.get(it.id);
-    if (base === undefined) return;
+    // Hidden, the bar is not marked drawn, and `end` darkens its pixels.
+    if (base === undefined || hidden.has(it.id)) return;
     pixDrawn[base / PIXELS_PER_BAR] = 1;
     const m = pixels.mat, col = pixels.col, n = Math.min(PIXELS_PER_BAR, s.pixels.length);
     for (let i = 0; i < n; i++) {
@@ -537,7 +548,7 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
   /** Each can throws a wide cone at its item's tilt, and a soft pool where the cone lands. */
   function par(it: StageItem, s: ParState, E: Emit): void {
     const I = s.dimmer, c = s.color;
-    if (I <= 0) return;
+    if (I <= 0 || hidden.has(it.id)) return;
     const n = Math.max(1, (it.count ?? 0) | 0), half = ((it.spread ?? 0) * DEG) / 2;
     still.tilt = it.tilt ?? 0;
     for (let i = 0; i < n; i++) {
@@ -554,7 +565,7 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
   /** Its shaft from the frame's aim, the DJ it is aimed at lit from its side with a soft halo behind them, and its hard pool on whatever the beam ends on. */
   function followspot(it: StageItem, s: FollowState, stage: Stage, E: Emit): void {
     const bm = s.beam, I = bm.dimmer, c = bm.color;
-    if (I <= 0) return;
+    if (I <= 0 || hidden.has(it.id)) return;
     beamWorld(it, 0, bm, ray);
     const o = ray.origin, d = ray.dir, L = rayLength(room, o, d), half = (bm.iris * DEG) / 2;
     // How far along the beam the DJ stands. The frame aimed it there; this only measures the distance.
@@ -580,6 +591,7 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
     const base = paperBase.get(it.id);
     if (base === undefined) return;
     const n = Math.min(s.units.length, shots.length / 2 - base), seed = hashStr(it.id), h = it.h ?? 0, yaw = it.yaw * DEG;
+    const off = hidden.has(it.id);
     for (let u = 0; u < n; u++) {
       const k = (base + u) * 2, a = s.units[u].ageS;
       if (a !== null) {
@@ -591,6 +603,8 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
           gens[k] = ++gen;
         }
       }
+      // Shots are still kept while hidden, so paper fired then is in the air when it shows again.
+      if (off) continue;
       beamWorld(it, u, still, ray);
       for (let c = 0; c < 2; c++) {
         const age = tS - shots[k + c];
@@ -634,6 +648,8 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
     const f = fogs.get(it.id);
     if (!f) return;
     f.drawn = true;
+    // Hidden, the fog keeps following its machine and is only not drawn.
+    f.hidden = hidden.has(it.id);
     f.target = s.output * (it.density ?? 0);
   }
 
@@ -652,7 +668,7 @@ export function createSpecials(scene: THREE.Scene, dj: THREE.ShaderMaterial): Sp
       const f = fogList[i];
       if (!f.drawn) f.target = 0;
       f.amt += (f.target - f.amt) * (1 - Math.exp(-dt / (f.target > f.amt ? FOG_RISE_S : FOG_FALL_S)));
-      const on = f.amt > 0.002;
+      const on = f.amt > 0.002 && !f.hidden;
       for (let k = 0; k < f.layers.length; k++) {
         const L = f.layers[k], u = L.material.uniforms;
         L.visible = on;

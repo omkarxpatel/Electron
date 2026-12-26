@@ -1,5 +1,6 @@
 // Everything in the room that does not light up: floor, back wall, deck,
-// booth with its DJ, barrier, truss, speakers, subs and the fixture bodies.
+// booth with its DJ, barrier, truss, risers, catwalks, towers, speakers, subs
+// and the fixture bodies.
 // The mockup's syncStatic (L885-L924). Rebuilt whole on every setStage; it is
 // a few hundred plain meshes over shared geometry and materials, so a rebuild
 // costs nothing worth caching and leaks nothing when the old group is dropped.
@@ -10,6 +11,10 @@ import { beamWorld, followTarget, mirrorSpotWorld, type BeamRay, type Vec3 } fro
 const DEG = Math.PI / 180;
 /** The Safety zone's sheet sits at the height a beam must stay above. */
 const AUDIENCE_SAFE_HEIGHT_M = 3;
+/** A scaffold tower's legs, its rails and the deck on top. */
+const TOWER_LEG_M = 0.15;
+const TOWER_RAIL_M = 0.08;
+const TOWER_DECK_M = 0.2;
 
 export interface Rig {
   /** The silhouette material, shared with the crowd so the room reads as one. */
@@ -121,6 +126,24 @@ void main(){gl_FragColor=vec4(uBase+uLight*max(dot(normalize(vN),uDir),0.0),1.0)
         case 'deck':
           box(top, it.x, h / 2, it.z, w, h, d, MAT.deck);
           break;
+        // Decking, as the stage deck is, but turned with the piece: a catwalk runs out into the crowd at any angle.
+        case 'riser':
+        case 'catwalk': {
+          const q = grp(it.x, it.y, it.z, it.yaw);
+          box(q, 0, h / 2, 0, w, h, d, MAT.deck);
+          break;
+        }
+        case 'tower': {
+          // A scaffold tower: a leg at each corner, a ring of rails halfway up and a deck on top.
+          const q = grp(it.x, it.y, it.z, it.yaw), lx = (w - TOWER_LEG_M) / 2, lz = (d - TOWER_LEG_M) / 2;
+          for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(q, sx * lx, h / 2, sz * lz, TOWER_LEG_M, h, TOWER_LEG_M, MAT.truss);
+          for (const s of [-1, 1]) {
+            box(q, 0, h / 2, s * lz, w, TOWER_RAIL_M, TOWER_RAIL_M, MAT.truss);
+            box(q, s * lx, h / 2, 0, TOWER_RAIL_M, TOWER_RAIL_M, d, MAT.truss);
+          }
+          box(q, 0, h - TOWER_DECK_M / 2, 0, w, TOWER_DECK_M, d, MAT.deck);
+          break;
+        }
         case 'booth': {
           const q = grp(it.x, it.y, it.z, it.yaw);
           box(q, 0, h / 2, 0, w, h, d, MAT.booth);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ADD_GROUPS, DEF, ROOM_LIMITS, duplicateItem, mirrorItem, newItem } from '../model';
+import { isFixture } from '../fixtures';
+import { ADD_GROUPS, DEF, FIELDS, ROOM_LIMITS, duplicateItem, mirrorItem, newItem } from '../model';
 import type { StageStoreApi } from '../store';
 import type { ItemKind, Stage, StageItem, ViewId } from '../types';
 import { ItemFields } from './ItemFields';
@@ -17,11 +18,19 @@ const FOLLOW_BACK_INSET_M = 1.5;
 const CEILING_GAP_M = 1;
 /** An outdoor stage's "ceiling" is 40 m up; a ball hung there is a speck nobody sees. */
 const MIRROR_MAX_HANG_M = 12;
+/** The Add equipment names, so Find matches "moving heads" as well as "heads". */
+const KIND_NAMES: Record<string, string> = Object.fromEntries(ADD_GROUPS.flatMap(([, kinds]) => kinds));
+const NO_GROUP = 'No group';
 const takenIds = (s: Stage): Set<string> => new Set(s.items.map((i) => i.id));
 const defaultSel = (s: Stage): string | null => (s.items.find((i) => i.kind === 'laser') ?? s.items[0])?.id ?? null;
 const patchItem = (s: Stage, id: string, patch: Partial<StageItem>): Stage => ({
   ...s, items: s.items.map((i) => (i.id === id ? { ...i, ...patch } : i)),
 });
+/** A slider's ends, so a size taken from the room still fits the piece's own slider. */
+function rangeOf(kind: ItemKind, key: string): [number, number] {
+  const f = FIELDS[kind].find((x) => x.key === key);
+  return f?.type === 'range' ? [f.min, f.max] : [-Infinity, Infinity];
+}
 
 /** Mockup placeNew (L1676): new gear lands where it belongs on the stage that is open, not at the default stage's coordinates. */
 function placeNew(stage: Stage, kind: ItemKind): StageItem {
@@ -64,10 +73,44 @@ function placeNew(stage: Stage, kind: ItemKind): StageItem {
     it.z = cr ? cr.z : r.z0 + r.d / 2;
     it.y = Math.min(r.h - CEILING_GAP_M - (it.w ?? 0) / 2, MIRROR_MAX_HANG_M);
   }
+  if (dk && kind === 'catwalk') {
+    // Out from the front of the deck into the crowd, level with it: a catwalk
+    // that starts metres short of the deck is a platform, not a walk.
+    it.x = dk.x;
+    it.z = dk.z + (dk.d ?? 0) / 2 + (it.d ?? 0) / 2;
+    it.h = clamp(dk.h ?? 0, ...rangeOf(kind, 'h'));
+  }
+  // A tower through a club's 6.5 m ceiling reads as a broken model.
+  if (kind === 'tower') it.h = clamp(Math.min(it.h ?? 0, r.h - CEILING_GAP_M), ...rangeOf(kind, 'h'));
   it.y = clamp(it.y, 0, r.h);
   it.z = clamp(it.z, r.z0, r.z0 + r.d);
   it.x = clamp(it.x, -r.w / 2, r.w / 2);
   return it;
+}
+
+// ── Item list ─────────
+/** The rows Find leaves, by group: named groups A to Z, then the pieces in none. */
+function listGroups(items: readonly StageItem[], find: string): [string, StageItem[]][] {
+  const q = find.trim().toLowerCase();
+  const by = new Map<string, StageItem[]>();
+  for (const it of items) {
+    // Trimmed as resolveTarget trims it, so a row sits with what a pad would light with it.
+    const g = it.group?.trim() ?? '';
+    if (q && ![it.name, g, it.kind, KIND_NAMES[it.kind] ?? ''].some((t) => t.toLowerCase().includes(q))) continue;
+    const rows = by.get(g);
+    if (rows) rows.push(it);
+    else by.set(g, [it]);
+  }
+  return [...by].sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+}
+
+/** Solo and mute, held by StageApp: preview only, never saved. */
+export interface Preview {
+  solo: ReadonlySet<string>;
+  mute: ReadonlySet<string>;
+  /** What the 3D view is hiding now, so those rows can say so. */
+  hidden: ReadonlySet<string>;
+  toggle(which: 'solo' | 'mute', id: string): void;
 }
 
 const ROOM_FIELDS = [
@@ -76,10 +119,18 @@ const ROOM_FIELDS = [
   { key: 'h', label: 'Ceiling', range: ROOM_LIMITS.h, step: 0.5 },
 ] as const;
 
-export function BuildPanel({ api, view }: { api: StageStoreApi; view: ViewId }) {
+export function BuildPanel({ api, view, preview }: { api: StageStoreApi; view: ViewId; preview: Preview }) {
   const { stage, edit, endEdit } = api;
   const [sel, setSel] = useState<string | null>(() => defaultSel(stage));
   const item = stage.items.find((i) => i.id === sel) ?? null;
+  const [find, setFind] = useState('');
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  const listed = listGroups(stage.items, find);
+  const fold = (g: string): void => setFolded((f) => {
+    const n = new Set(f);
+    if (!n.delete(g)) n.add(g);
+    return n;
+  });
 
   // Another stage has other ids; pick what the mockup does, the first laser.
   useEffect(() => setSel(defaultSel(stage)), [stage.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -138,11 +189,33 @@ export function BuildPanel({ api, view }: { api: StageStoreApi; view: ViewId }) 
           ))}
         </div>
       </details>
+      <label className="f">
+        <span>Find</span>
+        <input type="search" id="item-find" value={find} onChange={(e) => setFind(e.target.value)} />
+        <small className="hint">Shows only names, groups or kinds that match.</small>
+      </label>
+      <p className="hint">Solo or mute changes only this preview, never the show or what hardware would get.</p>
       <div className="list" aria-label="Everything on this stage">
-        {stage.items.map((it) => (
-          <button className={it.id === sel ? 'btn on' : 'btn'} key={it.id} data-id={it.id} aria-pressed={it.id === sel} onClick={() => setSel(it.id)}>{it.name}</button>
+        {listed.map(([g, rows]) => (
+          <div className="lgrp" key={g}>
+            <button className="lgrp-h" data-group={g} aria-expanded={!folded.has(g)} onClick={() => fold(g)}>{g || NO_GROUP} ({rows.length})</button>
+            {!folded.has(g) && rows.map((it) => (
+              <div className={preview.hidden.has(it.id) ? 'lrow off' : 'lrow'} key={it.id}>
+                <button className={it.id === sel ? 'btn on' : 'btn'} data-id={it.id} aria-pressed={it.id === sel} onClick={() => setSel(it.id)}>{it.name}</button>
+                {/* Structure has no light to hide. */}
+                {isFixture(it.kind) && (
+                  <>
+                    <button className="btn solo" aria-pressed={preview.solo.has(it.id)} aria-label={`Solo ${it.name}`} onClick={() => preview.toggle('solo', it.id)}>Solo</button>
+                    <button className="btn w mute" aria-pressed={preview.mute.has(it.id)} aria-label={`Mute ${it.name}`} onClick={() => preview.toggle('mute', it.id)}>Mute</button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
         ))}
+        {listed.length === 0 && find.trim() !== '' && <p className="hint">Nothing on this stage matches that.</p>}
       </div>
+      <p className="hint">Click a group's name to fold its rows away, and again to open them.</p>
       <div className="acts">
         <button className="btn" id="mirror" onClick={mirror} disabled={!item}>Mirror</button>
         <button className="btn" id="dup" onClick={duplicate} disabled={!item}>Duplicate</button>

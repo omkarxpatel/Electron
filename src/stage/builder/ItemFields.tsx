@@ -1,8 +1,9 @@
 import { FIELDS, GROUP_MAX_CHARS } from '../model';
 import type { FieldSpec, Room, StageItem } from '../types';
 
-// Kinds with no height or no turn: the mockup's NOY and NOYAW (L463).
-const NO_HEIGHT = new Set(['deck', 'crowd', 'barrier', 'sub']);
+// Kinds with no height or no turn: the mockup's NOY and NOYAW (L463). A riser,
+// a catwalk and a tower stand on the floor too; their own Height is how tall they are.
+const NO_HEIGHT = new Set(['deck', 'crowd', 'barrier', 'sub', 'riser', 'catwalk', 'tower']);
 const NO_TURN = new Set(['deck', 'crowd']);
 const TEXT_MAX_CHARS = 24;
 
