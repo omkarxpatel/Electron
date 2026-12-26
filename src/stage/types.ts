@@ -7,7 +7,8 @@ export type ItemKind =
   | 'deck' | 'booth' | 'barrier' | 'truss' | 'crowd'
   | 'speaker' | 'sub'
   | 'laser' | 'heads' | 'tubes' | 'strobe' | 'blinder' | 'screen'
-  | 'co2' | 'flame' | 'spark';
+  | 'co2' | 'flame' | 'spark'
+  | 'mirrorball' | 'pixelbar' | 'par' | 'followspot' | 'confetti' | 'lowfog';
 
 export type PaletteId = 'neon' | 'ice' | 'gold' | 'blue' | 'red' | 'white' | 'cyanpink' | 'acid';
 
@@ -95,7 +96,9 @@ export interface Features {
 }
 
 // ── Lanes and cues ─────────
-export type LaneId = 'screens' | 'lasers' | 'beams' | 'tubes' | 'strobes' | 'co2' | 'flame' | 'spark';
+export type LaneId =
+  | 'screens' | 'lasers' | 'beams' | 'tubes' | 'strobes' | 'co2' | 'flame' | 'spark'
+  | 'mirrorball' | 'pixels' | 'wash' | 'follow' | 'confetti' | 'fog';
 export type SectionId = 'intro' | 'groove' | 'build' | 'drop' | 'break';
 
 /** A rule that lights one lane for a span of beats. `e` may be Infinity: a live section has no known end. */
@@ -368,6 +371,14 @@ export interface BeamState {
  * A screen's `edge` is null when it has no edge strip, and black when the
  * strip is there but dark, so the frame's shape follows the stage, not the show.
  * Its `blast` (0 to 1) is the Blinder's white wash over the picture.
+ *
+ * A mirror ball's `rotDeg` (0 to 360) is how far the ball has turned, and its
+ * `spots` are its pin spots, aimed at the ball (`fixtures.mirrorSpotWorld`
+ * says where each hangs). A pixel bar's 24 `pixels` are unit 0 at its -x end,
+ * intensity folded into the colour as on a tube. A PAR row is one colour and
+ * one dimmer for every can. A followspot's `iris` is its beam angle in
+ * degrees. Low fog's `output` (0 to 1) is how hard the machine runs; it is not
+ * a light, so Blackout leaves it running.
  */
 export type FixtureState =
   | { kind: 'laser'; id: string; beams: BeamState[] }
@@ -376,7 +387,14 @@ export type FixtureState =
   | { kind: 'strobe' | 'blinder'; id: string; units: { dimmer: number; color: Rgb }[] }
   /** `firing` is a request, never a command: hardware must add arming and interlocks first. */
   | { kind: 'co2' | 'flame' | 'spark'; id: string; units: { firing: boolean; ageS: number | null }[] }
-  | { kind: 'screen'; id: string; content: string; dimmer: number; blast: number; palette: [Rgb, Rgb, Rgb]; edge: Rgb | null };
+  | { kind: 'screen'; id: string; content: string; dimmer: number; blast: number; palette: [Rgb, Rgb, Rgb]; edge: Rgb | null }
+  | { kind: 'mirrorball'; id: string; rotDeg: number; spots: BeamState[] }
+  | { kind: 'pixelbar'; id: string; pixels: Rgb[] }
+  | { kind: 'par'; id: string; color: Rgb; dimmer: number }
+  | { kind: 'followspot'; id: string; beam: BeamState & { iris: number } }
+  /** As CO2: `firing` is a request, never a command. */
+  | { kind: 'confetti'; id: string; units: { firing: boolean; ageS: number | null }[] }
+  | { kind: 'lowfog'; id: string; output: number };
 
 export interface FixtureFrame {
   tS: number;

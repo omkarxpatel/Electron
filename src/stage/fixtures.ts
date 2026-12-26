@@ -12,6 +12,9 @@ import type {
 
 // ── Constants ─────────
 export const PIXELS_PER_TUBE = 16;
+export const PIXELS_PER_BAR = 24;
+/** One turn of the mirror ball in 8 bars. */
+export const MIRROR_DEG_PER_BEAT = 11.25;
 const DEG = Math.PI / 180;
 // Below these the mockup draws nothing, so the frame reports the fixture dark.
 const BEAM_MIN_LEVEL = 0.004; // doLaser and doHeads, I0 < .004
@@ -25,7 +28,7 @@ const SHEET_LEVEL = 0.45;
 const STROBE_DECAY_PER_S = 28;
 const BLINDER_DECAY_PER_S = 3.2;
 const DEFAULT_BLINDER_COLOR = '#ffb357';
-/** How long one shot keeps emitting: the mockup's jet D and flameJet D (L1076, L1083). */
+/** How long one shot keeps emitting: the mockup's jet D and flameJet D (L1076, L1083). Confetti emits as CO2. */
 const CO2_EMIT_S = 1;
 const FLAME_EMIT_S = 0.85;
 /** The Safety zone: a beam under this height over a crowd area scans the audience. */
@@ -37,6 +40,13 @@ const FLOOR_M = 0.02;
 const BACK_WALL_INSET_M = 0.05;
 /** Hex colours parsed so far. Album palettes change per track; past this the cache starts over. */
 const HEX_CACHE_MAX = 256;
+/** A mirror ball's pin spots hang this far out from it, and this far below, aimed up at it. */
+const MIRROR_SPOT_OUT_M = 4;
+const MIRROR_SPOT_DROP_M = 2;
+/** A followspot aims at a DJ's face, this high over what they stand on. */
+const FOLLOW_EYE_M = 1.7;
+/** With no booth or deck to find, it aims this far in from the back wall. */
+const FOLLOW_NO_STAGE_INSET_M = 5;
 
 // ── Types ─────────
 export type Vec3 = [number, number, number];
@@ -65,12 +75,17 @@ type LaserState = Extract<FixtureState, { kind: 'laser' }>;
 type HeadsState = Extract<FixtureState, { kind: 'heads' }>;
 type TubesState = Extract<FixtureState, { kind: 'tubes' }>;
 type FlashState = Extract<FixtureState, { kind: 'strobe' | 'blinder' }>;
-type EffectState = Extract<FixtureState, { kind: 'co2' | 'flame' | 'spark' }>;
+type EffectState = Extract<FixtureState, { kind: 'co2' | 'flame' | 'spark' | 'confetti' }>;
 type ScreenState = Extract<FixtureState, { kind: 'screen' }>;
+type MirrorState = Extract<FixtureState, { kind: 'mirrorball' }>;
+type PixelBarState = Extract<FixtureState, { kind: 'pixelbar' }>;
+type ParState = Extract<FixtureState, { kind: 'par' }>;
+type FollowState = Extract<FixtureState, { kind: 'followspot' }>;
 
-const FIXTURE_KINDS: ReadonlySet<string> = new Set<FixtureKind>(
-  ['laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark'],
-);
+const FIXTURE_KINDS: ReadonlySet<string> = new Set<FixtureKind>([
+  'laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark',
+  'mirrorball', 'pixelbar', 'par', 'followspot', 'confetti', 'lowfog',
+]);
 const isFixture = (k: string): k is FixtureKind => FIXTURE_KINDS.has(k);
 
 // ── Small helpers ─────────
@@ -271,6 +286,20 @@ function fillHeads(s: HeadsState, it: StageItem, look: LaneLook, x: FixtureInput
 // ── Light tubes ─────────
 const LO: Rgb = { r: 0, g: 0, b: 0 };
 const HI: Rgb = { r: 0, g: 0, b: 0 };
+/**
+ * doTubes' pattern for unit k of n (L1044), before the lane's level: a chase
+ * running along the units every 2 beats of `b`, a pulse on the kick, or a
+ * steady 0.8. Tubes and pixel bars both run it, so a pixel bar's chase is a
+ * tube row's chase over 24 pixels and the two can never drift apart.
+ */
+function tubePattern(pat: string, k: number, n: number, b: number, dv: number, kick: number): number {
+  if (pat === 'chase') {
+    const ph = (((Math.max(0, b) / 2 - k / n) % 1) + 1) % 1;
+    return dv * (0.2 + 0.8 * Math.exp(-ph * 4));
+  }
+  return pat === 'pulse' ? 0.25 + 0.75 * kick : 0.8;
+}
+
 /** doTubes (L1044). The mockup draws a tube as 3 segments on a lo-to-hi
  *  gradient; the frame samples the same gradient at 16 pixel centres. */
 function fillTubes(s: TubesState, it: StageItem, look: LaneLook, x: FixtureInput, mb: number): void {
@@ -278,12 +307,7 @@ function fillTubes(s: TubesState, it: StageItem, look: LaneLook, x: FixtureInput
   const on = look.on && !x.toggles.blackout;
   for (let i = 0; i < n; i++) {
     const k = it.flip ? n - 1 - i : i;
-    let I = on ? look.lvl : 0;
-    if (pat === 'chase') {
-      const ph = (((Math.max(0, mb * look.speed) / 2 - k / n) % 1) + 1) % 1;
-      I *= dv * (0.2 + 0.8 * Math.exp(-ph * 4));
-    } else if (pat === 'pulse') I *= 0.25 + 0.75 * x.features.kick;
-    else I *= 0.8;
+    let I = on ? look.lvl * tubePattern(pat, k, n, mb * look.speed, dv, x.features.kick) : 0;
     if (I < TUBE_MIN_LEVEL) I = 0;
     const p = k / n;
     if (it.colorMode === 'two' && !pal) {
@@ -333,11 +357,12 @@ function fillFlash(s: FlashState, it: StageItem, look: LaneLook, t: Toggles): vo
 
 // ── Effects ─────────
 /**
- * doFx (L1069). CO2 and flame lanes list every shot of the last 2.2 s; the
- * frame reports the newest, which is when the mockup stops drawing one too, so
- * `ageS` goes null after that. Shots overlap only for flames every bar above
- * ~170 BPM, by a few hundredths of a second. Sparks run for as long as their
- * lane is on, aged from its start, as the mockup's fountain is.
+ * doFx (L1069). CO2, flame and confetti lanes list every shot of the last
+ * 2.2 s; the frame reports the newest, which is when the mockup stops drawing
+ * one too, so `ageS` goes null after that. Confetti fires as CO2 does. Shots
+ * overlap only for flames every bar above ~170 BPM, by a few hundredths of a
+ * second. Sparks run for as long as their lane is on, aged from its start, as
+ * the mockup's fountain is.
  */
 function fillEffect(s: EffectState, look: LaneLook, blackout: boolean): void {
   let firing = false, age: number | null = null;
@@ -349,7 +374,7 @@ function fillEffect(s: EffectState, look: LaneLook, blackout: boolean): void {
       let newest = Infinity;
       for (const a of look.fires) if (a < newest) newest = a;
       age = newest;
-      firing = newest < (s.kind === 'co2' ? CO2_EMIT_S : FLAME_EMIT_S);
+      firing = newest < (s.kind === 'flame' ? FLAME_EMIT_S : CO2_EMIT_S);
     }
   }
   for (const u of s.units) {
@@ -382,6 +407,66 @@ function fillScreen(s: ScreenState, it: StageItem, look: LaneLook, x: FixtureInp
   }
 }
 
+// ── Mirror balls, pixel bars, PAR washes and followspots ─────────
+const spotRay: BeamRay = { origin: [0, 0, 0], dir: [0, 0, 0] };
+const followAt: Vec3 = [0, 0, 0];
+
+/**
+ * The ball turns at MIRROR_DEG_PER_BEAT on the movement beat, so Freeze holds
+ * it where it was as it holds a head. Its pin spots are fixed: each is aimed
+ * at the ball from where mirrorSpotWorld hangs it, and only their level and
+ * colour change. The spots are the item's colour unless the lane sets a
+ * palette, as a one-colour laser is.
+ */
+function fillMirror(s: MirrorState, it: StageItem, look: LaneLook, x: FixtureInput, mb: number): void {
+  const turn = (mb * MIRROR_DEG_PER_BEAT * (it.speed ?? 1) * look.speed) % 360;
+  s.rotDeg = turn < 0 ? turn + 360 : turn;
+  const I0 = look.on && !x.toggles.blackout ? look.lvl : 0, I = I0 < BEAM_MIN_LEVEL ? 0 : I0;
+  const pal = lanePal(look, x.palette);
+  for (let i = 0; i < s.spots.length; i++) {
+    const sp = s.spots[i];
+    mirrorSpotWorld(it, i, spotRay);
+    aimInto(sp, it.yaw, spotRay.dir[0], spotRay.dir[1], spotRay.dir[2]);
+    sp.dimmer = I;
+    hexInto(sp.color, pal ? pal[0] : it.color);
+  }
+}
+
+/** doTubes' pattern over the bar's 24 pixels: each pixel is one unit of the chase, in its own colour. */
+function fillPixelBar(s: PixelBarState, it: StageItem, look: LaneLook, x: FixtureInput, mb: number): void {
+  const n = s.pixels.length, dv = drive(it, x.features), pat = patOf(look, it), pal = lanePal(look, x.palette);
+  const on = look.on && !x.toggles.blackout, b = mb * (it.speed ?? 1) * look.speed;
+  for (let i = 0; i < n; i++) {
+    const k = it.flip ? n - 1 - i : i;
+    let I = on ? look.lvl * tubePattern(pat, k, n, b, dv, x.features.kick) : 0;
+    if (I < TUBE_MIN_LEVEL) I = 0;
+    const c = colorInto(s.pixels[i], it, k, k / n, pal, x.palette, mb, x.beat);
+    c.r *= I;
+    c.g *= I;
+    c.b *= I;
+  }
+}
+
+/** Every can of the row takes one colour and one dimmer: the lane's level on the item's driver. */
+function fillPar(s: ParState, it: StageItem, look: LaneLook, x: FixtureInput, mb: number): void {
+  const I = look.on && !x.toggles.blackout ? look.lvl * drive(it, x.features) : 0;
+  s.dimmer = I < BEAM_MIN_LEVEL ? 0 : I;
+  colorInto(s.color, it, 0, 0, lanePal(look, x.palette), x.palette, mb, x.beat);
+}
+
+/** Aimed at the DJ every frame, so moving the booth moves the pool. Always its own colour: a followspot lights a person. */
+function fillFollow(s: FollowState, it: StageItem, look: LaneLook, x: FixtureInput, stage: Stage): void {
+  const b = s.beam;
+  followTarget(stage, followAt);
+  beamWorld(it, 0, b, spotRay);
+  const o = spotRay.origin;
+  aimInto(b, it.yaw, followAt[0] - o[0], followAt[1] - o[1], followAt[2] - o[2]);
+  b.iris = it.spread ?? 0;
+  const I = look.on && !x.toggles.blackout ? look.lvl : 0;
+  b.dimmer = I < BEAM_MIN_LEVEL ? 0 : I;
+  hexInto(b.color, it.color);
+}
+
 // ── Frame ─────────
 const rgb0 = (): Rgb => ({ r: 0, g: 0, b: 0 });
 const beam0 = (): BeamState => ({ pan: 0, tilt: 0, color: rgb0(), dimmer: 0 });
@@ -397,8 +482,14 @@ function blank(kind: FixtureKind, it: StageItem): FixtureState {
     case 'blinder': return { kind, id, units: times(unitCount(it), () => ({ dimmer: 0, color: rgb0() })) };
     case 'co2':
     case 'flame':
-    case 'spark': return { kind, id, units: times(unitCount(it), () => ({ firing: false, ageS: null })) };
+    case 'spark':
+    case 'confetti': return { kind, id, units: times(unitCount(it), () => ({ firing: false, ageS: null })) };
     case 'screen': return { kind, id, content: 'off', dimmer: 0, blast: 0, palette: [rgb0(), rgb0(), rgb0()], edge: it.edge ? rgb0() : null };
+    case 'mirrorball': return { kind, id, rotDeg: 0, spots: times(unitCount(it), beam0) };
+    case 'pixelbar': return { kind, id, pixels: times(PIXELS_PER_BAR, rgb0) };
+    case 'par': return { kind, id, color: rgb0(), dimmer: 0 };
+    case 'followspot': return { kind, id, beam: { ...beam0(), iris: 0 } };
+    case 'lowfog': return { kind, id, output: 0 };
   }
 }
 
@@ -410,6 +501,12 @@ function fits(s: FixtureState, it: StageItem): boolean {
     case 'heads': return s.heads.length === unitCount(it);
     case 'tubes': return s.tubes.length === unitCount(it);
     case 'screen': return (s.edge !== null) === !!it.edge;
+    case 'mirrorball': return s.spots.length === unitCount(it);
+    // One state whatever the item's fields: 24 pixels, one colour, one beam or one output.
+    case 'pixelbar':
+    case 'par':
+    case 'followspot':
+    case 'lowfog': return true;
     default: return s.units.length === unitCount(it);
   }
 }
@@ -449,8 +546,20 @@ export function computeFixtures(stage: Stage, i: FixtureInput, reuse?: FixtureFr
       case 'blinder': fillFlash(s, it, o ?? L.strobes, i.toggles); break;
       case 'co2':
       case 'flame':
-      case 'spark': fillEffect(s, o ?? L[s.kind], i.toggles.blackout); break;
+      case 'spark':
+      case 'confetti': fillEffect(s, o ?? L[s.kind], i.toggles.blackout); break;
       case 'screen': fillScreen(s, it, o ?? L.screens, i); break;
+      case 'mirrorball': fillMirror(s, it, o ?? L.mirrorball, i, mb); break;
+      case 'pixelbar': fillPixelBar(s, it, o ?? L.pixels, i, mb); break;
+      case 'par': fillPar(s, it, o ?? L.wash, i, mb); break;
+      case 'followspot': fillFollow(s, it, o ?? L.follow, i, stage); break;
+      case 'lowfog': {
+        // Blackout is lights only (a signed-off exemption to Phase 1's "overrides
+        // everything"): a fog machine keeps running through it, as the haze does.
+        const look = o ?? L.fog;
+        s.output = look.on ? look.lvl : 0;
+        break;
+      }
     }
     n++;
   }
@@ -479,6 +588,68 @@ export function beamWorld(item: StageItem, unit: number, b: BeamState, out?: Bea
   r.dir[1] = Math.sin(el);
   r.dir[2] = -x * sy + z * cy;
   return r;
+}
+
+/**
+ * The inverse of beamWorld's turn: the pan and tilt, in an item's own frame
+ * at `yawDeg`, that point along world direction (dx, dy, dz). The followspot
+ * and the pin spots aim with it, so beamWorld of what they write lands on
+ * what they were aimed at.
+ */
+function aimInto(b: BeamState, yawDeg: number, dx: number, dy: number, dz: number): void {
+  const yaw = yawDeg * DEG, cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const lx = dx * cy - dz * sy, lz = dx * sy + dz * cy;
+  b.pan = Math.atan2(lx, lz) / DEG;
+  b.tilt = Math.atan2(dy, Math.hypot(lx, lz)) / DEG;
+}
+
+/**
+ * Where pin spot `i` of a mirror ball hangs and points: 4 m out horizontally
+ * at azimuth 360·i/count from the ball's own +z (turned by its yaw, positive
+ * toward its +x as a pan is), 2 m below the ball, aimed at the ball. Pass
+ * `out` to fill a ray in place.
+ */
+export function mirrorSpotWorld(item: StageItem, i: number, out?: BeamRay): BeamRay {
+  const r = out ?? { origin: [0, 0, 0], dir: [0, 0, 0] };
+  const az = (item.yaw + (360 * i) / unitCount(item)) * DEG;
+  const ox = Math.sin(az) * MIRROR_SPOT_OUT_M, oz = Math.cos(az) * MIRROR_SPOT_OUT_M;
+  r.origin[0] = item.x + ox;
+  r.origin[1] = item.y - MIRROR_SPOT_DROP_M;
+  r.origin[2] = item.z + oz;
+  const len = Math.hypot(MIRROR_SPOT_OUT_M, MIRROR_SPOT_DROP_M);
+  r.dir[0] = -ox / len;
+  r.dir[1] = MIRROR_SPOT_DROP_M / len;
+  r.dir[2] = -oz / len;
+  return r;
+}
+
+/**
+ * Where a followspot aims: the DJ at the first booth, then the middle of the
+ * first deck, then a point 5 m in from the back wall, each at head height.
+ * Pass `out` to fill it in place.
+ */
+export function followTarget(stage: Stage, out?: Vec3): Vec3 {
+  const t: Vec3 = out ?? [0, 0, 0];
+  let deck: StageItem | null = null;
+  for (const it of stage.items) {
+    if (it.kind === 'booth') {
+      t[0] = it.x;
+      t[1] = it.y + FOLLOW_EYE_M;
+      t[2] = it.z;
+      return t;
+    }
+    if (it.kind === 'deck' && deck === null) deck = it;
+  }
+  if (deck) {
+    t[0] = deck.x;
+    t[1] = (deck.h ?? 0) + FOLLOW_EYE_M;
+    t[2] = deck.z;
+    return t;
+  }
+  t[0] = 0;
+  t[1] = FOLLOW_EYE_M;
+  t[2] = stage.room.z0 + FOLLOW_NO_STAGE_INSET_M;
+  return t;
 }
 
 /** rayLen (L945): how far a beam goes before it hits a wall, the floor or the ceiling. */

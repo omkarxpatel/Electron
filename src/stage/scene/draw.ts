@@ -29,9 +29,12 @@ const EDGE_RADIUS_M = 0.03;
 
 type ScreenState = Extract<FixtureState, { kind: 'screen' }>;
 
-const FIXTURE_KINDS: ReadonlySet<string> = new Set<FixtureState['kind']>(
-  ['laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark'],
-);
+// Must match fixtures.ts's allowlist: the frame is walked by index, so a kind
+// missing here leaves every fixture after it a state behind, and none of them draws.
+const FIXTURE_KINDS: ReadonlySet<string> = new Set<FixtureState['kind']>([
+  'laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark',
+  'mirrorball', 'pixelbar', 'par', 'followspot', 'confetti', 'lowfog',
+]);
 
 // ── Seeds ─────────
 // The mockup's rand01 and hashStr (L557-L558). Only the look depends on them
@@ -316,6 +319,14 @@ export function createPainter(Ls: Layers): Painter {
         case 'screen':
           sg += screens.paint(it, s, sx);
           edge(it, s);
+          break;
+        // Task 7b replaces this: the six new kinds are in the frame but not drawn yet.
+        case 'mirrorball':
+        case 'pixelbar':
+        case 'par':
+        case 'followspot':
+        case 'confetti':
+        case 'lowfog':
           break;
       }
     }

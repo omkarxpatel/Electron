@@ -31,10 +31,11 @@ export const RESERVED_CODES: readonly string[] = [
 export const LANE_COLORS: Record<LaneId, string> = {
   screens: '#67d4e4', lasers: '#7dff5a', beams: '#b9c3ff', tubes: '#ff7ad9',
   strobes: '#f4f6fb', co2: '#9fdcff', flame: '#ff8a2a', spark: '#ffd45e',
+  mirrorball: '#d9d2ff', pixels: '#5affc8', wash: '#ffb86b', follow: '#fff3c4', confetti: '#ff6fa8', fog: '#8fa3b8',
 };
 
 /** The only lanes that offer Shot: a hit lane fires once, strobes and sparks get a one-beat cue. */
-export const SHOT_LANES: LaneId[] = ['strobes', 'co2', 'flame', 'spark'];
+export const SHOT_LANES: LaneId[] = ['strobes', 'co2', 'flame', 'spark', 'confetti'];
 
 const TRIGGERS: readonly PadTrigger[] = ['tap', 'hold', 'toggle', 'shot'];
 const QUANTIZES: readonly Quantize[] = ['off', 'beat', 'bar'];
@@ -59,23 +60,26 @@ const pad = (
 });
 
 // Length is read only by tap pads; the others carry 8 so the field is always in range.
+// Slots 3, 6, 8, 11, 12 and 16 went to the six lanes added after the mockup, so
+// the bank still has a pad on every lane; each kept its slot's key. A store
+// saved before keeps its own pads: only a fresh bank A starts from these.
 export const BUILT_IN_PADS: readonly PadCue[] = [
   pad(1, 'Digit1', 'Laser fan', 'lasers', 'tap', { pat: 'fan' }, 8, 'beat'),
   pad(2, 'Digit2', 'Laser tunnel', 'lasers', 'hold', { pat: 'tunnel' }, 8, 'off'),
-  pad(3, 'Digit3', 'Laser sheet', 'lasers', 'toggle', { pat: 'sheet', lvl: 0.6 }, 8, 'bar'),
+  pad(3, 'Digit3', 'Mirror ball', 'mirrorball', 'toggle', {}, 8, 'bar'),
   pad(4, 'Digit4', 'Screens: tunnel', 'screens', 'toggle', { content: 'tunnel' }, 8, 'bar'),
   pad(5, 'KeyQ', 'Heads ballyhoo', 'beams', 'hold', { pat: 'ballyhoo' }, 8, 'off'),
-  pad(6, 'KeyW', 'Heads still, white', 'beams', 'toggle', { pat: 'still', pal: 'white' }, 8, 'bar'),
+  pad(6, 'KeyW', 'Pixel bars chase', 'pixels', 'tap', { pat: 'chase' }, 8, 'beat'),
   pad(7, 'KeyE', 'Tubes chase', 'tubes', 'tap', { pat: 'chase' }, 8, 'beat'),
-  pad(8, 'KeyY', 'Tubes pulse', 'tubes', 'hold', { pat: 'pulse' }, 8, 'off'),
+  pad(8, 'KeyY', 'PAR wash', 'wash', 'hold', {}, 8, 'off'),
   pad(9, 'KeyA', 'Strobe hit', 'strobes', 'shot', { pat: 'hit' }, 8, 'off'),
   pad(10, 'KeyS', 'Strobe 8ths', 'strobes', 'hold', { pat: '8th' }, 8, 'off'),
-  pad(11, 'KeyD', 'Screens: spectrum', 'screens', 'toggle', { content: 'spectrum' }, 8, 'bar'),
-  pad(12, 'KeyG', 'Screens: text', 'screens', 'toggle', { content: 'logo' }, 8, 'bar'),
+  pad(11, 'KeyD', 'Low fog', 'fog', 'hold', {}, 8, 'off'),
+  pad(12, 'KeyG', 'Followspot on the DJ', 'follow', 'toggle', {}, 8, 'bar'),
   pad(13, 'KeyZ', 'CO2 blast', 'co2', 'shot', { pat: 'once' }, 8, 'beat'),
   pad(14, 'KeyC', 'Flames every beat', 'flame', 'tap', { pat: 'beat' }, 4, 'bar'),
   pad(15, 'KeyV', 'Cold sparks', 'spark', 'hold', {}, 8, 'off'),
-  pad(16, 'KeyN', 'Screens: album colors', 'screens', 'toggle', { content: 'album' }, 8, 'bar'),
+  pad(16, 'KeyN', 'Confetti', 'confetti', 'shot', { pat: 'once' }, 8, 'beat'),
 ];
 
 const clonePad = (p: PadCue): PadCue => ({ ...p, target: { ...p.target }, look: { ...p.look } });

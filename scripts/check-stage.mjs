@@ -38,6 +38,18 @@ function check(label, ok, detail) {
   }
 }
 
+/** A case whose setup can throw (a lane or export that is not there yet): the throw is that case's FAIL, not the end of the run. */
+function checkTry(label, fn) {
+  let r;
+  try {
+    r = fn();
+  } catch (e) {
+    check(label, false, `threw: ${e && e.message}`);
+    return;
+  }
+  check(label, r.ok === true, r.detail);
+}
+
 /** Compile the dependency-free modules and import them. */
 async function loadModules() {
   const out = mkdtempSync(join(tmpdir(), 'stage-check-'));
@@ -95,6 +107,10 @@ try {
 }
 const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, songMap, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
+// The mockup's eight lanes, and the six fixture kinds added after it with their lanes, in LANES order.
+const PHASE1_LANES = ['screens', 'lasers', 'beams', 'tubes', 'strobes', 'co2', 'flame', 'spark'];
+const NEW_KINDS = ['mirrorball', 'pixelbar', 'par', 'followspot', 'confetti', 'lowfog'];
+const NEW_LANES = ['mirrorball', 'pixels', 'wash', 'follow', 'confetti', 'fog'];
 
 // ── Built-in stages ─────────
 console.log('Built-in stages');
@@ -580,6 +596,9 @@ check('idle: strobes, co2, flame and spark are off', ['strobes', 'co2', 'flame',
 check('idle: beams sweep at 0.15 and the rest of the lanes are off',
   idleLanes.beams.on && idleLanes.beams.pat === 'sweep' && idleLanes.beams.lvl === 0.15 &&
   ['screens', 'lasers', 'tubes'].every((k) => idleLanes[k].on === false));
+// Silence is not a show: a mirror ball or a followspot left on between tracks lights an empty room.
+check('director: idle leaves the six new lanes off', NEW_LANES.every((k) => idleLanes[k]?.on === false),
+  NEW_LANES.map((k) => `${k} ${idleLanes[k]?.on}`).join(', '));
 
 // CO2 cooldown and effects
 function runDirector(script, bpm = 124) {
@@ -638,8 +657,10 @@ check('second drop: spark on and no flame', second.sparkOn && !second.flameOn);
   check('resetSections then stepSections gives intro and dropIndex 0', after.section === 'intro' && after.dropIndex === 0);
 }
 
-// sectionCues against the mockup's autoCues for a 32-bar first drop.
-const dropList = sectionCues('drop', 0, 128, 0, false).map(({ id, ...c }) => c);
+// sectionCues against the mockup's autoCues for a 32-bar first drop. The
+// mockup has the eight Phase 1 lanes only, so it stays the oracle for those;
+// the six lanes added after it are pinned against the plan further down.
+const dropList = sectionCues('drop', 0, 128, 0, false).filter((c) => PHASE1_LANES.includes(c.lane)).map(({ id, ...c }) => c);
 const dropBase = { lvl: 1, pat: 'fixture', pal: 'song', content: 'fixture', rate: 'beat', fire: 'once' };
 const expectDrop = [
   { lane: 'screens', s: 0, e: 128, content: 'spectrum' },
@@ -654,9 +675,60 @@ const expectDrop = [
 check("sectionCues('drop', 0, 128, 0, false) matches the mockup's cue list", isDeepStrictEqual(dropList, expectDrop), JSON.stringify(dropList.map((c) => c.lane + c.s)));
 const openDrop = sectionCues('build', 8, Infinity, 0, false).find((c) => c.lane === 'strobes');
 check('open-ended build: strobes run from s+16 as a ramp', openDrop && openDrop.s === 24 && openDrop.e === Infinity && openDrop.rate === 'ramp');
-check('LANES lists the eight lanes in mockup order, co2 and flame as hit lanes',
-  LANES.map((l) => l.id).join() === 'screens,lasers,beams,tubes,strobes,co2,flame,spark' &&
-  LANES.filter((l) => l.hit).map((l) => l.id).join() === 'co2,flame');
+check('LANES lists the mockup\'s eight lanes in mockup order, then the six new ones each on its kind; co2, flame and confetti are hit lanes',
+  LANES.map((l) => l.id).join() === [...PHASE1_LANES, ...NEW_LANES].join() &&
+  LANES.filter((l) => l.hit).map((l) => l.id).join() === 'co2,flame,confetti' &&
+  NEW_LANES.every((id, k) => isDeepStrictEqual(LANES.find((l) => l.id === id)?.kinds, [NEW_KINDS[k]])) &&
+  NEW_LANES.map((id) => LANES.find((l) => l.id === id)?.name).join() === 'Mirror ball,Pixel bars,PAR wash,Followspot,Confetti,Low fog',
+  LANES.map((l) => l.id).join());
+
+// The six new lanes, cue by cue, as the plan gives them. A drop past the
+// second runs the drop's swapped palette, and only the second fires confetti.
+{
+  const fmt = (c) => `${c.lane}@${c.s}-${c.e}:${c.lvl}${c.pat !== 'fixture' ? ' ' + c.pat : ''}${c.pal !== 'song' ? ' ' + c.pal : ''}${c.lane === 'confetti' ? ' ' + c.fire : ''}`;
+  const got = (type, dropIndex) => sectionCues(type, 0, 64, dropIndex, false).filter((c) => NEW_LANES.includes(c.lane)).map(fmt).sort().join('; ');
+  const want = {
+    intro: ['wash@0-64:0.4', 'fog@0-64:0.6', 'follow@0-64:0.7'],
+    groove: ['pixels@0-64:0.6 chase', 'wash@0-64:0.5'],
+    build: ['pixels@0-64:0.8 chase', 'wash@0-64:0.7', 'fog@0-64:0.8', 'follow@0-64:0.8'],
+    drop0: ['pixels@0-64:1 chase', 'wash@0-64:1', 'follow@0-64:1'],
+    drop1: ['pixels@0-64:1 chase songAlt', 'wash@0-64:1 songAlt', 'follow@0-64:1', 'confetti@0-2:1 once'],
+    drop2: ['pixels@0-64:1 chase songAlt', 'wash@0-64:1 songAlt', 'follow@0-64:1'],
+    break: ['mirrorball@0-64:0.8', 'wash@0-64:0.25 fixture', 'follow@0-64:0.9', 'fog@0-64:0.5', 'pixels@0-64:0.3 still'],
+  };
+  const bad = Object.entries(want).filter(([k, w]) => {
+    const [type, di] = k.startsWith('drop') ? ['drop', +k.slice(4)] : [k, 0];
+    return got(type, di) !== [...w].sort().join('; ');
+  }).map(([k]) => `${k}: ${got(k.startsWith('drop') ? 'drop' : k, k.startsWith('drop') ? +k.slice(4) : 0)}`);
+  check('director: sectionCues gives the six new lanes the plan\'s cues and levels in every section', bad.length === 0, bad.join(' | '));
+}
+checkTry('director: only the break lights the mirror ball', () => {
+  const lit = [];
+  for (const [section, dropIndex] of [['intro', 0], ['groove', 0], ['build', 0], ['drop', 0], ['drop', 1], ['break', 0]]) {
+    const l = stepDirector(createDirector(), { tS: 6 * 60 / 124, beat: 6, bpm: 124, section, startBeat: 4, dropIndex, fullStrobe: false });
+    if (l.mirrorball.on) lit.push(`${section}@${l.mirrorball.lvl}`);
+  }
+  const cued = ['intro', 'groove', 'build', 'drop', 'break'].filter((t) => [0, 1, 2].some((di) => sectionCues(t, 0, 64, di, false).some((c) => c.lane === 'mirrorball')));
+  return { ok: lit.join() === 'break@0.8' && cued.join() === 'break', detail: `lit ${lit.join() || 'none'}, cued ${cued.join() || 'none'}` };
+});
+checkTry('director: confetti fires once at the second drop and never at the first', () => {
+  const d = createDirector(), bpm = 124, fires = new Set();
+  const script = [[0, 40, 'drop', 0, 0], [40, 56, 'break', 40, 1], [56, 96, 'drop', 56, 1], [96, 112, 'break', 96, 2], [112, 150, 'drop', 112, 2]];
+  for (const [from, to, section, startBeat, dropIndex] of script) {
+    for (let beat = from; beat < to; beat += 1 / 16) {
+      const l = stepDirector(d, { tS: beat * 60 / bpm, beat, bpm, section, startBeat, dropIndex, fullStrobe: false });
+      for (const age of l.confetti.fires) fires.add(Math.round((beat - age * bpm / 60) * 4) / 4);
+    }
+  }
+  return { ok: fires.size === 1 && fires.has(56), detail: `fired at ${[...fires].join() || 'none'}` };
+});
+{
+  // A lane no section ever cues is a lane the AI never plays: its fixtures sit dark until someone presses a pad.
+  const cued = new Set();
+  for (const t of ['intro', 'groove', 'build', 'drop', 'break']) for (const di of [0, 1, 2]) for (const c of sectionCues(t, 0, 64, di, false)) cued.add(c.lane);
+  check('director: every lane appears in some section\'s cues', LANES.length === 14 && LANES.every((l) => cued.has(l.id)),
+    `${LANES.length} lanes, never cued: ${LANES.filter((l) => !cued.has(l.id)).map((l) => l.id).join() || 'none'}`);
+}
 
 // ── Fixture frame ─────────
 // The frame is what hardware would receive (spec D10), so the strobe cap, the
@@ -668,7 +740,7 @@ const { CUE_DEFAULTS } = director;
 const NEON = palette.PALS.neon.c;
 const TOGGLES = { freeze: false, blinder: false, blackout: false, safety: false, fullStrobe: false };
 const FEAT = { kick: 0.8, bass: 0.6, hats: 0.4, vocals: 0.3, level: 0.7 };
-const FIXTURE_KINDS = new Set(['laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark']);
+const FIXTURE_KINDS = new Set(['laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark', ...NEW_KINDS]);
 
 /** A frame from a fresh (or the given) director, `section` entered at `startBeat` and seen at `beat`. */
 function frameAt(stage, { beat, bpm = 124, section = 'drop', startBeat = 0, dropIndex = 0, toggles = TOGGLES, features = FEAT, d = createDirector(), reuse, edit } = {}) {
@@ -1127,6 +1199,124 @@ const MOCK = (() => {
   check('the intro shows the song title; a screen whose lane is off shows nothing', intro.content === 'title' && off.content === 'off' && off.dimmer === 0 && off.edge.r === 0);
 }
 
+// ── The six new kinds in the frame ─────────
+// Mirror ball, pixel bar, PAR wash, followspot, confetti and low fog are plain
+// data in the frame (D19) like everything else, so a DMX output gets exactly
+// what the preview draws. None is in a built-in stage, so each rides on
+// festival as its own default.
+{
+  const { PIXELS_PER_BAR, MIRROR_DEG_PER_BEAT, mirrorSpotWorld, followTarget } = fixtures;
+  const six = NEW_KINDS.map((k) => newItem(k, new Set()));
+  const withSix = { ...festival, items: [...festival.items, ...six] };
+  const stateOf = (f, kind) => f.fixtures.find((s) => s.kind === kind);
+  const rgbOf = (h) => { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; };
+  const near = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
+  const nearRgb = (c, rgb, k = 1) => near(c.r, rgb[0] * k) && near(c.g, rgb[1] * k) && near(c.b, rgb[2] * k);
+
+  checkTry('fixtures: the six new kinds fill', () => {
+    const bad = [];
+    for (const it of six) {
+      const f = frameAt({ ...festival, items: [it] }, { beat: 10, section: 'break' });
+      const s = f.fixtures[0];
+      if (f.fixtures.length !== 1 || s.kind !== it.kind || s.id !== it.id) { bad.push(`${it.kind}: frame holds ${f.fixtures.map((x) => x.kind).join() || 'nothing'}`); continue; }
+      if (s.kind === 'pixelbar' && s.pixels.length !== 24) bad.push(`pixels ${s.pixels.length}`);
+      if (s.kind === 'mirrorball' && s.spots.length !== it.count) bad.push(`spots ${s.spots.length}`);
+      if (s.kind === 'confetti' && s.units.length !== it.count) bad.push(`confetti ${s.units.length}`);
+      if (s.kind === 'followspot' && s.beam.iris !== it.spread) bad.push(`iris ${s.beam.iris}`);
+      if (s.kind === 'par' && !(Number.isFinite(s.dimmer) && Number.isFinite(s.color.r))) bad.push('par');
+      if (s.kind === 'lowfog' && !Number.isFinite(s.output)) bad.push('lowfog');
+    }
+    // The allowlist still leaves the structure out: deck, booth, barrier, truss, crowd, speaker and sub.
+    const ids = frameAt(withSix, { beat: 10 }).fixtures.map((s) => s.id).join();
+    const order = ids === withSix.items.filter((i) => FIXTURE_KINDS.has(i.kind)).map((i) => i.id).join();
+    return { ok: bad.length === 0 && order && PIXELS_PER_BAR === 24 && MIRROR_DEG_PER_BEAT === 11.25, detail: bad.join('; ') || (order ? '' : 'out of item order') };
+  });
+
+  checkTry('fixtures: PAR is lvl x drive, pixel bars run the tube chase over 24 pixels, pin spots, followspot and fog read the lane level', () => {
+    const drop = frameAt(withSix, { beat: 10.3 }), brk = frameAt(withSix, { beat: 10.3, section: 'break' });
+    const par = stateOf(drop, 'par'), px = stateOf(drop, 'pixelbar'), fs = stateOf(drop, 'followspot');
+    const parOk = near(par.dimmer, 1 * (0.12 + 0.88 * FEAT.level)) && nearRgb(par.color, rgbOf(NEON[0]));
+    // doTubes' chase (mockup L1044), unit k of n: here a pixel of the bar's 24.
+    const dv = 0.12 + 0.88 * FEAT.kick, b = 10.3;
+    const pxOk = px.pixels.every((c, k) => {
+      const ph = (((b / 2 - k / 24) % 1) + 1) % 1;
+      return nearRgb(c, rgbOf(NEON[k % 3]), dv * (0.2 + 0.8 * Math.exp(-ph * 4)));
+    });
+    const still = stateOf(brk, 'pixelbar').pixels.every((c, k) => nearRgb(c, rgbOf(NEON[k % 3]), 0.3 * 0.8));
+    const ball = stateOf(brk, 'mirrorball');
+    const spotsOk = ball.spots.every((s) => s.dimmer === 0.8 && nearRgb(s.color, rgbOf(NEON[0])));
+    const followOk = fs.beam.dimmer === 1 && stateOf(brk, 'followspot').beam.dimmer === 0.9 && nearRgb(fs.beam.color, rgbOf(DEF.followspot.color));
+    const fogOk = stateOf(brk, 'lowfog').output === 0.5 && stateOf(drop, 'lowfog').output === 0;
+    return { ok: parOk && pxOk && still && spotsOk && followOk && fogOk, detail: `par ${parOk} chase ${pxOk} still ${still} spots ${spotsOk} follow ${followOk} fog ${fogOk}` };
+  });
+
+  checkTry('fixtures: blackout zeroes the new lights and keeps fog (Blackout is lights only: low fog and the haze run through it, as real fog machines do, an explicit exemption to Phase 1\'s "Blackout overrides everything" for non-light effects)', () => {
+    const BO = { ...TOGGLES, blackout: true };
+    const lights = (f) => [
+      ...stateOf(f, 'mirrorball').spots.map((s) => s.dimmer), stateOf(f, 'par').dimmer, stateOf(f, 'followspot').beam.dimmer,
+      ...stateOf(f, 'pixelbar').pixels.flatMap((c) => [c.r, c.g, c.b]),
+    ];
+    const firing = (f) => stateOf(f, 'confetti').units.map((u) => u.firing);
+    const brk = frameAt(withSix, { beat: 10, section: 'break' }), brkDark = frameAt(withSix, { beat: 10, section: 'break', toggles: BO });
+    const drop2 = frameAt(withSix, { beat: 0.5, dropIndex: 1 }), drop2Dark = frameAt(withSix, { beat: 0.5, dropIndex: 1, toggles: BO });
+    const fog = stateOf(brk, 'lowfog').output, fogDark = stateOf(brkDark, 'lowfog').output;
+    const ok = lights(brk).filter((x) => x > 0).length >= 4 && lights(brkDark).every((x) => x === 0) && lights(drop2Dark).every((x) => x === 0) &&
+      firing(drop2).every(Boolean) && firing(drop2Dark).every((x) => x === false) &&
+      fog > 0 && fogDark === fog && brkDark.haze === withSix.haze && withSix.haze > 0;
+    return { ok, detail: `lit ${lights(brk).filter((x) => x > 0).length}, dark max ${Math.max(...lights(brkDark), ...lights(drop2Dark))}, confetti ${firing(drop2)} / ${firing(drop2Dark)}, fog ${fog} / ${fogDark}` };
+  });
+
+  checkTry('fixtures: the followspot points at the DJ', () => {
+    const club = BUILT_IN.find((s) => s.id === 'club'), round = BUILT_IN.find((s) => s.id === 'round');
+    const deckOnly = { ...festival, items: festival.items.filter((i) => i.kind !== 'booth') };
+    const bare = { ...festival, items: [] };
+    const spots = [six.find((i) => i.kind === 'followspot'), { ...six.find((i) => i.kind === 'followspot'), x: -12, y: 9, z: 6, yaw: 37 }, { ...six.find((i) => i.kind === 'followspot'), x: 8, y: 4, z: -30, yaw: -120 }];
+    const worst = [];
+    for (const st of [festival, club, round, deckOnly, bare]) {
+      for (const it of spots) {
+        const f = frameAt({ ...st, items: [...st.items, it] }, { beat: 10, section: 'break' });
+        const r = beamWorld(it, 0, stateOf(f, 'followspot').beam), t = followTarget(st);
+        const v = [t[0] - r.origin[0], t[1] - r.origin[1], t[2] - r.origin[2]], len = Math.hypot(...v);
+        const cos = (v[0] * r.dir[0] + v[1] * r.dir[1] + v[2] * r.dir[2]) / len;
+        worst.push(Math.acos(Math.min(1, cos)) * 180 / Math.PI);
+      }
+    }
+    const tf = followTarget(festival), td = followTarget(deckOnly), tb = followTarget(bare);
+    const where = near(tf[0], 0) && near(tf[1], 1.8 + 1.7) && near(tf[2], -18) && near(td[1], 1.8 + 1.7) && near(td[2], -20.5) &&
+      near(tb[0], 0) && near(tb[1], 1.7) && near(tb[2], festival.room.z0 + 5);
+    return { ok: worst.every((a) => a < 0.5) && where, detail: `worst ${Math.max(...worst).toFixed(4)} deg, targets ${tf} / ${td} / ${tb}` };
+  });
+
+  checkTry('fixtures: mirrorSpotWorld hangs pin spot i 4 m out at 360*i/count from the ball\'s +z, 2 m below, aimed at the ball, and the frame\'s spots aim the same way', () => {
+    const ball = { ...six.find((i) => i.kind === 'mirrorball'), x: 3, y: 9, z: -2, yaw: 30, count: 4 };
+    const f = frameAt({ ...festival, items: [ball] }, { beat: 10, section: 'break' });
+    const bad = [];
+    for (let i = 0; i < 4; i++) {
+      const r = mirrorSpotWorld(ball, i), a = (30 + 90 * i) * Math.PI / 180;
+      const o = [3 + 4 * Math.sin(a), 7, -2 + 4 * Math.cos(a)], v = [3 - o[0], 9 - o[1], -2 - o[2]], len = Math.hypot(...v);
+      const dirOk = v.every((x, k) => near(x / len, r.dir[k]));
+      const frameDir = beamWorld(ball, 0, stateOf(f, 'mirrorball').spots[i]).dir;
+      if (!(o.every((x, k) => near(x, r.origin[k])) && dirOk && frameDir.every((x, k) => near(x, r.dir[k])))) bad.push(i);
+    }
+    const out = { origin: [0, 0, 0], dir: [0, 0, 0] };
+    return { ok: bad.length === 0 && mirrorSpotWorld(ball, 1, out) === out, detail: bad.length ? `spots ${bad}` : '' };
+  });
+
+  checkTry('fixtures: the mirror ball turns with the beat and holds under Freeze', () => {
+    const ball = six.find((i) => i.kind === 'mirrorball'), st = { ...festival, items: [ball] };
+    const rot = (f) => f.fixtures[0].rotDeg;
+    const at = (beat, o = {}) => frameAt(st, { beat, section: 'break', ...o });
+    const held = at(10), r10 = rot(held), r14 = rot(at(14)), r42 = rot(at(42));
+    const fast = rot(frameAt({ ...st, items: [{ ...ball, speed: 2 }] }, { beat: 10, section: 'break' }));
+    const frozen = at(14.5, { toggles: { ...TOGGLES, freeze: true }, reuse: held });
+    const fr = rot(frozen);
+    const thawed = rot(at(14.5, { reuse: frozen }));
+    // One turn in 8 bars: 11.25 degrees a beat.
+    const ok = near(r10, 112.5) && near(r14, 157.5) && near(r42, r10) && near(fast, 225) && near(fr, r10) && near(thawed, 163.125);
+    return { ok, detail: `${r10} ${r14} ${r42} x2 ${fast} frozen ${fr} thawed ${thawed}` };
+  });
+}
+
 // ── Mixer: pads over the AI, lane by lane ─────────
 // The director's lanes are what the AI is doing; stepMixer lays what a person
 // is doing over them before computeFixtures. It runs every frame, and the
@@ -1347,6 +1537,12 @@ check('targets: a group lists only that lane\'s members, in stage order',
     co2: mLook({ pat: 'bar' }),
     flame: mLook({ pat: 'beat', lvl: 0.8 }),
     spark: mLook({ pat: 'fixture' }),
+    mirrorball: mLook({ lvl: 0.8 }),
+    pixels: mLook({ pat: 'still', lvl: 0.3 }),
+    wash: mLook({ pal: 'fixture', lvl: 0.25 }),
+    follow: mLook({ lvl: 0.9 }),
+    confetti: mLook({ pat: 'beat' }),
+    fog: mLook({ lvl: 0.5 }),
   };
   const bad = LANES.filter((l) => !isDeepStrictEqual(cueToLook(lookToCue(l.id, looks[l.id], 1, 5, hitOf(l.id), 'id'), hitOf(l.id)), looks[l.id])).map((l) => l.id);
   check('lookToCue: cueToLook(lookToCue(x)) deep-equals x for one look per lane, speed 2 included', bad.length === 0, bad.join());
@@ -1423,7 +1619,41 @@ check('targets: a group lists only that lane\'s members, in stage order',
   check('model: group is trimmed, cut to 40, dropped when not a string or empty',
     mk('  Truss left  ').group === 'Truss left' && mk('x'.repeat(50)).group === 'x'.repeat(40) && mk('  ' + 'y'.repeat(45)).group === 'y'.repeat(40) &&
     !('group' in mk('   ')) && !('group' in mk('')) && !('group' in mk(7)) && !('group' in mk(null)) && !('group' in mk(undefined)));
-  check('model: built-ins pass sanitizeStage unchanged', BUILT_IN.every((s) => isDeepStrictEqual(sanitizeStage(JSON.parse(JSON.stringify(s))), s)));
+  // The six new kinds are in no built-in, so their defaults ride on a stage of
+  // their own: a default outside its own slider is clamped on reload, and the
+  // piece someone just added changes under them.
+  const sixStage = { ...BUILT_IN[0], id: 'six', items: NEW_KINDS.map((k) => newItem(k, new Set())) };
+  check('model: built-ins pass sanitizeStage unchanged, and so do the six new kinds\' defaults',
+    BUILT_IN.every((s) => isDeepStrictEqual(sanitizeStage(JSON.parse(JSON.stringify(s))), s)) &&
+    NEW_KINDS.every((k) => k in DEF && k in FIELDS) && isDeepStrictEqual(sanitizeStage(JSON.parse(JSON.stringify(sixStage))), sixStage));
+}
+{
+  const want = {
+    mirrorball: { name: 'Mirror ball', x: 0, y: 9, z: -2, yaw: 0, w: 0.8, count: 2, speed: 1, color: '#ffffff' },
+    pixelbar: { name: 'Pixel bar', x: 0, y: 1.5, z: -14, yaw: 0, w: 4, pattern: 'chase', speed: 1, colorMode: 'palette', color: '#ffffff', color2: '#ff3df0', driver: 'kick', flip: false },
+    par: { name: 'PAR wash', x: 0, y: 10.5, z: -11, yaw: 0, count: 8, gap: 2, tilt: -60, spread: 25, colorMode: 'palette', color: '#ff8a2a', color2: '#7a6bff', driver: 'level' },
+    followspot: { name: 'Followspot', x: 0, y: 12, z: 20, yaw: 180, spread: 6, color: '#fff4e0' },
+    confetti: { name: 'Confetti', x: 0, y: 1.4, z: -14.4, yaw: 0, count: 2, gap: 8, h: 10 },
+    lowfog: { name: 'Low fog', x: 0, y: 1.4, z: -14, yaw: 0, w: 20, d: 8, density: 0.6 },
+  };
+  const ranges = {
+    mirrorball: 'w:0.3..2/0.1,count:1..4,speed:0.25..4/0.25,color',
+    pixelbar: 'pattern,w:1..8/0.5,speed:0.25..4/0.25,colorMode,color,color2,driver',
+    par: 'count:1..24,gap:0.5..6,tilt:-90..30,spread:10..60,colorMode,color,color2,driver',
+    followspot: 'spread:2..20,color',
+    confetti: 'count:1..8,gap:0.5..20,h:4..20',
+    lowfog: 'w:4..40,d:2..20,density:0.1..1',
+  };
+  // Steps only where the plan gives one; the rest are the builder's to pick.
+  const STEPS = { 'mirrorball.w': 0.1, 'mirrorball.speed': 0.25, 'pixelbar.w': 0.5, 'pixelbar.speed': 0.25 };
+  const fmt = (k) => (FIELDS[k] ?? []).map((f) => (f.type === 'range' ? `${f.key}:${f.min}..${f.max}${STEPS[`${k}.${f.key}`] ? '/' + f.step : ''}` : f.key)).join();
+  const badDef = NEW_KINDS.filter((k) => !isDeepStrictEqual(DEF[k], want[k]));
+  const badRange = NEW_KINDS.filter((k) => fmt(k) !== ranges[k]);
+  const group = (name) => (model.ADD_GROUPS.find(([g]) => g === name)?.[1] ?? []).map(([k]) => k);
+  const groupsOk = ['mirrorball', 'pixelbar', 'par', 'followspot'].every((k) => group('Light').includes(k)) && ['confetti', 'lowfog'].every((k) => group('Effects').includes(k));
+  check('model: the six new kinds\' defaults and slider ranges are the plan\'s, and Add equipment offers them',
+    badDef.length === 0 && badRange.length === 0 && groupsOk && (FIELDS.pixelbar ?? []).find((f) => f.key === 'pattern')?.options.map((o) => o[0]).join() === 'chase,pulse,still',
+    [...badDef.map((k) => `DEF.${k}`), ...badRange.map((k) => `${k}: ${fmt(k)}`), groupsOk ? '' : 'ADD_GROUPS'].filter(Boolean).join(' | '));
 }
 
 // ── The Stage window, against a stubbed electron ─────────────────────────────
@@ -1845,11 +2075,28 @@ console.log('Perform');
     const def = P.defaultPerform(ids);
     const pads = P.BUILT_IN_PADS;
     const keys = pads.map((p) => p.key);
-    check('perform: built-in pads',
-      pads.length === 16 && ids.every((id) => pads.some((p) => p.target.lane === id))
+    check('perform: built-in pads cover every lane, 16 pads, no reserved or duplicate keys',
+      ids.length === 14 && pads.length === 16 && ids.every((id) => pads.some((p) => p.target.lane === id))
       && keys.every((k) => !P.isReservedKey(k)) && new Set(keys).size === 16
       && isDeepStrictEqual(P.sanitizePerform(def, ids).store, def) && P.sanitizePerform(def, ids).notice === null
       && def.banks[0].pads !== pads && def.banks[1].pads.length === 0 && def.learn === true);
+    // Each new pad takes a slot whose key it keeps, so the keyboard map someone learned still fires where it did.
+    const fmt = (p) => `${p.id} ${p.key} ${p.name}: ${p.target.lane} ${p.trigger} ${p.lengthBeats} ${p.quantize} ${p.look.pat}`;
+    const want = [
+      'pad-3 Digit3 Mirror ball: mirrorball toggle 8 bar fixture',
+      'pad-6 KeyW Pixel bars chase: pixels tap 8 beat chase',
+      'pad-8 KeyY PAR wash: wash hold 8 off fixture',
+      'pad-11 KeyD Low fog: fog hold 8 off fixture',
+      'pad-12 KeyG Followspot on the DJ: follow toggle 8 bar fixture',
+      'pad-16 KeyN Confetti: confetti shot 8 beat once',
+    ];
+    const got = pads.filter((p) => NEW_LANES.includes(p.target.lane)).map(fmt);
+    const colors = { mirrorball: '#d9d2ff', pixels: '#5affc8', wash: '#ffb86b', follow: '#fff3c4', confetti: '#ff6fa8', fog: '#8fa3b8' };
+    check('perform: the six new pads take slots 3, 6, 8, 11, 12 and 16 with their keys; every lane has a colour, and confetti offers Shot',
+      isDeepStrictEqual(got, want) && ids.every((id) => typeof P.LANE_COLORS[id] === 'string') &&
+      Object.entries(colors).every(([k, c]) => P.LANE_COLORS[k] === c) && P.SHOT_LANES.includes('confetti') &&
+      pads.filter((p) => NEW_LANES.includes(p.target.lane)).every((p) => p.color === colors[p.target.lane]),
+      got.join(' | '));
   }
 }
 

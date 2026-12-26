@@ -35,6 +35,14 @@ export const DEF: Record<ItemKind, Defaults> = {
   co2: { name: 'CO2 jets', x: 0, y: 1.4, z: -14.4, yaw: 0, count: 4, gap: 5, h: 7 },
   flame: { name: 'Flames', x: 0, y: 1.4, z: -14.4, yaw: 0, count: 6, gap: 3.5, h: 5 },
   spark: { name: 'Cold sparks', x: 0, y: 1.4, z: -14.4, yaw: 0, count: 6, gap: 3, h: 3.5 },
+  // Not in the mockup: added with the venue builder. `count` on a mirror ball
+  // is its pin spots; `w` on a pixel bar is its length.
+  mirrorball: { name: 'Mirror ball', x: 0, y: 9, z: -2, yaw: 0, w: 0.8, count: 2, speed: 1, color: '#ffffff' },
+  pixelbar: { name: 'Pixel bar', x: 0, y: 1.5, z: -14, yaw: 0, w: 4, pattern: 'chase', speed: 1, colorMode: 'palette', color: '#ffffff', color2: '#ff3df0', driver: 'kick', flip: false },
+  par: { name: 'PAR wash', x: 0, y: 10.5, z: -11, yaw: 0, count: 8, gap: 2, tilt: -60, spread: 25, colorMode: 'palette', color: '#ff8a2a', color2: '#7a6bff', driver: 'level' },
+  followspot: { name: 'Followspot', x: 0, y: 12, z: 20, yaw: 180, spread: 6, color: '#fff4e0' },
+  confetti: { name: 'Confetti', x: 0, y: 1.4, z: -14.4, yaw: 0, count: 2, gap: 8, h: 10 },
+  lowfog: { name: 'Low fog', x: 0, y: 1.4, z: -14, yaw: 0, w: 20, d: 8, density: 0.6 },
 };
 
 // ── Editable fields ─────────
@@ -68,13 +76,19 @@ export const FIELDS: Record<ItemKind, FieldSpec[]> = {
   co2: [RG('count', 'Jets', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 20, 0.5, ' m'), RG('h', 'Jet height', 2, 12, 0.5, ' m')],
   flame: [RG('count', 'Flame heads', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 10, 0.5, ' m'), RG('h', 'Flame height', 1, 10, 0.5, ' m')],
   spark: [RG('count', 'Fountains', 1, 12, 1, ''), RG('gap', 'Gap', 0.5, 10, 0.5, ' m'), RG('h', 'Fountain height', 1, 8, 0.5, ' m')],
+  mirrorball: [RG('w', 'Ball size', 0.3, 2, 0.1, ' m'), RG('count', 'Pin spots', 1, 4, 1, ''), RG('speed', 'Spin speed', 0.25, 4, 0.25, '×'), { key: 'color', label: 'Pin spot color', type: 'color' }],
+  pixelbar: [SEL('pattern', 'Own pattern', TPATTERNS), RG('w', 'Length', 1, 8, 0.5, ' m'), RG('speed', 'Speed', 0.25, 4, 0.25, '×'), ...COLF],
+  par: [RG('count', 'Cans', 1, 24, 1, ''), RG('gap', 'Gap', 0.5, 6, 0.5, ' m'), RG('tilt', 'Tilt', -90, 30, 1, '°'), RG('spread', 'Beam angle', 10, 60, 1, '°'), ...COLF],
+  followspot: [RG('spread', 'Iris', 2, 20, 1, '°'), { key: 'color', label: 'Color', type: 'color' }],
+  confetti: [RG('count', 'Cannons', 1, 8, 1, ''), RG('gap', 'Gap', 0.5, 20, 0.5, ' m'), RG('h', 'Throw height', 4, 20, 0.5, ' m')],
+  lowfog: [RG('w', 'Width', 4, 40, 1, ' m'), RG('d', 'Depth', 2, 20, 1, ' m'), RG('density', 'Thickness', 0.1, 1, 0.05, '')],
 };
 
 export const ADD_GROUPS: [string, [ItemKind, string][]][] = [
   ['Structure', [['deck', 'Stage deck'], ['booth', 'DJ booth'], ['barrier', 'Barrier'], ['truss', 'Truss'], ['crowd', 'Crowd area']]],
   ['Sound', [['speaker', 'Line array'], ['sub', 'Subs']]],
-  ['Light', [['laser', 'Laser'], ['heads', 'Moving heads'], ['tubes', 'Light tubes'], ['strobe', 'Strobes'], ['blinder', 'Blinders'], ['screen', 'Screen']]],
-  ['Effects', [['co2', 'CO2 jets'], ['flame', 'Flames'], ['spark', 'Cold sparks']]],
+  ['Light', [['laser', 'Laser'], ['heads', 'Moving heads'], ['tubes', 'Light tubes'], ['strobe', 'Strobes'], ['blinder', 'Blinders'], ['screen', 'Screen'], ['mirrorball', 'Mirror ball'], ['pixelbar', 'Pixel bar'], ['par', 'PAR wash'], ['followspot', 'Followspot']]],
+  ['Effects', [['co2', 'CO2 jets'], ['flame', 'Flames'], ['spark', 'Cold sparks'], ['confetti', 'Confetti'], ['lowfog', 'Low fog']]],
 ];
 
 // Mockup L1649: the Room sliders' ends.

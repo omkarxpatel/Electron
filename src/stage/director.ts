@@ -48,6 +48,13 @@ export const LANES: readonly LaneInfo[] = [
   { id: 'co2', name: 'CO2 jets', short: 'CO2', kinds: ['co2'], hit: true },
   { id: 'flame', name: 'Flames', short: 'Flames', kinds: ['flame'], hit: true },
   { id: 'spark', name: 'Cold sparks', short: 'Sparks', kinds: ['spark'] },
+  // Not in the mockup: the venue builder's six. Confetti fires shots as CO2 does.
+  { id: 'mirrorball', name: 'Mirror ball', short: 'Ball', kinds: ['mirrorball'] },
+  { id: 'pixels', name: 'Pixel bars', short: 'Pixels', kinds: ['pixelbar'] },
+  { id: 'wash', name: 'PAR wash', short: 'Wash', kinds: ['par'] },
+  { id: 'follow', name: 'Followspot', short: 'Follow', kinds: ['followspot'] },
+  { id: 'confetti', name: 'Confetti', short: 'Confetti', kinds: ['confetti'], hit: true },
+  { id: 'fog', name: 'Low fog', short: 'Fog', kinds: ['lowfog'] },
 ];
 const HIT_LANES: ReadonlySet<LaneId> = new Set(LANES.filter((l) => l.hit).map((l) => l.id));
 
@@ -61,6 +68,9 @@ export const CUE_DEFAULTS = {
  * is unknown). The mockup's one end-relative cue is the build's strobe ramp,
  * which here runs from `s + 16` instead of `e - 16`. The last-drop extras
  * (16th strobes and a flame burst against `e`) are skipped: they need the end.
+ * The mockup has none of the six lanes after `spark`; their cues are the
+ * plan's, and follow each section's shape: the mirror ball only in a break,
+ * where it reads, and confetti only at the second drop, so it is an event.
  */
 export function sectionCues(type: SectionId, s: number, e: number, dropIndex: number, lastDrop: boolean): Cue[] {
   const out: Cue[] = [];
@@ -76,6 +86,9 @@ export function sectionCues(type: SectionId, s: number, e: number, dropIndex: nu
       add('screens', s, e, { content: 'title', lvl: 0.7 });
       add('beams', s, e, { pat: 'sweep', lvl: 0.45 });
       add('tubes', s, e, { pat: 'still', lvl: 0.35 });
+      add('wash', s, e, { lvl: 0.4 });
+      add('fog', s, e, { lvl: 0.6 });
+      add('follow', s, e, { lvl: 0.7 });
       break;
     case 'build':
       add('screens', s, e, { content: 'tunnel', lvl: 0.85 });
@@ -83,6 +96,10 @@ export function sectionCues(type: SectionId, s: number, e: number, dropIndex: nu
       add('beams', s, e, { pat: 'fan', lvl: 0.7 });
       add('tubes', s, e, { pat: 'chase', lvl: 0.7 });
       add('strobes', Number.isFinite(e) ? Math.max(s, e - BUILD_STROBE_LEAD_BEATS) : s + BUILD_STROBE_LEAD_BEATS, e, { rate: 'ramp', lvl: 0.9 });
+      add('pixels', s, e, { pat: 'chase', lvl: 0.8 });
+      add('wash', s, e, { lvl: 0.7 });
+      add('fog', s, e, { lvl: 0.8 });
+      add('follow', s, e, { lvl: 0.8 });
       break;
     case 'drop': {
       const pal = dropIndex > 0 ? 'songAlt' : 'song';
@@ -95,6 +112,10 @@ export function sectionCues(type: SectionId, s: number, e: number, dropIndex: nu
       add('co2', s, s + 2, { fire: 'once' });
       if (dropIndex === 0) add('flame', s, Math.min(e, s + 32), { fire: 'bar' });
       else add('spark', s, Math.min(e, s + 32), {});
+      add('pixels', s, e, { pat: 'chase', pal });
+      add('wash', s, e, { pal });
+      add('follow', s, e, {});
+      if (dropIndex === 1) add('confetti', s, s + 2, { fire: 'once' });
       // lastDrop extras (16th strobes over the final 8 beats, a flame per beat
       // over the final 16) are placed against `e`, so a live section skips them.
       void lastDrop;
@@ -105,12 +126,19 @@ export function sectionCues(type: SectionId, s: number, e: number, dropIndex: nu
       add('lasers', s, e, { pat: 'sheet', lvl: 0.35 });
       add('beams', s, e, { pat: 'still', pal: 'fixture', lvl: 0.3 });
       add('tubes', s, e, { pat: 'still', lvl: 0.25 });
+      add('mirrorball', s, e, { lvl: 0.8 });
+      add('wash', s, e, { pal: 'fixture', lvl: 0.25 });
+      add('follow', s, e, { lvl: 0.9 });
+      add('fog', s, e, { lvl: 0.5 });
+      add('pixels', s, e, { pat: 'still', lvl: 0.3 });
       break;
     default: // groove
       add('screens', s, e, { content: 'spectrum', lvl: 0.8 });
       add('lasers', s, e, { pat: 'fixture', lvl: 0.6 });
       add('beams', s, e, { pat: 'sweep', lvl: 0.6 });
       add('tubes', s, e, { pat: 'chase', lvl: 0.6 });
+      add('pixels', s, e, { pat: 'chase', lvl: 0.6 });
+      add('wash', s, e, { lvl: 0.5 });
   }
   return out;
 }

@@ -40,6 +40,14 @@ const CUEF: Record<LaneId, LookField[]> = {
   co2: [{ key: 'pat', label: 'Fires', opts: FIRES, fallback: 'once', hint: 'When the jets fire while the pad is on.' }],
   flame: [{ key: 'pat', label: 'Fires', opts: FIRES, fallback: 'once', hint: 'When the flames fire while the pad is on.' }],
   spark: [],
+  mirrorball: [],
+  // The plan offers no "each bar's own" here, so lookFor starts a pad moved to this lane on chase: left on
+  // 'fixture', the select would show chase while the bars ran their own pattern.
+  pixels: [{ key: 'pat', label: 'Pattern', opts: TPATTERNS, fallback: 'chase', hint: 'How the light runs along the bars.' }],
+  wash: [],
+  follow: [],
+  confetti: [{ key: 'pat', label: 'Fires', opts: FIRES, fallback: 'once', hint: 'When the cannons fire while the pad is on.' }],
+  fog: [],
 };
 /** Speed multiplies movement, and only these lanes move. */
 const SPEED_LANES: readonly LaneId[] = ['lasers', 'beams', 'tubes'];
@@ -48,6 +56,7 @@ const SPEED_RANGE: readonly [number, number] = [0.25, 4];
 const ONE_OF: Record<LaneId, string> = {
   screens: 'screen', lasers: 'laser', beams: 'moving head', tubes: 'light tube',
   strobes: 'strobe and blinder', co2: 'CO2 jet', flame: 'flame', spark: 'cold spark',
+  mirrorball: 'mirror ball', pixels: 'pixel bar', wash: 'PAR wash', follow: 'followspot', confetti: 'confetti cannon', fog: 'fog machine',
 };
 const TRIGGERS: readonly (readonly [PadTrigger, string])[] = [['tap', 'Tap'], ['hold', 'Hold'], ['toggle', 'Toggle'], ['shot', 'Shot']];
 const QUANTIZES: readonly (readonly [Quantize, string])[] = [['off', 'Off'], ['beat', 'Next beat'], ['bar', 'Next bar']];
@@ -64,7 +73,7 @@ const hex6 = (c: string): string => (/^#[0-9a-f]{3}$/i.test(c) ? '#' + [...c.sli
 
 /** The look a pad keeps on another lane: `pat` means a pattern, a rate or a fire mode by lane, so it starts over. */
 function lookFor(lane: LaneId, look: CueLook): CueLook {
-  const pat = lane === 'strobes' ? 'beat' : lane === 'co2' || lane === 'flame' ? 'once' : 'fixture';
+  const pat = lane === 'strobes' ? 'beat' : lane === 'co2' || lane === 'flame' || lane === 'confetti' ? 'once' : lane === 'pixels' ? 'chase' : 'fixture';
   return { ...look, pat, content: 'fixture' };
 }
 
