@@ -769,9 +769,10 @@ async function runStagePerform(scene, main, stageWin) {
   const dockShot = await shoot(stageWin, `${scene.name}-dock`, scene.scale);
 
   // ── Lane modes ──────────────────────────────────────────────────────────
-  // The dock closed again first: open, it leaves the 3D view a strip under 40
-  // px tall at 1280x800 (see the -dock photo), and a mean over that strip is
-  // the truss's dark top, not the stage.
+  // The dock closed again first: open, it takes up to 55% of the window, and
+  // the bounds below were measured over the whole view. (Before the dock was
+  // capped it left a strip under 40 px tall at 1280x800, whose mean was the
+  // truss's dark top, not the stage.)
   await press('KeyT', 't');
   await waitFor('the timeline dock to close after T', async () => !(await shown('#timeline')()), STAGE_HUD_WAIT_MS);
   const lastMs = Math.max(...edited.events.map((e) => e.tMs));

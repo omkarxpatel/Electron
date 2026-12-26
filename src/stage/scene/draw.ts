@@ -189,7 +189,11 @@ export function createPainter(Ls: Layers, sp: Specials): Painter {
     for (let i = 0; i < n; i++) {
       const bm = beams[i];
       beamWorld(it, 0, bm, ray);
-      const L = lit ? laserBeam(bm.color, bm.dimmer) : rayLength(room, ray.origin, ray.dir);
+      // A lit beam the layer had no room for (mirror-ball spokes share it, and
+      // a ball listed first takes it) is not drawn but is still in the room:
+      // uncounted, the Safety line read "No lasers are on right now" with
+      // every laser beam in the crowd.
+      const L = (lit ? laserBeam(bm.color, bm.dimmer) : 0) || rayLength(room, ray.origin, ray.dir);
       if (L) {
         P.zAll++;
         if (beamInZone(stage, ray.origin, ray.dir, L)) P.zIn++;

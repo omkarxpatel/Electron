@@ -30,7 +30,9 @@ body,
 .stage-view {
   position: relative;
   flex: 1;
-  min-height: 0;
+  /* The show keeps at least this much of the window: with the timeline open
+     at 1280x800 it was squeezed to a 30 px strip. The dock scrolls instead. */
+  min-height: 45vh;
   background: #000;
 }
 
@@ -726,6 +728,17 @@ h3.sub {
   padding: 10px 12px 12px;
   border-top: 1px solid var(--line);
   container-type: inline-size;
+  /* Its bar, hints and 14 lanes are taller than what the view leaves at
+     1280x800, so it takes what is left, never past 55%, and scrolls inside. */
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+/* Scrolled, not squashed: a shrunk row would cut the lanes off rather than scroll to them. */
+.tl-dock > * {
+  flex-shrink: 0;
 }
 
 /* The display above beats the hidden attribute's own; Output mode hides the dock with it. */
@@ -791,30 +804,21 @@ h3.sub {
   min-height: 40px;
 }
 
-/* A control's name, then what it does: every control in the bar says so on screen. */
+/* A control's name, then what it does: every control in the bar says so on
+   screen, in two lines rather than six rows, which pushed the lanes out of the dock. */
 .tl-hints {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: 1px 20px;
-  margin: 0;
   font-size: 13px;
   line-height: 1.45;
   color: var(--mute);
 }
 
-.tl-hints div {
-  display: flex;
-  gap: 6px;
+.tl-hints p {
+  margin: 0;
 }
 
-.tl-hints dt {
-  flex: none;
+.tl-hints b {
   color: var(--ink);
   font-weight: 600;
-}
-
-.tl-hints dd {
-  margin: 0;
 }
 
 .tl-dock .tl-empty {

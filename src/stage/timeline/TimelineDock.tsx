@@ -52,6 +52,9 @@ type Drag =
   | { kind: 'preview' };
 
 const NO_STEPS: readonly UndoStep[] = [];
+/** The steps and the song and take they were made on. */
+type Undo = { trackId: string | null; takeId: string | null; steps: readonly UndoStep[] };
+const NO_UNDO: Undo = { trackId: null, takeId: null, steps: NO_STEPS };
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 const songLabel = (title: string, artist: string): string => `${title || 'Untitled'}${artist ? ` · ${artist}` : ''}`;
 const typing = (el: Element | null): boolean =>
@@ -107,9 +110,16 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
   const selBlock = sel === null ? null : shown.find((b) => b.span === sel) ?? null;
   const [addLane, setAddLane] = useState<LaneId | null>(null);
   const [addPadId, setAddPadId] = useState<string | null>(null);
-  const [undo, setUndo] = useState<{ trackId: string | null; steps: readonly UndoStep[] }>({ trackId: null, steps: NO_STEPS });
-  // Per song: another song's steps would rewrite a take you can't see.
-  const steps = undo.trackId === shownId ? undo.steps : NO_STEPS;
+  const [undo, setUndo] = useState<Undo>(NO_UNDO);
+  // Per song and per take: the steps name the take they were made on, and ⌘Z
+  // after another take became active rewrote that one, out of sight, up to 50 steps back.
+  const takeId = take?.id ?? null;
+  const steps = undo.trackId === shownId && undo.takeId === takeId ? undo.steps : NO_STEPS;
+  // Dropped, not just hidden: choosing that take again would bring back steps
+  // from before whatever happened to it in between.
+  useEffect(() => {
+    if (steps === NO_STEPS && undo.steps.length > 0) setUndo(NO_UNDO);
+  }, [steps, undo.steps.length]);
   /** The last edit's coalescing key: one slider drag is one undo step, not sixty. */
   const lastCoalesce = useRef<string | null>(null);
 
@@ -243,7 +253,8 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
 
   // ── Edits ─────────
   const pushStep = (step: UndoStep): void =>
-    setUndo((u) => ({ trackId: shownId, steps: pushUndo(u.trackId === shownId ? u.steps : [], step) }));
+    // Keyed to the step's own take: a first cue or Write AI cues makes a new take active in the same render.
+    setUndo((u) => ({ trackId: shownId, takeId: step.takeId, steps: pushUndo(u.trackId === shownId && u.takeId === step.takeId ? u.steps : [], step) }));
 
   /** What the song is called and how long it is, for a take the timeline starts. */
   const songMeta = (): SongMeta | null => {
@@ -278,7 +289,7 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
   const undoLast = (): void => {
     if (shownId === null || steps.length === 0) return;
     const step = steps[steps.length - 1];
-    setUndo({ trackId: shownId, steps: steps.slice(0, -1) });
+    setUndo({ trackId: shownId, takeId, steps: steps.slice(0, -1) });
     lastCoalesce.current = null;
     if (step.kind === 'events') songs.setEvents(shownId, step.takeId, step.events);
     else {
@@ -529,14 +540,18 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
         </div>
         <button className="btn tl-undo" id="tl-undo" disabled={steps.length === 0} onClick={undoLast}>Undo</button>
       </div>
-      <dl className="tl-hints">
-        <div><dt>Song</dt><dd>Whose take you're editing. Only the song playing shows the playhead.</dd></div>
-        <div><dt>Snap</dt><dd>Drags snap to the song's beat or bar. Hold Alt to place freely.{grid ? '' : ' This song has no beat grid yet, so nothing snaps.'}</dd></div>
-        <div><dt>Add from</dt><dd>Double-click a lane to add this pad's cue there.</dd></div>
-        <div><dt>Zoom</dt><dd>⌘ or Ctrl and the wheel zoom where you point. Shift and the wheel scroll.</dd></div>
-        <div><dt>Undo</dt><dd>Takes back your last change. So does ⌘Z.</dd></div>
-        <div><dt>Preview</dt><dd>While the song is paused, click the time ruler to see the stage there.</dd></div>
-      </dl>
+      <div className="tl-hints" id="tl-hints">
+        <p>
+          <b>Song</b> Whose take you're editing; only the song playing shows the playhead.{' '}
+          <b>Snap</b> Drags snap to the song's beat or bar; hold Alt to place freely.{grid ? '' : ' This song has no beat grid yet, so nothing snaps.'}{' '}
+          <b>Add from</b> Double-click a lane to add this pad's cue there.
+        </p>
+        <p>
+          <b>Zoom</b> ⌘ or Ctrl and the wheel zoom where you point; Shift and the wheel scroll.{' '}
+          <b>Undo</b> Takes back your last change, as ⌘Z does.{' '}
+          <b>Preview</b> While the song is paused, click the time ruler to see the stage there.
+        </p>
+      </div>
       {shownId !== null && !take && (
         <p className="hint tl-empty" id="tl-empty">This song has no take yet. Double-click a lane to start one, or record one in the Perform tab.</p>
       )}
@@ -563,7 +578,7 @@ export function TimelineDock({ rt, songs, perform, show, hidden }: TimelineDockP
           onForget={doc ? () => {
             songs.forget(doc.trackId);
             // Its steps name takes that are gone; the song playing on keeps its id, so they would linger.
-            setUndo({ trackId: null, steps: NO_STEPS });
+            setUndo(NO_UNDO);
           } : null}
           learn={perform.store.learn} onLearn={perform.setLearn} onWriteAi={canWriteAi ? writeAi : null}
         />
