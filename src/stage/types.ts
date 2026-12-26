@@ -226,6 +226,63 @@ export interface PadEdge {
   cue: CueSnapshot;
 }
 
+// ── Takes and songs ─────────
+/**
+ * One recorded edge, against the song's own clock. Replay is by `tMs`;
+ * `beat` is the song's beat there (`songs.trackBeat`), shown and snapped to.
+ * An `on` and its `off` share `span`; a shot is one event.
+ */
+export interface TakeEvent {
+  span: string;
+  tMs: number;
+  beat: number;
+  kind: 'on' | 'off' | 'shot';
+  by: 'human' | 'ai';
+  cue: CueSnapshot;
+}
+
+export interface Take {
+  id: string;
+  name: string;
+  source: 'human' | 'ai' | 'mix';
+  events: TakeEvent[];
+  createdAt: number;
+}
+
+/** What the feed says about the playing track. */
+export interface SongMeta {
+  trackId: string;
+  title: string;
+  artist: string;
+  durationMs: number;
+}
+
+/**
+ * Everything kept for one track. `durationMs` is the length the takes were
+ * recorded against, so a relinked id or a remaster of another length can be
+ * refused (`songs.takeMatches`). `bpm` and `beatPhaseMs` are null until known;
+ * `playedAt` decides which songs the cap drops. `activeTakeId` null is "no
+ * take": the AI and the pads only.
+ */
+export interface SongDoc {
+  v: 1;
+  trackId: string;
+  title: string;
+  artist: string;
+  durationMs: number;
+  bpm: number | null;
+  beatPhaseMs: number | null;
+  sections: { tMs: number; id: SectionId }[];
+  takes: Take[];
+  activeTakeId: string | null;
+  playedAt: number;
+}
+
+export interface SongsStore {
+  v: 1;
+  songs: Record<string, SongDoc>;
+}
+
 export interface Toggles {
   freeze: boolean;
   blinder: boolean;

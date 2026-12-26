@@ -56,6 +56,8 @@ async function loadModules() {
       'src/stage/mixer.ts',
       'src/stage/perform.ts',
       'src/stage/trackClock.ts',
+      'src/stage/songs.ts',
+      'src/stage/replay.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -75,7 +77,9 @@ async function loadModules() {
   const mixer = await import(pathToFileURL(join(out, 'stage/mixer.js')).href);
   const perform = await import(pathToFileURL(join(out, 'stage/perform.js')).href);
   const trackClock = await import(pathToFileURL(join(out, 'stage/trackClock.js')).href);
-  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const songs = await import(pathToFileURL(join(out, 'stage/songs.js')).href);
+  const replay = await import(pathToFileURL(join(out, 'stage/replay.js')).href);
+  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -85,7 +89,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -1926,6 +1930,462 @@ console.log('Track clock');
     check('trackClock: a null trackId reports trackId null and never seeks', j.kind === 'none' && T.trackTimeAt(s, 2000).trackId === null, JSON.stringify(j));
   }
   check('trackClock: constants', T.SEEK_THRESHOLD_MS === 1500 && T.EARLY_SWITCH_MS === 3000 && T.POSITION_STALE_MS === 3000);
+}
+
+// ── Takes, songs and replay ─────────
+// A take is the person's cues against the song's own clock. Every failure here
+// is silent: a cue fired twice by a drift correction, a seek that bursts every
+// event in between, a hold reopened across a seek that never closes, or a take
+// recorded on one version of a song replayed out of time on another.
+console.log('Takes, songs and replay');
+{
+  const S = songs, R = replay, P = perform;
+  const ids = LANES.map((l) => l.id);
+  const cfg = { seekThresholdMs: trackClock.SEEK_THRESHOLD_MS, shotWindowMs: S.SHOT_WINDOW_MS };
+  const DUR = 180000, FRAME_MS = 1000 / 60;
+  const snap = (lane, look = {}) => ({
+    padId: `pad-${lane}`, name: lane, color: '#ffffff', target: { kind: 'lane', lane },
+    look: { pat: 'fixture', pal: 'song', lvl: 1, content: 'fixture', speed: 1, ...look },
+  });
+  // 120 BPM, phase 0: beat = tMs / 500.
+  const ev = (span, tMs, kind, lane, by = 'human', look) => ({ span, tMs, beat: tMs / 500, kind, by, cue: snap(lane, look) });
+  // A tap, a shot, a hold and a toggle on a 180 s track.
+  const EVENTS = [
+    ev('tap', 9000, 'on', 'lasers'), ev('tap', 11000, 'off', 'lasers'),
+    ev('shot', 20000, 'shot', 'co2'),
+    ev('hold', 28000, 'on', 'beams'), ev('hold', 45000, 'off', 'beams'),
+    ev('tog', 50000, 'on', 'screens'), ev('tog', 56000, 'off', 'screens'),
+  ];
+  const mkTake = (events, id = 't1') => ({ id, name: 'Take 1', source: 'human', events, createdAt: 1 });
+  const TAKE = mkTake(EVENTS);
+  const tt = (positionMs, isPlaying = true, trackId = 'a') => ({ trackId, positionMs, isPlaying, durationMs: DUR });
+  const START = (toMs = 0, prevId = null, prevEnded = false) => ({ kind: 'track', prevId, prevEnded, toMs });
+  const SEEK = (fromMs, toMs) => ({ kind: 'seek', fromMs, toMs });
+  const spans = (list) => list.map((x) => (typeof x === 'string' ? x : x.span)).join();
+  /** Steps forward at 60 fps from `fromMs` to `toMs` inclusive, `jumps` on the first frame; every start and end, in order. */
+  const run = (s, take, fromMs, toMs, jumps = [], c = cfg, playing = true) => {
+    const starts = [], ends = [];
+    for (let pos = fromMs, first = true; ; first = false) {
+      const r = R.stepReplay(s, take, tt(pos, playing), first ? jumps : [], c);
+      starts.push(...r.starts);
+      ends.push(...r.ends);
+      if (pos >= toMs) break;
+      pos = Math.min(toMs, pos + FRAME_MS);
+    }
+    return { starts, ends };
+  };
+
+  // Replay.
+  {
+    const s = R.createReplay();
+    const { starts, ends } = run(s, TAKE, 0, 60000, [START(0)]);
+    const n = (k) => EVENTS.filter((e) => e.kind === k).length;
+    const hold = starts.find((x) => x.span === 'hold');
+    check('replay: plays every on and shot exactly once over 60 s at 60 fps',
+      starts.length === n('on') + n('shot') && ends.length === n('off') && new Set(spans(starts).split(',')).size === starts.length
+      && spans(starts) === 'tap,shot,hold,tog' && spans(ends) === 'tap,hold,tog'
+      && hold.startMs === 28000 && hold.endMs === 45000 && hold.shot === false && starts[1].shot === true,
+      `${starts.length} starts (${spans(starts)}), ${ends.length} ends (${spans(ends)})`);
+  }
+  {
+    const s = R.createReplay();
+    const r = R.stepReplay(s, mkTake([ev('zero', 0, 'shot', 'co2'), ...EVENTS]), tt(0), [START(0)], cfg);
+    check('replay: an event at 0 fires on the first frame of a track starting at 0', spans(r.starts) === 'zero' && r.starts[0].startMs === 0, spans(r.starts));
+  }
+  {
+    const s = R.createReplay();
+    const a = run(s, TAKE, 0, 28100, [START(0)]);
+    const back = R.stepReplay(s, TAKE, tt(27900), [], cfg);
+    const b = run(s, TAKE, 27900 + FRAME_MS, 40000);
+    const all = [...a.starts, ...back.starts, ...b.starts];
+    check('replay: a 200 ms step back fires nothing twice', spans(all) === 'tap,shot,hold' && back.ends.length === 0 && b.ends.length === 0, spans(all));
+  }
+  {
+    const shots = (c, backMs) => {
+      const s = R.createReplay();
+      const a = run(s, TAKE, 0, 20500, [START(0)], c);
+      const back = R.stepReplay(s, TAKE, tt(20500 - backMs), [], c);
+      const b = run(s, TAKE, 20500 - backMs, 22000, [], c);
+      return [...a.starts, ...back.starts, ...b.starts].filter((x) => x.span === 'shot').length;
+    };
+    const n1400 = shots(cfg, 1400), n2000at3000 = shots({ ...cfg, seekThresholdMs: 3000 }, 2000), n2000 = shots(cfg, 2000);
+    check('replay: the injected seek threshold decides what a seek is (1400 back at 1500, 2000 back at 3000: once; 2000 back at 1500: a seek, so again)',
+      n1400 === 1 && n2000at3000 === 1 && n2000 === 2, `${n1400} ${n2000at3000} ${n2000}`);
+  }
+  {
+    const s = R.createReplay();
+    run(s, TAKE, 0, 10000, [START(0)]);
+    const r = R.stepReplay(s, TAKE, tt(40000), [SEEK(10000, 40000)], cfg);
+    const after = run(s, TAKE, 40000 + FRAME_MS, 44000);
+    check('replay: seek 10 s → 40 s: nothing between fires, the hold spanning 40 s starts at its own startMs, the tap it left ends',
+      spans(r.starts) === 'hold' && r.starts[0].startMs === 28000 && spans(r.ends) === 'tap' && after.starts.length === 0 && after.ends.length === 0,
+      `starts ${spans(r.starts)} ends ${spans(r.ends)} after ${spans(after.starts)}`);
+  }
+  {
+    const s = R.createReplay();
+    run(s, TAKE, 0, 40000, [START(0)]);
+    const r = R.stepReplay(s, TAKE, tt(10000), [SEEK(40000, 10000)], cfg);
+    const after = run(s, TAKE, 10000 + FRAME_MS, 30000);
+    check('replay: seek 40 s → 10 s ends spans not covering 10 s, starts those covering it, and fires later events again',
+      spans(r.ends) === 'hold' && spans(r.starts) === 'tap' && r.starts[0].startMs === 9000
+      && spans(after.starts) === 'shot,hold' && spans(after.ends) === 'tap',
+      `ends ${spans(r.ends)} starts ${spans(r.starts)} after ${spans(after.starts)} / ${spans(after.ends)}`);
+  }
+  {
+    const s = R.createReplay();
+    run(s, TAKE, 0, 20100, [START(0)]);
+    // A forward seek that lands 1.8 s after a shot that already fired does not fire it again.
+    const r1 = R.stepReplay(s, TAKE, tt(21800), [SEEK(20100, 21800)], cfg);
+    const s2 = R.createReplay();
+    run(s2, TAKE, 0, 15000, [START(0)]);
+    // One that lands 1 s after a shot it skipped starts it, aged from its own time: its fire is still in the air.
+    const r2 = R.stepReplay(s2, TAKE, tt(21000), [SEEK(15000, 21000)], cfg);
+    check('replay: a seek starts a shot still in the air at the new position, unless it already fired',
+      r1.starts.length === 0 && spans(r2.starts) === 'shot' && r2.starts[0].startMs === 20000, `${spans(r1.starts)} | ${spans(r2.starts)}`);
+  }
+  {
+    const s = R.createReplay();
+    run(s, TAKE, 0, 10000, [START(0)]);
+    const p = run(s, TAKE, 10000, 30000, [], cfg, false);
+    check('replay: paused fires nothing, even with the position moving', p.starts.length === 0 && p.ends.length === 0, `${spans(p.starts)} / ${spans(p.ends)}`);
+    const r = R.stepReplay(s, TAKE, tt(30000), [], cfg);
+    check('replay: ... and playing again 20 s on re-syncs like a seek: the tap it kept ends, the hold starts, the shot between never fires',
+      spans(r.ends) === 'tap' && spans(r.starts) === 'hold', `ends ${spans(r.ends)} starts ${spans(r.starts)}`);
+  }
+  {
+    const s = R.createReplay();
+    const B = mkTake([ev('b1', 200, 'shot', 'co2')], 'tb');
+    run(s, TAKE, 176000, 178000, [START(176000)]);
+    // Spotify moves on ~2 s early: the new id arrives at 0 while 'a' still had 2 s to go.
+    const all = [...R.stepReplay(s, B, tt(0, true, 'b'), [START(0, 'a', true)], cfg).starts];
+    for (const pos of [100, 180, 250, 300]) all.push(...R.stepReplay(s, B, tt(pos, true, 'b'), [], cfg).starts);
+    // A drift correction back across the event.
+    all.push(...R.stepReplay(s, B, tt(150, true, 'b'), [], cfg).starts);
+    all.push(...run(s, B, 150 + FRAME_MS, 1000).starts);
+    check('replay: an early switch is not a seek: on the new track, the event at 0.2 s fires once', spans(all) === 'b1', spans(all));
+  }
+  {
+    const s = R.createReplay();
+    const r = R.stepReplay(s, TAKE, tt(30000), [START(30000)], cfg);
+    const after = run(s, TAKE, 30000 + FRAME_MS, 60000);
+    check('replay: joining a new track at 30 s starts the holds covering 30 s and fires nothing before',
+      spans(r.starts) === 'hold' && r.starts[0].startMs === 28000 && r.ends.length === 0
+      && spans(after.starts) === 'tog' && spans(after.ends) === 'hold,tog', `${spans(r.starts)} | ${spans(after.starts)} / ${spans(after.ends)}`);
+  }
+  {
+    const s = R.createReplay();
+    run(s, TAKE, 0, 35000, [START(0)]);
+    // The new take drops the running hold, adds a hold covering 35 s and a shot behind it.
+    const B = mkTake([
+      ...EVENTS.filter((e) => e.span !== 'hold'),
+      ev('h2', 30000, 'on', 'tubes'), ev('h2', 40000, 'off', 'tubes'), ev('s2', 33000, 'shot', 'flame'),
+    ].sort((a, b) => a.tMs - b.tMs), 't2');
+    const r = R.stepReplay(s, B, tt(35000 + FRAME_MS), [], cfg);
+    const after = run(s, B, 35000 + 2 * FRAME_MS, 60000);
+    check('replay: a take swapped mid-play fires nothing behind the position',
+      spans(r.ends) === 'hold' && r.starts.length === 0 && spans(after.starts) === 'tog' && spans(after.ends) === 'tog',
+      `swap ${spans(r.starts)} / ${spans(r.ends)} after ${spans(after.starts)} / ${spans(after.ends)}`);
+  }
+  {
+    // Edits to the running hold, as the timeline makes them while the song plays.
+    const edit = (kind, tMs) => mkTake(EVENTS.map((e) => (e.span === 'hold' && e.kind === kind ? { ...e, tMs } : e)));
+    const swapAt35 = (take) => {
+      const s = R.createReplay();
+      run(s, TAKE, 0, 35000, [START(0)]);
+      return { s, r: R.stepReplay(s, take, tt(35000 + FRAME_MS), [], cfg) };
+    };
+    // Its end moved behind the position: it ends now.
+    const cut = swapAt35(edit('off', 32000)).r;
+    // Its start moved ahead of the position: it ends now and starts again there, once, not twice over the gap.
+    const ahead = edit('on', 40000), a = swapAt35(ahead);
+    const aRun = run(a.s, ahead, 35000 + 2 * FRAME_MS, 41000);
+    // Its end moved later: it keeps running and ends at the new end.
+    const longer = edit('off', 50000), k = swapAt35(longer);
+    const later = run(k.s, longer, 35000 + 2 * FRAME_MS, 49000).ends.length;
+    const at50 = R.stepReplay(k.s, longer, tt(50000), [], cfg);
+    check('replay: an edited take ends a running span it no longer covers, and moves the end of one it still does',
+      spans(cut.ends) === 'hold' && cut.starts.length === 0
+      && spans(a.r.ends) === 'hold' && spans(aRun.starts) === 'hold' && aRun.starts[0].startMs === 40000 && aRun.ends.length === 0
+      && k.r.ends.length === 0 && k.r.starts.length === 0 && later === 0 && spans(at50.ends) === 'hold' && spans(at50.starts) === 'tog',
+      `${spans(cut.ends)} | ${spans(a.r.ends)} ${spans(aRun.starts)} | ${spans(k.r.ends)} ${later} ${spans(at50.ends)}`);
+  }
+  {
+    // A 5 ms hold inside one frame, and a 300 ms tap inside a 1 s hitch (under the seek threshold).
+    const take = mkTake([ev('blip', 1000, 'on', 'lasers'), ev('blip', 1005, 'off', 'lasers'), ev('quick', 3200, 'on', 'tubes'), ev('quick', 3500, 'off', 'tubes')]);
+    const s = R.createReplay();
+    run(s, take, 0, 990, [START(0)]);
+    const f1 = R.stepReplay(s, take, tt(990 + FRAME_MS), [], cfg), f2 = R.stepReplay(s, take, tt(990 + 2 * FRAME_MS), [], cfg);
+    run(s, take, 990 + 3 * FRAME_MS, 3000);
+    const h1 = R.stepReplay(s, take, tt(4000), [], cfg), h2 = R.stepReplay(s, take, tt(4000 + FRAME_MS), [], cfg);
+    check('replay: a span inside one step starts in it and ends on the next, never dropped and never ended before it began',
+      spans(f1.starts) === 'blip' && f1.ends.length === 0 && spans(f2.ends) === 'blip' && f2.starts.length === 0
+      && spans(h1.starts) === 'quick' && h1.ends.length === 0 && spans(h2.ends) === 'quick',
+      `${spans(f1.starts)}/${spans(f1.ends)} ${spans(f2.ends)} | ${spans(h1.starts)}/${spans(h1.ends)} ${spans(h2.ends)}`);
+  }
+  {
+    const s = R.createReplay();
+    run(s, TAKE, 0, 35000, [START(0)]);
+    const r = R.stepReplay(s, null, tt(35000 + FRAME_MS), [], cfg);
+    const after = run(s, null, 35000 + 2 * FRAME_MS, 60000);
+    check('replay: a null take ends everything', spans(r.ends) === 'hold' && r.starts.length === 0 && after.starts.length + after.ends.length === 0);
+  }
+  {
+    const at = (ms) => spans(R.spansActiveAt(TAKE, ms, S.SHOT_WINDOW_MS));
+    check('replay: spansActiveAt: on ≤ t < off, plus shots up to the window before t',
+      at(28000) === 'hold' && at(44999) === 'hold' && at(45000) === '' && at(22200) === 'shot' && at(22201) === '' && at(19999) === ''
+      && R.spansActiveAt(TAKE, 40000, S.SHOT_WINDOW_MS)[0].startMs === 28000, `${at(28000)} ${at(45000)} ${at(22200)} ${at(22201)}`);
+  }
+
+  // A replayed shot as the stage loop builds it: key = the span, endBeat = startBeat + SHOT_BEATS.
+  {
+    const take = mkTake([ev('sp', 5200, 'shot', 'spark', 'human', { pal: 'white' }), ev('st', 5200, 'shot', 'strobes', 'human', { pat: 'hit', pal: 'white' })]);
+    const { starts } = run(R.createReplay(), take, 0, 5300, [START(0)]);
+    const bpm = 124, beatNow = 40.25, posMs = 5300;
+    const toCue = (x) => {
+      const startBeat = beatNow - (posMs - x.startMs) * bpm / 60000;
+      return { key: x.span, source: 'take', padId: x.cue.padId, lane: x.cue.target.lane, itemIds: null, look: x.cue.look, shot: x.shot, startBeat, endBeat: startBeat + SHOT_BEATS };
+    };
+    for (const lane of ['spark', 'strobes']) {
+      const c = toCue(starts.find((x) => x.cue.target.lane === lane));
+      const hb = handbackBeat(c.startBeat + 1);
+      const held = mixAt(createMixer(mixDeps), hb - 0.05, aiAt(hb - 0.05, 'groove', bpm), [c], modesOf('mix'), { bpm }).lanes[lane];
+      const ai = aiAt(hb, 'groove', bpm), copy = structuredClone(ai[lane]);
+      const back = mixAt(createMixer(mixDeps), hb, ai, [c], modesOf('mix'), { bpm }).lanes[lane];
+      check(`mixer: a replayed shot on a state lane hands back (${lane})`,
+        c.shot && held.on && held.pal === 'white' && !copy.on && isDeepStrictEqual(back, copy) && hb === 42,
+        `held ${held.on}/${held.pal} back ${back.on} at ${hb}`);
+    }
+  }
+
+  // Recorder, fed real pad edges.
+  {
+    const pad = (over) => ({
+      id: 'p', name: 'P', color: '#ffffff', key: 'KeyQ', target: { kind: 'lane', lane: 'lasers' },
+      look: { pat: 'fan', pal: 'song', lvl: 1, content: 'fixture', speed: 1 }, trigger: 'tap', lengthBeats: 8, quantize: 'off', ...over,
+    });
+    const beatOf = (tMs) => S.trackBeat(tMs, 120, 0);
+    const at = (positionMs, beatNow) => ({ positionMs, beatNow, bpm: 120, beatOf });
+    const armed = (mode = 'replace', base = null) => { const r = R.createRecorder(); R.armRecorder(r, mode, base, 'tk', 'Take 1', 1000); return r; };
+    const deps = { normalizeEvents: S.normalizeEvents, laneIds: ids };
+    /** "start-end" per span, in order of the span's first event; '?' for a missing end. */
+    const shape = (events) => {
+      const m = new Map();
+      for (const e of events) {
+        const x = m.get(e.span) ?? { on: [], off: [], shot: [] };
+        x[e.kind].push(e.tMs);
+        m.set(e.span, x);
+      }
+      return [...m.values()].map((x) => (x.shot.length ? `*${x.shot.join('/')}` : `${x.on.join('/')}-${x.off.length ? x.off.join('/') : '?'}`)).join(' ');
+    };
+    {
+      const r = armed(), live = P.createLive();
+      const res = R.recordEdges(r, P.padDown(live, pad({ trigger: 'tap' }), 101, null, false), at(30000, 100));
+      const [on, off] = r.events;
+      check('recorder: tap edges land at their beat offset (positionMs 30000, beatNow 100, 120 BPM, beat 101 → 30500)',
+        res === 'ok' && r.events.length === 2 && on.kind === 'on' && on.tMs === 30500 && on.beat === beatOf(30500)
+        && off.kind === 'off' && off.tMs === 34500 && off.span === on.span && on.by === 'human' && on.cue.padId === 'p' && on.cue.target.lane === 'lasers',
+        shape(r.events));
+    }
+    {
+      const r = armed(), live = P.createLive(), p = pad({ trigger: 'tap' });
+      R.recordEdges(r, P.padDown(live, p, 101, null, false), at(30000, 100));
+      R.recordEdges(r, P.padDown(live, p, 103, null, false), at(31000, 102));
+      check('recorder: a re-pressed tap keeps one off per span, at the earlier time', shape(r.events) === '30500-31500 31500-35500', shape(r.events));
+    }
+    {
+      const r = armed(), live = P.createLive(), p = pad({ trigger: 'hold' });
+      const down = P.padDown(live, p, 100, null, false);
+      R.recordEdges(r, down, at(30000, 100));
+      R.recorderJump(r, SEEK(32000, 60000));
+      const reopened = r.events[2];
+      check('recorder: a seek while holding closes the hold at fromMs and reopens it at toMs',
+        shape(r.events) === '30000-32000 60000-?' && reopened.span !== r.events[0].span && r.alias.get(down[0].span) === reopened.span
+        && reopened.beat === beatOf(60000), shape(r.events));
+      // The live beat runs on through the seek: 32000 was beat 104, so 61000 is beat 106.
+      R.recordEdges(r, P.padUp(live, p, 106), at(61000, 106));
+      const take = R.stopRecorder(r, 70000, DUR, deps);
+      check('recorder: a hold across a seek, then released, gives two closed spans', shape(take.events) === '30000-32000 60000-61000', shape(take.events));
+    }
+    {
+      const r = armed(), live = P.createLive(), p = pad({ trigger: 'hold' });
+      R.recordEdges(r, P.padDown(live, p, 100, null, false), at(30000, 100));
+      R.recorderJump(r, SEEK(32000, 60000));
+      R.recorderJump(r, SEEK(62000, 90000));
+      R.recordEdges(r, P.padUp(live, p, 110), at(91000, 110));
+      check('recorder: the alias survives two seeks in one hold', shape(r.events) === '30000-32000 60000-62000 90000-91000', shape(r.events));
+    }
+    {
+      // A tap still running at the seek splits like a hold; its re-press then closes the reopened part, not the first.
+      const r = armed(), live = P.createLive(), p = pad({ trigger: 'tap' });
+      R.recordEdges(r, P.padDown(live, p, 101, null, false), at(30000, 100));
+      R.recorderJump(r, SEEK(32000, 60000));
+      const split = shape(r.events);
+      // Re-pressed at live beat 106 (song 61000), before the tap's live end at beat 109.
+      R.recordEdges(r, P.padDown(live, p, 106, null, false), at(61000, 106));
+      check('recorder: a tap running across a seek is split too, keeping its remaining length, and a re-press closes the reopened part',
+        split === '30500-32000 60000-62500' && shape(r.events) === '30500-32000 60000-61000 61000-65000', `${split} | ${shape(r.events)}`);
+    }
+    {
+      const r = armed(), live = P.createLive();
+      R.recordEdges(r, P.padDown(live, pad({ trigger: 'hold' }), 100, null, false), at(30000, 100));
+      R.recordEdges(r, P.padDown(live, pad({ id: 'q', trigger: 'shot', target: { kind: 'lane', lane: 'co2' } }), 101, null, false), at(30000, 100));
+      let seen = null;
+      const lanes = ids.filter((id) => id !== 'co2');
+      const spy = (events, durationMs, laneIds) => (seen = { input: shape(events), durationMs, laneIds, out: S.normalizeEvents(events, durationMs, laneIds) }).out;
+      const take = R.stopRecorder(r, 40000, DUR, { normalizeEvents: spy, laneIds: lanes });
+      const empty = R.stopRecorder(armed(), 40000, DUR, deps);
+      check('recorder: stop closes open spans; no events gives null',
+        seen.input === '30000-40000 *30500' && seen.durationMs === DUR && seen.laneIds === lanes
+        && take.events === seen.out && shape(take.events) === '30000-40000' && take.id === 'tk' && take.name === 'Take 1' && take.createdAt === 1000
+        && empty === null, `${seen.input} → ${shape(take.events)}`);
+    }
+    {
+      // The base's shot was recorded last launch as pad span `span-1`; this launch's pads count from `span-1` again.
+      const base = mkTake(EVENTS.map((e) => ({ ...e, by: 'ai', span: e.span === 'shot' ? 'span-1' : e.span })), 'tk');
+      const before = JSON.stringify(base);
+      const o = armed('overdub', base), rp = armed('replace', base);
+      const kept = o.events.length;
+      R.recordEdges(o, P.padDown(P.createLive(), pad({ trigger: 'shot', target: { kind: 'lane', lane: 'co2' } }), 101, null, false), at(30000, 100));
+      const take = R.stopRecorder(o, 40000, DUR, deps);
+      const spanIds = new Set(take.events.map((e) => e.span));
+      const added = take.events.find((e) => e.by === 'human');
+      check("recorder: overdub keeps the base's events; replace starts empty",
+        kept === EVENTS.length && rp.events.length === 0 && take.events.length === EVENTS.length + 1 && spanIds.size === 5
+        && added && added.span.startsWith('rec-')
+        && take.source === 'mix' && take.source === S.takeSource(take.events) && JSON.stringify(base) === before,
+        `${kept} ${rp.events.length} ${take.events.length} ${take.source}`);
+    }
+    {
+      const shot = (i) => ({ kind: 'shot', span: `s${i}`, beat: 100 + i / 1000, cue: snap('co2') });
+      const r = armed();
+      const res = [];
+      for (let i = 0; i < 4000; i++) res.push(R.recordEdges(r, [shot(i)], at(30000, 100)));
+      const refused = R.recordEdges(r, [shot(4000)], at(30000, 100));
+      check('recorder: the 4001st event is refused and reports full',
+        res[3998] === 'ok' && res[3999] === 'full' && refused === 'full' && r.events.length === 4000 && S.MAX_EVENTS_PER_TAKE === 4000,
+        `${res[3998]} ${res[3999]} ${refused} ${r.events.length}`);
+      // A hold opened at the cap keeps room for its release, so it never runs to the end of the song.
+      const h = armed(), live = P.createLive(), p = pad({ trigger: 'hold' });
+      for (let i = 0; i < 3998; i++) R.recordEdges(h, [shot(i)], at(30000, 100));
+      const opened = R.recordEdges(h, P.padDown(live, p, 102, null, false), at(30000, 100));
+      const late = R.recordEdges(h, P.padDown(live, pad({ id: 'q' }), 102, null, false), at(30000, 100));
+      R.recordEdges(h, P.padUp(live, p, 104), at(30000, 100));
+      check('recorder: a hold opened just under the cap still gets its release', opened === 'full' && late === 'full' && h.events.length === 4000
+        && h.events[3999].kind === 'off' && h.events[3999].tMs === 32000, `${opened} ${late} ${h.events.length}`);
+    }
+  }
+
+  // Songs.
+  {
+    const empty = { v: 1, songs: {} };
+    const san = (v) => S.sanitizeSongs(v, ids);
+    const doc = (trackId, over = {}) => ({
+      v: 1, trackId, title: 'T', artist: 'A', durationMs: DUR, bpm: 120, beatPhaseMs: 0, sections: [{ tMs: 0, id: 'intro' }],
+      takes: [], activeTakeId: null, playedAt: 0, ...over,
+    });
+    const norm = (events, d = DUR) => S.normalizeEvents(events, d, ids);
+    check('songs: constants', S.SONGS_KEY === 'av.stage.songs.v1' && S.MAX_SONGS === 300 && S.MAX_EVENTS_PER_TAKE === 4000
+      && S.MAX_TAKES_PER_SONG === 10 && S.DURATION_MATCH_MS === 2000 && S.SHOT_WINDOW_MS === 2200);
+    {
+      const garbage = ['x', 42, '{', [], { v: 2 }, { v: 1, songs: 'x' }, { v: 1, songs: [] }];
+      check('songs: sanitize: garbage gives an empty store and a notice, and undefined gives no notice',
+        garbage.every((v) => isDeepStrictEqual(san(v).store, empty) && typeof san(v).notice === 'string')
+        && isDeepStrictEqual(san(undefined).store, empty) && san(undefined).notice === null && san(null).notice === null);
+      const good = { v: 1, songs: { a: doc('a', { takes: [mkTake(EVENTS)], activeTakeId: 't1', playedAt: 5 }) } };
+      check('songs: sanitize: a good store comes back deep-equal, with no notice', isDeepStrictEqual(san(good).store, good) && san(good).notice === null);
+    }
+    {
+      const many = { v: 1, songs: Object.fromEntries(Array.from({ length: 301 }, (_, i) => [`t${i}`, doc(`t${i}`, { playedAt: (i * 7919 + 5) % 301 })])) };
+      const oldest = Object.keys(many.songs).find((id) => many.songs[id].playedAt === 0);
+      const m = san(many);
+      check('songs: sanitize: 301 songs give 300, with the smallest playedAt dropped',
+        Object.keys(m.store.songs).length === 300 && !(oldest in m.store.songs) && oldest !== 't0' && typeof m.notice === 'string', `${oldest} ${m.notice}`);
+    }
+    {
+      const shots = Array.from({ length: 5000 }, (_, i) => ev(`s${i}`, i * 30, 'shot', 'co2'));
+      const big = san({ v: 1, songs: { a: doc('a', { takes: [mkTake(shots)], activeTakeId: 't1' }) } });
+      // One shot first puts the cap between an on and its off.
+      const pairs = [ev('first', 0, 'shot', 'co2'), ...Array.from({ length: 2500 }, (_, i) => [ev(`p${i}`, i * 60 + 10, 'on', 'lasers'), ev(`p${i}`, i * 60 + 40, 'off', 'lasers')]).flat()];
+      const pe = norm(pairs);
+      check('songs: sanitize: 5000 events give 4000, and a cut never leaves an on without its off',
+        big.store.songs.a.takes[0].events.length === 4000 && typeof big.notice === 'string'
+        && pe.length === 3999 && pe.filter((e) => e.kind === 'on').length === 1999 && pe.filter((e) => e.kind === 'off').length === 1999,
+        `${big.store.songs.a.takes[0].events.length} ${pe.length}`);
+    }
+    {
+      const lone = norm([ev('a', 1000, 'on', 'lasers'), ev('b', 2000, 'off', 'beams')]);
+      const viaStore = san({ v: 1, songs: { a: doc('a', { durationMs: 90000, takes: [mkTake([ev('a', 1000, 'on', 'lasers')])] }) } }).store.songs.a.takes[0].events;
+      check('songs: sanitize: a lone on is closed at durationMs, and a lone off is dropped',
+        lone.length === 2 && lone.every((e) => e.span === 'a') && lone[1].kind === 'off' && lone[1].tMs === DUR
+        && viaStore.length === 2 && viaStore[1].tMs === 90000, JSON.stringify(lone.map((e) => `${e.span}${e.kind}@${e.tMs}`)));
+      const shuffled = [EVENTS[3], EVENTS[0], EVENTS[6], EVENTS[2], EVENTS[1], EVENTS[5], EVENTS[4]];
+      check('songs: sanitize: unsorted input comes back sorted', isDeepStrictEqual(norm(shuffled), EVENTS));
+      const clamped = norm([ev('a', -500, 'on', 'lasers'), ev('a', 2000, 'off', 'lasers'), ev('b', DUR + 1000, 'shot', 'co2')]);
+      check('songs: sanitize: times are clamped to the song, and their beats follow', clamped[0].tMs === 0 && clamped[0].beat === 0
+        && clamped[2].tMs === DUR && clamped[2].beat === DUR / 500, JSON.stringify(clamped.map((e) => [e.tMs, e.beat])));
+      const bad = norm([
+        ev('ok', 1000, 'shot', 'co2'), { ...ev('lane', 2000, 'shot', 'co2'), cue: snap('nope') },
+        ev('nan', NaN, 'shot', 'co2'), { ...ev('beat', 3000, 'shot', 'co2'), beat: Infinity }, ev('inf', Infinity, 'shot', 'co2'), 'x', null,
+      ]);
+      check('songs: sanitize: an unknown lane drops the event, and NaN times are dropped', spans(bad) === 'ok', spans(bad));
+      const backwards = norm([ev('t', 5000, 'on', 'screens'), ev('t', 4000, 'off', 'screens')]);
+      check('songs: sanitize: an off before its on (a toggle pressed twice before its start) closes the span where it began, not at the end',
+        backwards.length === 2 && backwards[1].kind === 'off' && backwards[1].tMs === 5000, JSON.stringify(backwards.map((e) => [e.kind, e.tMs])));
+    }
+    {
+      const t1 = mkTake([ev('a', 1000, 'shot', 'co2')], 'k1'), t2 = mkTake([ev('b', 2000, 'shot', 'co2')], 'k2');
+      const act = (takes, activeTakeId) => san({ v: 1, songs: { a: doc('a', { takes, activeTakeId }) } }).store.songs.a.activeTakeId;
+      check('songs: sanitize: an activeTakeId naming a missing take gives the first take, or null; null (no take) stays null',
+        act([t1, t2], 'gone') === 'k1' && act([], 'gone') === null && act([t1, t2], 7) === 'k1' && act([t1, t2], 'k2') === 'k2' && act([t1, t2], null) === null);
+      const eleven = Array.from({ length: 11 }, (_, i) => ({ ...mkTake([ev(`e${i}`, 1000, 'shot', 'co2')], `k${i}`), createdAt: i }));
+      const capped = san({ v: 1, songs: { a: doc('a', { takes: eleven, activeTakeId: 'k0' }) } });
+      check('songs: sanitize: more than 10 takes drops the oldest that is not active',
+        capped.store.songs.a.takes.map((t) => t.id).join() === 'k0,k2,k3,k4,k5,k6,k7,k8,k9,k10' && typeof capped.notice === 'string',
+        capped.store.songs.a.takes.map((t) => t.id).join());
+    }
+    {
+      const d = doc('a');
+      check('songs: takeMatches refuses a length more than 2 s off', S.takeMatches(d, DUR + 2000) && S.takeMatches(d, DUR - 2000)
+        && !S.takeMatches(d, DUR + 2001) && !S.takeMatches(d, DUR - 2001));
+    }
+    {
+      const cases = [[0, 120, 0], [12345, 120, 250], [987654.321, 173.2, 431.7], [-200, 90, 300], [61000, 128.5, 12.25]];
+      check('songs: trackBeat and beatMs round-trip within 1e-6',
+        cases.every(([t, bpm, ph]) => Math.abs(S.beatMs(S.trackBeat(t, bpm, ph), bpm, ph) - t) < 1e-6)
+        && S.trackBeat(30500, 120, 0) === 61 && S.trackBeat(12345, 120, 250) === (12345 - 250) * 120 / 60000);
+    }
+    {
+      // ageS is reported for as long as the shot is in the air; `firing` itself is the first second of emission.
+      const d = createDirector(), bpm = 124;
+      const co2At = (ms) => unitsOf(frameAt(festival, { beat: (ms / 1000) * bpm / 60, bpm, d }), 'co2');
+      const lit = co2At(0), inAir = co2At(S.SHOT_WINDOW_MS - 100), gone = co2At(S.SHOT_WINDOW_MS + 100);
+      check("songs: SHOT_WINDOW_MS is the director's fire window",
+        S.SHOT_WINDOW_MS === director.FIRE_WINDOW_S * 1000 && lit.every((u) => u.firing) && inAir.length === 6
+        && inAir.every((u) => u.ageS !== null && Math.abs(u.ageS - 2.1) < 1e-9) && gone.every((u) => u.ageS === null),
+        `${inAir.map((u) => u.ageS).join()} | ${gone.map((u) => u.ageS).join()}`);
+    }
+    {
+      const H = ev('h', 1, 'shot', 'co2'), A = ev('a', 2, 'shot', 'co2', 'ai');
+      check('songs: takeSource', S.takeSource([]) === 'human' && S.takeSource([H, H]) === 'human' && S.takeSource([A, A]) === 'ai' && S.takeSource([H, A]) === 'mix');
+    }
+    {
+      const meta = { trackId: 'a', title: 'A', artist: 'X', durationMs: DUR };
+      const st1 = S.touchSong(empty, meta, 100);
+      const st2 = S.touchSong(st1, { trackId: 'a', title: 'Other', artist: 'Y', durationMs: DUR + 5000 }, 200);
+      const c = st1.songs.a;
+      check('songs: touchSong creates the doc, then moves only playedAt (a relinked length must not overwrite the one its takes were recorded on)',
+        c.trackId === 'a' && c.title === 'A' && c.durationMs === DUR && c.bpm === null && c.beatPhaseMs === null && c.takes.length === 0
+        && c.activeTakeId === null && c.playedAt === 100 && c.sections.length === 0
+        && st2.songs.a.playedAt === 200 && st2.songs.a.durationMs === DUR && st2.songs.a.title === 'A' && st1.songs.a.playedAt === 100 && isDeepStrictEqual(empty, { v: 1, songs: {} }));
+      const full = { v: 1, songs: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`t${i}`, doc(`t${i}`, { playedAt: 1000 + i })])) };
+      const next = S.touchSong(full, { ...meta, trackId: 'new' }, 5);
+      check('songs: touchSong caps at 300: the least recently played goes, never the song just touched',
+        Object.keys(next.songs).length === 300 && 'new' in next.songs && !('t0' in next.songs) && 't1' in next.songs && S.capSongs(full) === full);
+      const withTakes = doc('a', { takes: [mkTake([], 'k1'), mkTake([], 'k2')], activeTakeId: 'k2' });
+      check('songs: activeTake', S.activeTake(withTakes).id === 'k2' && S.activeTake({ ...withTakes, activeTakeId: null }) === null
+        && S.activeTake({ ...withTakes, activeTakeId: 'gone' }) === null);
+    }
+  }
 }
 
 cleanup();
