@@ -2,10 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { connectFeed } from './feedClient';
 import { createBeatClock, stepBeatClock } from './beatClock';
 import { createSectionState, resetSections, stepSections } from './sections';
-import { createDirector, resetDirector, stepDirector } from './director';
+import {
+  capFlash, createDirector, createFlashCap, createFlashGate, FIRE_WINDOW_S, LANES, resetDirector, resolveLanes, stepDirector,
+} from './director';
 import { computeFixtures, type FixtureInput } from './fixtures';
+import { createMixer, handbackBeat, resetMixer, stepMixer, type MixerInput } from './mixer';
+import { liveCues, pruneLive } from './perform';
 import { pickPalette } from './palette';
 import type { StageScene } from './scene';
+import type { ShowRuntime } from './showRuntime';
 import type { Features, FeedMessage, FixtureFrame, SectionId, ShowOutput, Stage, Toggles } from './types';
 
 // ── Constants ─────────
@@ -36,9 +41,26 @@ export interface LiveShowState {
   locked: boolean;
   track: { title: string; artist: string } | null;
   waiting: boolean;
+  /** The pads with a cue lighting something now, from its start to its hand back. */
+  padsLive: readonly string[];
 }
 
-const START: LiveShowState = { section: 'idle', bpm: null, locked: false, track: null, waiting: true };
+const NO_PADS: readonly string[] = [];
+const START: LiveShowState = { section: 'idle', bpm: null, locked: false, track: null, waiting: true, padsLive: NO_PADS };
+
+/** The pad ids `rt` has lit at `beat`, for the HUD tick: 4 Hz, so the array is not a per-frame cost. */
+function padsLit(rt: ShowRuntime, beat: number): readonly string[] {
+  let out: string[] | null = null;
+  for (const c of liveCues(rt.live)) {
+    if (c.padId === null || c.startBeat > beat || beat >= handbackBeat(c.endBeat)) continue;
+    if (out === null) out = [];
+    if (!out.includes(c.padId)) out.push(c.padId);
+  }
+  return out ?? NO_PADS;
+}
+
+const samePads = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
 
 /**
  * Runs the show: the feed in, the pure show modules in the middle, the scene
@@ -51,6 +73,7 @@ export function useLiveShow(
   stage: Stage,
   toggles: Toggles,
   outputs: readonly ShowOutput[],
+  rt: ShowRuntime,
 ): LiveShowState {
   // Read by the loop through refs so a slider drag or a toggle never restarts it.
   const stageRef = useRef(stage);
@@ -59,6 +82,8 @@ export function useLiveShow(
   togglesRef.current = toggles;
   const outputsRef = useRef(outputs);
   outputsRef.current = outputs;
+  const rtRef = useRef(rt);
+  rtRef.current = rt;
 
   const [hud, setHud] = useState<LiveShowState>(START);
   const hudRef = useRef<LiveShowState>(START);
@@ -102,6 +127,12 @@ export function useLiveShow(
     const sections = createSectionState();
     const director = createDirector();
     const dIn = { tS: 0, beat: 0, bpm: 120, section: 'idle' as SectionId | 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false };
+    const mixer = createMixer({ lanes: LANES, resolveLanes, capFlash, createFlashCap, createFlashGate, fireWindowS: FIRE_WINDOW_S });
+    const mIn: MixerInput = {
+      tS: 0, beat: 0, bpm: 120, ai: null as unknown as MixerInput['ai'], cues: [], modes: rtRef.current.modes, fullStrobe: false,
+    };
+    /** Item flash caps are keyed by the rig's ids, so another stage starts them afresh. */
+    let mixStageId = stageRef.current.id;
     // One frame, refilled every time: Freeze reads its own previous beat from it.
     let frame: FixtureFrame | undefined;
     const fIn: FixtureInput = {
@@ -128,6 +159,9 @@ export function useLiveShow(
         // they would outrank the new section's cues and block its first drop.
         resetSections(sections);
         resetDirector(director);
+        // The mixer's flash beats are the old track's too: kept, a pad strobe
+        // stays dark until the new track's beat passes the old one's last flash.
+        resetMixer(mixer);
         trackId = m.id;
         bpmHeard = false;
       }
@@ -182,13 +216,33 @@ export function useLiveShow(
       dIn.bpm = clk.bpm;
       dIn.section = section;
       dIn.fullStrobe = T.fullStrobe;
-      const lanes = stepDirector(director, dIn);
+      const ai = stepDirector(director, dIn);
+
+      // Handlers quantize against this, so a press lands on the beat this frame shows.
+      const R = rtRef.current;
+      R.now.tS = tS;
+      R.now.beat = clk.beat;
+      R.now.bpm = clk.bpm;
+      if (stg.id !== mixStageId) {
+        mixStageId = stg.id;
+        resetMixer(mixer);
+      }
+      mIn.tS = tS;
+      mIn.beat = clk.beat;
+      mIn.bpm = clk.bpm;
+      mIn.ai = ai;
+      // Read every frame: pruneLive replaces the array the last frame saw.
+      mIn.cues = liveCues(R.live);
+      mIn.modes = R.modes;
+      mIn.fullStrobe = T.fullStrobe;
+      const mixed = stepMixer(mixer, mIn);
 
       fIn.tS = tS;
       fIn.beat = clk.beat;
       fIn.bpm = clk.bpm;
       fIn.features = F;
-      fIn.lanes = lanes;
+      fIn.lanes = mixed.lanes;
+      fIn.overrides = mixed.overrides;
       fIn.palette = palette;
       fIn.toggles = T;
       frame = computeFixtures(stg, fIn, frame);
@@ -221,13 +275,18 @@ export function useLiveShow(
     const hudTimer = window.setInterval(() => {
       const L = live.current;
       const prev = hudRef.current;
+      const R = rtRef.current;
+      // Here rather than in the frame: pruning builds a new array, and 4 Hz
+      // keeps the list short enough without allocating sixty times a second.
+      pruneLive(R.live, R.now.beat);
+      const padsLive = padsLit(R, R.now.beat);
       const bpm = L.bpm === null ? null : Math.round(L.bpm);
       const track = L.hasTrack ? { title: L.title, artist: L.artist } : null;
       if (
         prev.section === L.section && prev.bpm === bpm && prev.locked === L.locked && prev.waiting === L.waiting &&
-        prev.track?.title === track?.title && prev.track?.artist === track?.artist
+        prev.track?.title === track?.title && prev.track?.artist === track?.artist && samePads(prev.padsLive, padsLive)
       ) return;
-      const next: LiveShowState = { section: L.section, bpm, locked: L.locked, track, waiting: L.waiting };
+      const next: LiveShowState = { section: L.section, bpm, locked: L.locked, track, waiting: L.waiting, padsLive };
       hudRef.current = next;
       setHud(next);
     }, HUD_INTERVAL_MS);

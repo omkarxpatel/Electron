@@ -393,3 +393,119 @@ h3.sub {
 .output .side-open {
   display: none;
 }
+
+/* ── Tabs and notices ───────── */
+.side-head .tabs {
+  flex: 1;
+  display: flex;
+  gap: 4px;
+}
+
+.tabs button {
+  flex: 1;
+  min-height: 40px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mute);
+  font: 600 15px Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.tabs button[aria-selected='true'] {
+  background: var(--p2);
+  color: var(--ink);
+}
+
+.tabs button:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+/* Outside the scrolling pane, so a save that failed is seen wherever you are in the panel. */
+.notice {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 14px;
+  color: #ffd3d9;
+  background: rgba(70, 8, 20, 0.6);
+  border-bottom: 1px solid #5a2131;
+}
+
+.hint.warn {
+  color: #ffb3bf;
+}
+
+/* ── Perform panel ───────── */
+.banks .btn {
+  min-width: 52px;
+  justify-content: center;
+}
+
+.pads {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.pad {
+  --pad: var(--acc);
+  min-height: 72px;
+  padding: 6px 7px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--pad);
+  background: var(--p2);
+  color: var(--ink);
+  font: 500 13px/1.2 Inter, system-ui, sans-serif;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  overflow: hidden;
+}
+
+.pad b {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pad span {
+  color: var(--mute);
+  font-size: 12px;
+}
+
+/* Lit while its cue is on: the pad's own colour, so a lit grid reads like the rig. */
+.pad[aria-pressed='true'] {
+  background: var(--pad);
+  border-color: var(--pad);
+  color: #05080c;
+}
+
+.pad[aria-pressed='true'] span {
+  color: #05080c;
+}
+
+.pads.editing .pad.sel {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.pad:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+.pad-bar {
+  margin-top: 12px;
+}
+
+.f > .hint {
+  margin: 2px 0 0;
+  font-size: 13px;
+}

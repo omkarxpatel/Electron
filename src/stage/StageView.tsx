@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createStageScene, type StageScene } from './scene';
 import { audienceZones } from './fixtures';
 import { useLiveShow } from './useLiveShow';
+import type { ShowRuntime } from './showRuntime';
 import type { SectionId, ShowOutput, Stage, Toggles, ViewId } from './types';
 
 // ── Constants ─────────
@@ -28,8 +29,13 @@ export interface StageViewProps {
   onHazeEnd?: () => void;
   view: ViewId;
   onView: (id: ViewId) => void;
-  /** The builder panel. It is dropped in Output mode, which keeps only the canvas. */
-  side?: (output: boolean) => ReactNode;
+  /**
+   * The side panel. It is dropped in Output mode, which keeps only the canvas.
+   * `padsLive` is the HUD's list of lit pads, so the grid follows the show at 4 Hz.
+   */
+  side?: (output: boolean, padsLive: readonly string[]) => ReactNode;
+  /** The window's one show runtime: the loop writes the beat into it, the pads read it. */
+  rt: ShowRuntime;
 }
 
 /**
@@ -53,12 +59,12 @@ function zoneLine(stage: Stage, scene: StageScene): { text: string; ok: boolean 
   return { text: `All ${total} laser beams stay above 3 m over the crowd`, ok: true };
 }
 
-export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side }: StageViewProps) {
+export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side, rt }: StageViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = useState<StageScene | null>(null);
   const [output, setOutput] = useState(false);
   const [zone, setZone] = useState<{ text: string; ok: boolean } | null>(null);
-  const show = useLiveShow(scene, stage, toggles, NO_OUTPUTS);
+  const show = useLiveShow(scene, stage, toggles, NO_OUTPUTS, rt);
 
   // ── Scene ─────────
   useEffect(() => {
@@ -228,10 +234,10 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
             <label className="rng">Haze <input type="range" min="0" max="1" step="0.01" value={stage.haze} onChange={(e) => onHaze(+e.target.value)} onPointerUp={onHazeEnd} onKeyUp={onHazeEnd} onBlur={onHazeEnd} /></label>
             <label className="chk"><input type="checkbox" checked={toggles.fullStrobe} onChange={(e) => onToggles({ fullStrobe: e.target.checked })} /> Full-speed strobes</label>
           </div>
-          <p className="hint">Drag the view to look around; double-click to reset it. Strobes are held to three flashes a second unless you turn on full speed. Hold B for the blinder, X for blackout, F for output.</p>
+          <p className="hint">Drag the view to look around; double-click to reset it. Strobes are held to three flashes a second unless you turn on full speed. Hold B for the blinder, X for blackout, F for output. Pads fire from their keys unless you're typing in a field.</p>
         </div>
       </div>
-      {side?.(output)}
+      {side?.(output, show.padsLive)}
     </div>
   );
 }

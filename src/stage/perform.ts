@@ -141,7 +141,7 @@ function sanitizePad(v: unknown, laneIds: readonly LaneId[], fallbackId: string)
 export function sanitizePerform(v: unknown, laneIds: readonly LaneId[]): { store: PerformStore; notice: string | null } {
   if (v === undefined || v === null) return { store: defaultPerform(laneIds), notice: null };
   if (!isObj(v) || v.v !== 1 || !Array.isArray(v.banks)) {
-    return { store: defaultPerform(laneIds), notice: "Couldn't read the saved pads, so the built-in pads are back." };
+    return { store: defaultPerform(laneIds), notice: "Your pads couldn't be read, so the built-in pads are back." };
   }
   let dropped = 0;
   const banks: PadBank[] = [];
