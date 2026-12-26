@@ -62,6 +62,7 @@ export function StageView({ stage, toggles, onToggles, onHaze }: StageViewProps)
   // ── Output mode ─────────
   const toggleOutput = useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen();
+    // F and the button are user gestures, which Electron grants fullscreen for; a refusal has nothing to show.
     else void document.documentElement.requestFullscreen().catch(() => undefined);
   }, []);
   useEffect(() => {
@@ -76,11 +77,19 @@ export function StageView({ stage, toggles, onToggles, onHaze }: StageViewProps)
   // Blackout left on by accident reads as a crashed show.
   useEffect(() => {
     const onKey = (down: boolean) => (e: KeyboardEvent): void => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       const k = e.key.toLowerCase();
-      if (k === 'b') onToggles({ blinder: down });
-      else if (k === 'x') onToggles({ blackout: down });
-      else if (k === 'f' && down) toggleOutput();
+      // Releasing always lets go, whatever is held: press X, hold Cmd, release X
+      // must not leave Blackout on, and in a live set a stuck blackout reads as
+      // a crashed show.
+      if (!down) {
+        if (k === 'b') onToggles({ blinder: false });
+        else if (k === 'x') onToggles({ blackout: false });
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (k === 'b') onToggles({ blinder: true });
+      else if (k === 'x') onToggles({ blackout: true });
+      else if (k === 'f') toggleOutput();
     };
     const kd = onKey(true), ku = onKey(false);
     // A key released while the window was not focused never sends its keyup.
@@ -138,6 +147,17 @@ export function StageView({ stage, toggles, onToggles, onHaze }: StageViewProps)
     onPointerUp: () => onToggles({ [key]: false }),
     onPointerLeave: () => onToggles({ [key]: false }),
     onPointerCancel: () => onToggles({ [key]: false }),
+    // From keyboard focus Space and Enter hold it the same way; the window blur reset covers the rest.
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+        e.preventDefault();
+        onToggles({ [key]: true });
+      }
+    },
+    onKeyUp: (e: React.KeyboardEvent) => {
+      if (e.key === ' ' || e.key === 'Enter') onToggles({ [key]: false });
+    },
+    onBlur: () => onToggles({ [key]: false }),
   });
 
   return (

@@ -226,11 +226,13 @@ export function createStageScene(canvas: HTMLCanvasElement): StageScene {
     rig.setSafety(T.safety);
 
     // The room takes the colour of the light in the haze, and flashes with
-    // the strobes; it follows a flash fast and settles slowly.
+    // the strobes; it follows a flash fast and settles slowly. Blackout is
+    // lights out now: at the slow rate the room's tint was still fading 0.7 s
+    // later and read 0.0202 against the 0.02 bound.
     const k = 0.00055 * haze, pc = hex(v.palette[0]), fl = paint.flash + BL, hz = paint.hz;
     for (let j = 0; j < 3; j++) {
       const tg = BG[j] + Math.min(0.16, hz[j] * k) + Math.min(0.05, sg * pc[j] * 0.004 * haze) + fl * 0.5;
-      bgc[j] += (tg - bgc[j]) * Math.min(1, dtS * (fl > 0.05 ? 30 : 6));
+      bgc[j] += (tg - bgc[j]) * Math.min(1, dtS * (fl > 0.05 || T.blackout ? 30 : 6));
     }
     bgColor.setRGB(bgc[0], bgc[1], bgc[2]);
     fog.color.copy(bgColor);
