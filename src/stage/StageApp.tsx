@@ -98,6 +98,19 @@ export function StageApp() {
     if (!next.delete(id)) next.add(id);
     return { ...cur, [which]: next };
   }), [stage.id]);
+  // A deleted piece's solo and mute go with it, and an Undo brings it back
+  // with neither. freshId gives the next piece of that kind the lowest free
+  // id, which is the deleted one's: solo laser-3, delete it, add a laser, and
+  // the new laser-3 came in soloed, everything else dark with no click.
+  useEffect(() => {
+    setPreview((p) => {
+      if (p.stageId !== stage.id) return p;
+      const ids = new Set(stage.items.map((i) => i.id));
+      const keep = (s: ReadonlySet<string>): ReadonlySet<string> => ([...s].every((id) => ids.has(id)) ? s : new Set([...s].filter((id) => ids.has(id))));
+      const solo = keep(p.solo), mute = keep(p.mute);
+      return solo === p.solo && mute === p.mute ? p : { ...p, solo, mute };
+    });
+  }, [stage.id, stage.items]);
   const hidden = useMemo(() => hiddenIds(stage.items, solo, mute), [stage.items, solo, mute]);
   const previewApi: Preview = { solo, mute, hidden, toggle: togglePreview };
   // Both stores can fail to save at once; one line saying so is enough.

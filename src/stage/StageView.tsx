@@ -10,6 +10,7 @@ import type { SectionId, ShowOutput, Stage, Toggles, ViewId } from './types';
 // ── Constants ─────────
 /** Phase 1 draws only. A hardware output is one more entry here (spec D10). */
 const NO_OUTPUTS: readonly ShowOutput[] = [];
+const NOTHING_HIDDEN: ReadonlySet<string> = new Set();
 const ZONE_INTERVAL_MS = 250;
 const ARROW_LOOK_PX = 12;
 const WAITING_COPY = 'Waiting for music. Play something in Audio Visualizer.';
@@ -46,7 +47,11 @@ export interface StageViewProps {
   rt: ShowRuntime;
   /** The window's one songs store: the loop replays its takes and saves the one a track change stops. */
   songs: SongsApi;
-  /** What solo and mute hide. Only the 3D view is told: the show loop and its outputs never see it. */
+  /**
+   * What solo and mute hide. Only the 3D view is told: the show loop and its
+   * outputs never see it. Output mode ignores it, and it applies again on the
+   * way out.
+   */
   hidden: ReadonlySet<string>;
 }
 
@@ -105,9 +110,11 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
   useEffect(() => {
     scene?.setView(view);
   }, [scene, view]);
+  // Output mode is the show on the projector. A solo left on in the builder
+  // dropped lights there, with no panel on screen to say why.
   useEffect(() => {
-    scene?.setHidden(hidden);
-  }, [scene, hidden]);
+    scene?.setHidden(output ? NOTHING_HIDDEN : hidden);
+  }, [scene, hidden, output]);
 
   // ── Output mode ─────────
   const toggleOutput = useCallback(() => {

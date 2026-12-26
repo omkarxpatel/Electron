@@ -64,7 +64,7 @@ export interface Painter {
   readonly hz: number[];
   /** The brightest strobe or blinder flash this frame, for the room flash. */
   flash: number;
-  /** Laser beams this frame, and how many dip under 3 m over a crowd area. */
+  /** Laser beams this frame, and how many dip under 3 m over a crowd area. A laser solo or mute hides still counts: these describe the show. */
   zIn: number;
   zAll: number;
   /** Fixture states drawn this frame, lit or dark: matched to their item and not hidden by solo or mute. */
@@ -174,7 +174,13 @@ export function createPainter(Ls: Layers, sp: Specials): Painter {
   }
 
   // ── Fixtures ─────────
-  function laser(it: StageItem, beams: BeamState[], stage: Stage): void {
+  /**
+   * `lit` false is a laser solo or mute hides: its beams are counted for the
+   * Safety line and not drawn. Hardware still fires it, and that line has to
+   * describe the room. Skipping the laser outright read "All 12 laser beams stay
+   * above 3 m" with a muted laser's 12 more sweeping the crowd.
+   */
+  function laser(it: StageItem, beams: BeamState[], stage: Stage, lit: boolean): void {
     const n = beams.length;
     let I0 = 0;
     for (let i = 0; i < n; i++) if (beams[i].dimmer > I0) I0 = beams[i].dimmer;
@@ -183,7 +189,7 @@ export function createPainter(Ls: Layers, sp: Specials): Painter {
     for (let i = 0; i < n; i++) {
       const bm = beams[i];
       beamWorld(it, 0, bm, ray);
-      const L = laserBeam(bm.color, bm.dimmer);
+      const L = lit ? laserBeam(bm.color, bm.dimmer) : rayLength(room, ray.origin, ray.dir);
       if (L) {
         P.zAll++;
         if (beamInZone(stage, ray.origin, ray.dir, L)) P.zIn++;
@@ -192,7 +198,7 @@ export function createPainter(Ls: Layers, sp: Specials): Painter {
       cg += bm.color.g;
       cb += bm.color.b;
     }
-    flare(it.x, it.y, it.z, cr / n, cg / n, cb / n, I0 * LASER_FLARE_GAIN);
+    if (lit) flare(it.x, it.y, it.z, cr / n, cg / n, cb / n, I0 * LASER_FLARE_GAIN);
   }
 
   function heads(it: StageItem, hs: (BeamState & { zoom: number })[]): void {
@@ -343,10 +349,11 @@ export function createPainter(Ls: Layers, sp: Specials): Painter {
           darkScreen.id = s.id;
           screens.paint(it, darkScreen, sx);
         }
+        if (s.kind === 'laser') laser(it, s.beams, stage, false);
         if (!SPECIAL_KINDS.has(s.kind)) continue;
       } else P.drawn++;
       switch (s.kind) {
-        case 'laser': laser(it, s.beams, stage); break;
+        case 'laser': laser(it, s.beams, stage, true); break;
         case 'heads': heads(it, s.heads); break;
         case 'tubes': tubes(it, s.tubes); break;
         case 'strobe': flashes(it, false, s.units); break;
