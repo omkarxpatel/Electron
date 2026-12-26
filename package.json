@@ -44,8 +44,7 @@
   "dependencies": {
     "js-yaml": "^4.3.2",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "three": "0.188.0"
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
@@ -56,6 +55,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8",
+    "three": "0.188.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.0",
     "vite-plugin-electron": "^0.28.8",
