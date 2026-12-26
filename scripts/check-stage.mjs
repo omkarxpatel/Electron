@@ -2652,7 +2652,8 @@ console.log('Song map and the AI bake');
     play(st, { fromMs: 6000, toMs: 7500, tS0: tS, offset, section: () => [breakAt - offset, 'break'] });
     const p = SM.songMapResult(st);
     check('songMap: paused time adds nothing',
-      p !== null && p.bpm === null && idsOf(p) === 'intro' && p.fromMs === 0 && p.toMs === 7500,
+      // Heard before and after the pause, end to end: one stretch, not two.
+      p !== null && p.bpm === null && idsOf(p) === 'intro' && p.fromMs === 0 && p.toMs === 7500 && isDeepStrictEqual(p.heard, [{ fromMs: 0, toMs: 7500 }]),
       p && `bpm ${p.bpm}, ${idsOf(p)}, heard ${p.fromMs}..${p.toMs}`);
   }
 
@@ -2672,14 +2673,48 @@ console.log('Song map and the AI bake');
       takes: [], activeTakeId: null, playedAt: 1,
     };
     const was = structuredClone(doc);
-    const m = SM.mergeSongMap(doc, { bpm: 124, beatPhaseMs: 180, sections: [{ tMs: 31000, id: 'drop' }, { tMs: 22000, id: 'build' }], fromMs: 15000, toMs: 35000 });
-    const k = SM.mergeSongMap(doc, { bpm: null, beatPhaseMs: null, sections: [{ tMs: 52000, id: 'drop' }], fromMs: 50000, toMs: 60000 });
+    const m = SM.mergeSongMap(doc, { bpm: 124, beatPhaseMs: 180, sections: [{ tMs: 31000, id: 'drop' }, { tMs: 22000, id: 'build' }], heard: [{ fromMs: 15000, toMs: 35000 }], fromMs: 15000, toMs: 35000 });
+    const k = SM.mergeSongMap(doc, { bpm: null, beatPhaseMs: null, sections: [{ tMs: 52000, id: 'drop' }], heard: [{ fromMs: 50000, toMs: 60000 }], fromMs: 50000, toMs: 60000 });
     const txt = (d) => d.sections.map((x) => `${x.id}@${x.tMs}`).join();
     check('songMap: merge replaces only the heard range',
       txt(m) === 'intro@0,groove@10000,build@22000,drop@31000,break@40000' && m.bpm === 124 && m.beatPhaseMs === 180
       && txt(k) === 'intro@0,groove@10000,build@20000,drop@30000,break@40000,drop@52000' && k.bpm === 120 && k.beatPhaseMs === 40
       && isDeepStrictEqual(doc, was) && m.takes === doc.takes,
       `${txt(m)} | ${txt(k)}`);
+  }
+
+  {
+    // Played whole once and saved. This time: 0-30 s, a seek to 150 s, and on
+    // to 180 s. Nothing between 30 and 150 s was heard, so what was saved
+    // there stays; one range from 0 to 180 s would have erased all of it.
+    const saved = {
+      v: 1, trackId: 'a', title: 'T', artist: 'A', durationMs: 200000, bpm: BPM, beatPhaseMs: PH,
+      sections: [{ tMs: 0, id: 'intro' }, { tMs: 40000, id: 'groove' }, { tMs: 90000, id: 'build' }, { tMs: 140000, id: 'drop' }],
+      takes: [], activeTakeId: null, playedAt: 1,
+    };
+    const st = SM.createSongMap('a');
+    const tS = play(st, { fromMs: 0, toMs: 30000, jumps: [TRACK(0)] });
+    const b30 = songs.trackBeat(30000, BPM, PH), b150 = songs.trackBeat(150000, BPM, PH);
+    const offset = Math.round(b30 - b150), bar = Math.floor((b150 + offset) / 4) * 4 - offset;
+    // After the seek the detector starts over at intro, then hears a break at beat 330 (about 159.9 s).
+    play(st, {
+      fromMs: 150000, toMs: 180000, tS0: tS, offset, jumps: [{ kind: 'seek', fromMs: 30000, toMs: 150000 }],
+      section: (tb) => (tb < 330 ? [bar, 'intro'] : [330, 'break']),
+    });
+    const r = SM.songMapResult(st);
+    const heard = r?.heard ?? [];
+    const m = r ? SM.mergeSongMap(saved, r) : saved;
+    const inHeard = (x) => heard.some((h) => x.tMs >= h.fromMs && x.tMs <= h.toMs);
+    const has = (tMs, id) => m.sections.some((x) => x.tMs === tMs && x.id === id);
+    const txt = (list) => list.map((x) => `${x.id}@${Math.round(x.tMs)}`).join();
+    check('songMap: a forward seek keeps saved sections in the skipped stretch',
+      r !== null && isDeepStrictEqual(heard, [{ fromMs: 0, toMs: 30000 }, { fromMs: 150000, toMs: 180000 }]) && r.fromMs === 0 && r.toMs === 180000
+      && has(40000, 'groove') && has(90000, 'build') && has(140000, 'drop') && !has(0, 'intro')
+      // The learner heard a section in each stretch, and inside them the merged doc has the learner's and nothing else.
+      && r.sections.some((x) => x.tMs < 30000) && r.sections.some((x) => x.tMs > 150000)
+      && isDeepStrictEqual(m.sections.filter(inHeard), r.sections)
+      && m.sections.every((x, k) => k === 0 || m.sections[k - 1].tMs <= x.tMs),
+      `heard ${heard.map((h) => `${h.fromMs}..${h.toMs}`).join(' + ') || 'none'}; merged ${txt(m.sections)}`);
   }
 
   // ── Bake ─────────

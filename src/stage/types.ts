@@ -303,13 +303,16 @@ export type SectionCuesFn = (type: SectionId, s: number, e: number, dropIndex: n
 /**
  * What one listen to a track taught (`songMap.songMapResult`). `bpm` and
  * `beatPhaseMs` are null until the clock has been locked long enough; the
- * sections are the boundaries heard, sorted, all inside `[fromMs, toMs]`,
- * the stretch of the track this listen covered and may overwrite.
+ * sections are the boundaries heard, sorted, each inside one of `heard`.
+ * `heard` is the stretches of the track actually played, sorted and apart:
+ * only those may overwrite what was saved, so a stretch a seek skipped keeps
+ * its saved sections. `fromMs` and `toMs` are their overall bounds.
  */
 export interface SongMapResult {
   bpm: number | null;
   beatPhaseMs: number | null;
   sections: { tMs: number; id: SectionId }[];
+  heard: { fromMs: number; toMs: number }[];
   fromMs: number;
   toMs: number;
 }

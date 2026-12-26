@@ -39,12 +39,12 @@ const gridMs = (beat: number, bpm: number, beatPhaseMs: number): number => beat 
  * silence broke what was heard, and the section the detector reports next is
  * where listening resumed, not a boundary; only a track heard from its start
  * (`fromStart`) records it. `heard`: inside one unbroken stretch of the track,
- * which began at `fromMs`.
+ * the last of `SongMapState.heard`.
  */
 export type SongMapAt =
   | { kind: 'waiting' }
   | { kind: 'gap'; fromStart: boolean }
-  | { kind: 'heard'; fromMs: number; section: SectionId };
+  | { kind: 'heard'; section: SectionId };
 
 export interface SongMapState {
   trackId: string;
@@ -60,15 +60,18 @@ export interface SongMapState {
   /** In the order heard. Those from `stretchStart` on belong to the stretch being heard now. */
   sections: { tMs: number; id: SectionId }[];
   stretchStart: number;
-  /** The span of track time heard: Infinity and -Infinity until something is. */
-  fromMs: number;
-  toMs: number;
+  /**
+   * Each unbroken stretch of track time heard, in the order heard; the last is
+   * the one playing while `at` is `heard`. Kept apart rather than as one span:
+   * a forward seek skips the stretch between, and merging must leave it alone.
+   */
+  heard: { fromMs: number; toMs: number }[];
 }
 
 export function createSongMap(trackId: string): SongMapState {
   return {
     trackId, at: { kind: 'waiting' }, lastTS: null, bpmFrames: new Map(), lockedS: 0, phaseX: 0, phaseY: 0,
-    sections: [], stretchStart: 0, fromMs: Infinity, toMs: -Infinity,
+    sections: [], stretchStart: 0, heard: [],
   };
 }
 
@@ -87,6 +90,14 @@ function forgetReheard(s: SongMapState, fromMs: number, toMs: number): void {
   }
   s.stretchStart -= s.sections.length - w;
   s.sections.length = w;
+}
+
+/** A boundary heard in the current stretch, which then covers it: one at the track's start sits a moment before the first frame. */
+function record(s: SongMapState, tMs: number, id: SectionId): void {
+  s.sections.push({ tMs, id });
+  const h = s.heard[s.heard.length - 1];
+  h.fromMs = Math.min(h.fromMs, tMs);
+  h.toMs = Math.max(h.toMs, tMs);
 }
 
 /**
@@ -112,8 +123,6 @@ export function stepSongMap(
     if (s.at.kind === 'heard') s.at = { kind: 'gap', fromStart: false };
     return;
   }
-  s.fromMs = Math.min(s.fromMs, i.trackMs);
-  s.toMs = Math.max(s.toMs, i.trackMs);
 
   const beatLenMs = MS_PER_MINUTE / i.bpm;
   if (i.locked) {
@@ -130,19 +139,18 @@ export function stepSongMap(
   let at = s.at;
   if (at.kind === 'gap') {
     s.stretchStart = s.sections.length;
-    let fromMs = i.trackMs;
-    if (at.fromStart) {
-      // The detector's first bar can begin a moment before the track does.
-      const tMs = Math.max(0, startMs);
-      s.sections.push({ tMs, id: i.section });
-      fromMs = Math.min(fromMs, tMs);
-    }
-    at = s.at = { kind: 'heard', fromMs, section: i.section };
+    s.heard.push({ fromMs: i.trackMs, toMs: i.trackMs });
+    // The detector's first bar can begin a moment before the track does.
+    if (at.fromStart) record(s, Math.max(0, startMs), i.section);
+    at = s.at = { kind: 'heard', section: i.section };
   } else if (at.kind === 'heard' && i.section !== at.section) {
-    s.sections.push({ tMs: startMs, id: i.section });
+    record(s, startMs, i.section);
     at.section = i.section;
   }
-  if (s.stretchStart > 0 && at.kind === 'heard') forgetReheard(s, at.fromMs, i.trackMs);
+  const h = s.heard[s.heard.length - 1];
+  h.fromMs = Math.min(h.fromMs, i.trackMs);
+  h.toMs = Math.max(h.toMs, i.trackMs);
+  if (s.stretchStart > 0) forgetReheard(s, h.fromMs, h.toMs);
 }
 
 /** The median of the locked frames' bpm (the two middle frames averaged). */
@@ -170,22 +178,28 @@ export function songMapResult(s: SongMapState): SongMapResult | null {
     beatPhaseMs = ((ph % beatLenMs) + beatLenMs) % beatLenMs;
   }
   const sections = s.sections.map((x) => ({ tMs: x.tMs, id: x.id })).sort((a, b) => a.tMs - b.tMs);
-  // A track heard from its start puts its first section a moment before the
-  // first frame heard; the range covers it, so a merge replaces the old one.
-  const n = sections.length;
-  return {
-    bpm, beatPhaseMs, sections,
-    fromMs: n > 0 ? Math.min(s.fromMs, sections[0].tMs) : s.fromMs,
-    toMs: n > 0 ? Math.max(s.toMs, sections[n - 1].tMs) : s.toMs,
-  };
+  // Stretches that touch or overlap are one: a pause resumes where it
+  // stopped, and a seek back plays over what was heard before it.
+  const heard = s.heard.map((h) => ({ fromMs: h.fromMs, toMs: h.toMs })).sort((a, b) => a.fromMs - b.fromMs);
+  let n = 0;
+  for (const h of heard) {
+    if (n > 0 && h.fromMs <= heard[n - 1].toMs) heard[n - 1].toMs = Math.max(heard[n - 1].toMs, h.toMs);
+    else heard[n++] = h;
+  }
+  heard.length = n;
+  // Anything learned was learned on a frame heard, so there is at least one stretch.
+  return { bpm, beatPhaseMs, sections, heard, fromMs: heard[0].fromMs, toMs: heard[n - 1].toMs };
 }
 
 /**
  * The doc with what a listen learned. Sections are replaced only inside the
- * range heard, so a listen that skipped half the song keeps the other half's.
+ * stretches heard. One span from the first to the last would reach across
+ * a forward seek: play 0-30 s, seek to 150 s, and every section saved
+ * between 30 and 150 s would be erased by a listen that never heard them.
  */
 export function mergeSongMap(doc: SongDoc, r: SongMapResult): SongDoc {
-  const sections = doc.sections.filter((x) => x.tMs < r.fromMs || x.tMs > r.toMs).concat(r.sections).sort((a, b) => a.tMs - b.tMs);
+  const heard = (tMs: number): boolean => r.heard.some((h) => tMs >= h.fromMs && tMs <= h.toMs);
+  const sections = doc.sections.filter((x) => !heard(x.tMs)).concat(r.sections).sort((a, b) => a.tMs - b.tMs);
   // Taken as a pair: a new bpm with an old phase is a grid that matches neither listen.
   const grid = r.bpm !== null && r.beatPhaseMs !== null;
   return { ...doc, bpm: grid ? r.bpm : doc.bpm, beatPhaseMs: grid ? r.beatPhaseMs : doc.beatPhaseMs, sections };
