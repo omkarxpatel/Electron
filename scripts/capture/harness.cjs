@@ -396,6 +396,9 @@ const STAGE_SECTIONS = ['Intro', 'Groove', 'Build', 'Drop', 'Breakdown'];
 // message. At 12 s the HUD showed the beat clock's default 120 and every other
 // assertion still passed, which read as a tempo that never arrived.
 const STAGE_SOAK_MS = 20000;
+// Well inside that warm-up: no tempo can exist yet, so the HUD must not show a
+// number. It used to show the beat clock's 120 default here as if measured.
+const STAGE_EARLY_MS = 5000;
 // The demo mix is 100 BPM (scripts/demos/preset.mjs). Measured 100.4; no
 // half/double reading appeared in 40 s, so the bound is not widened to octaves.
 const STAGE_EXPECT_BPM = 100;
@@ -509,12 +512,18 @@ async function runStageScene(scene) {
     await main.loadFile(path.join(stageDir, 'index.html'), { query: { cap } });
     if (!(await waitForApp(main))) throw new Error('app never became ready');
     await stageWin.loadFile(path.join(stageDir, 'stage.html'));
-    await sleep(STAGE_SOAK_MS);
-
-    const hud = await stageWin.webContents.executeJavaScript(`(() => {
+    const readHud = () => stageWin.webContents.executeJavaScript(`(() => {
       const h = document.querySelector('#hud');
       return { text: h ? h.innerText : null, b: h && h.querySelector('b') ? h.querySelector('b').textContent : null };
     })()`);
+    await sleep(STAGE_EARLY_MS);
+    const early = await readHud();
+    say(`[capture] ${scene.name}: HUD at ${STAGE_EARLY_MS / 1000} s, before any tempo: ${JSON.stringify((early && early.text || '').replace(/\s+/g, ' '))}`);
+    if (!early || early.text === null) throw new Error('stage HUD not found');
+    if (/\d+ BPM/.test(early.text)) throw new Error(`HUD shows a tempo before the detector can have one: ${JSON.stringify(early.text)}`);
+    await sleep(STAGE_SOAK_MS - STAGE_EARLY_MS);
+
+    const hud = await readHud();
     if (!hud || hud.text === null) throw new Error('stage HUD not found');
     if (/^Waiting for music/.test(hud.b || '')) throw new Error(`HUD still waiting: ${JSON.stringify(hud.text)}`);
     const bpm = /(\d+) BPM/.exec(hud.text);

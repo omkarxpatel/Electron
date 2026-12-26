@@ -27,13 +27,18 @@ const NO_SPECTRUM: number[] = [];
 
 export interface LiveShowState {
   section: SectionId | 'idle';
-  bpm: number;
+  /**
+   * Null until the feed has sent a tempo since the last track change. The
+   * beat clock runs at its 120 default before that, and the HUD showed it as
+   * if measured: for the detector's 14 s warm-up, on every track.
+   */
+  bpm: number | null;
   locked: boolean;
   track: { title: string; artist: string } | null;
   waiting: boolean;
 }
 
-const START: LiveShowState = { section: 'idle', bpm: 0, locked: false, track: null, waiting: true };
+const START: LiveShowState = { section: 'idle', bpm: null, locked: false, track: null, waiting: true };
 
 /**
  * Runs the show: the feed in, the pure show modules in the middle, the scene
@@ -59,7 +64,7 @@ export function useLiveShow(
   const hudRef = useRef<LiveShowState>(START);
   const live = useRef({
     section: 'idle' as SectionId | 'idle',
-    bpm: 0,
+    bpm: null as number | null,
     locked: false,
     title: '',
     artist: '',
@@ -81,6 +86,8 @@ export function useLiveShow(
     let features: Features = ZERO_FEATURES;
     let spectrum: number[] = NO_SPECTRUM;
     let feedBpm: number | null = null;
+    /** Whether a tempo has arrived since the last track change. */
+    let bpmHeard = false;
     let lastAudioMs = -Infinity;
     let quietSinceMs = -1;
     let trackId: string | null | undefined;
@@ -109,6 +116,7 @@ export function useLiveShow(
         features = m.features;
         spectrum = m.spectrum;
         feedBpm = m.bpm;
+        if (m.bpm !== null && m.bpm > 0) bpmHeard = true;
         lastAudioMs = now;
         if (m.features.level < QUIET_LEVEL) {
           if (quietSinceMs < 0) quietSinceMs = now;
@@ -121,6 +129,7 @@ export function useLiveShow(
         resetSections(sections);
         resetDirector(director);
         trackId = m.id;
+        bpmHeard = false;
       }
       key = m.key;
       album = m.palette;
@@ -194,7 +203,7 @@ export function useLiveShow(
 
       const L = live.current;
       L.section = section;
-      L.bpm = clk.bpm;
+      L.bpm = bpmHeard ? clk.bpm : null;
       L.locked = clk.locked;
       L.waiting = idle;
     };
@@ -212,7 +221,7 @@ export function useLiveShow(
     const hudTimer = window.setInterval(() => {
       const L = live.current;
       const prev = hudRef.current;
-      const bpm = Math.round(L.bpm);
+      const bpm = L.bpm === null ? null : Math.round(L.bpm);
       const track = L.hasTrack ? { title: L.title, artist: L.artist } : null;
       if (
         prev.section === L.section && prev.bpm === bpm && prev.locked === L.locked && prev.waiting === L.waiting &&

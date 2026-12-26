@@ -204,7 +204,7 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
               ) : (
                 <>
                   <b>{SECTION_NAMES[show.section]}</b>
-                  <span>{show.track ? `${show.track.title} · ` : ''}{show.bpm} BPM</span>
+                  <span>{show.track ? `${show.track.title} · ` : ''}{show.bpm ?? '—'} BPM</span>
                 </>
               )}
             </div>
