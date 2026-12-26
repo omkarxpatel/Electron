@@ -28,6 +28,20 @@ const TEMPO_SUPPRESS_MS = ONSET_HISTORY_SECONDS * 1000;
 /** What a bin reads when both channels are exactly silent (log10 of 0 is -Infinity). */
 const SILENT_DB = -200;
 
+// ── Stage open ─────────
+/**
+ * Whether a Stage port is live in this window. At a gig the Stage is full
+ * screen on a projector and the main window is covered, so it polls Spotify
+ * at its hidden rate, every 10 s. The Stage's song clock extrapolates between
+ * polls, so a pause, seek or skip made in Spotify reached it up to 10 s late:
+ * cues fired over silence, an old take played over the next song, and cues
+ * landed in the wrong place. useSpotify polls at the visible rate while this
+ * is true. A flag the port handlers set, not a timer: it costs what an
+ * uncovered main window costs, and only while the Stage is open.
+ */
+let feedOpen = false;
+export const stageFeedOpen = (): boolean => feedOpen;
+
 export interface StageFeedTrack {
   id: string | null;
   title: string;
@@ -191,6 +205,7 @@ export function useStageFeed(i: StageFeedInput): void {
       anchor = null;
       if (close) port?.close();
       port = null;
+      feedOpen = false;
       send.current.post = null;
       send.current.postPosition = null;
     };
@@ -201,6 +216,7 @@ export function useStageFeed(i: StageFeedInput): void {
       if (p === port) return;
       drop(true);
       port = p;
+      feedOpen = true;
       send.current.post = postTrack;
       send.current.postPosition = () => postPosition(true);
       postTrack();

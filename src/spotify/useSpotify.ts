@@ -12,6 +12,7 @@ import {
 import { clearIndex } from './playlistIndex';
 import { hasAppNext, queueAppNext, untilQueued } from '../state/appNext';
 import { useVisibility } from '../hooks/useVisibility';
+import { stageFeedOpen } from '../stage/useStageFeed';
 import type {
   SpotifyDevice,
   SpotifyPlaybackState,
@@ -1150,9 +1151,13 @@ export function useSpotify() {
       return progressRef.current.playing && !!playingId && hasAppNext(playingId);
     };
 
+    /* The Stage replays cues against a song clock this poll feeds, and at a
+     * gig the main window is covered by it. Hidden, an outside pause, seek or
+     * skip reached the Stage up to 10 s late. So while it is open the poll
+     * runs as if visible; a 429/503 backoff below still wins. */
     const schedule = () => {
       if (cancelled) return;
-      const base = isActive || appSongWaiting()
+      const base = isActive || appSongWaiting() || stageFeedOpen()
         ? POLL_INTERVAL_ACTIVE
         : Math.min(
             POLL_INTERVAL_HIDDEN,

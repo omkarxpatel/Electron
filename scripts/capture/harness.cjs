@@ -491,7 +491,9 @@ const STAGE_HOLD_MS = 1000;
 const STAGE_KEY_GAP_MS = 150;
 // #hrec follows the show's 4 Hz HUD tick, so it can trail R by 250 ms.
 const STAGE_HUD_WAIT_MS = 1500;
-const STAGE_REPLAY_LEAD_MS = 3000;
+// Ahead of the take's first event: the poll that reads the seek lands up to
+// one active poll (1.5 s) after it, and the replay should still have 3 s to show.
+const STAGE_REPLAY_LEAD_MS = 4500;
 const STAGE_REPLAY_WITHIN_MS = 6000;
 const STAGE_REPLAY_AFTER_MS = 1000;
 // padsReplay comes from the same 4 Hz tick, so `rep` can trail the song by
@@ -503,17 +505,25 @@ const STAGE_TICK_SLACK_MS = 350;
 // sets the longest beat, and with the tick it still ends inside the brief's 1 s.
 const STAGE_BEAT_MAX_MS = 60000 / (STAGE_EXPECT_BPM - STAGE_BPM_TOLERANCE);
 const STAGE_SAMPLE_MS = 50;
-// A HIDDEN main window polls Spotify every 10 s (POLL_INTERVAL_HIDDEN in
-// src/spotify/useSpotify.ts), and the song clock moves only when a poll lands.
-// One seek and a wait would land anywhere in those 10 s, with the take's span
-// already behind it. So the fixture is held at the seek target until the next
-// poll reads it, which is a seek made just before that poll.
-const STAGE_SEEK_HOLD_EVERY_MS = 50;
+// The song clock moves only when the main window's Spotify poll lands. This
+// main window is hidden, as it is at a gig with the Stage full screen on a
+// projector, and a hidden window used to poll every 10 s: an outside pause,
+// seek or skip reached the Stage up to 10 s late, with cues firing over
+// silence or an old take over the next song. This scene had to hold the
+// fixture at the seek target until that poll read it, which hid exactly
+// that. While a Stage port is open the main window now polls at its visible
+// rate (stageFeedOpen in src/stage/useStageFeed.ts), so ONE seek, made as a
+// person makes it, must show on the Stage's clock within this.
+const STAGE_SEEK_REACH_MS = 3000;
 const STAGE_POLL_WAIT_MS = 15000;
-// Held every 50 ms, the poll read 14-53 ms past the target. A poll that raced
-// the first seek reads the old position, about 8 s ahead, and would otherwise
-// fail much later as a pad that never lit.
+// The poll reads the seek plus however long the fixture has played since,
+// which is up to one active poll. A poll that raced the seek reads the old
+// position, about 9 s ahead, and would otherwise fail much later as a pad
+// that never lit.
 const STAGE_SEEK_READ_TOLERANCE_MS = 1000;
+// #htime floors to whole seconds and follows a 4 Hz HUD tick. Before the seek
+// lands it reads about 9 s from the target, so this tells the two apart.
+const STAGE_CLOCK_TOLERANCE_S = 2;
 const STAGE_EDIT_SHIFT_MS = 2000;
 const STAGE_EDIT_TOLERANCE_MS = 1;
 // Past the take's last event before the lane modes are measured: in Hands on
@@ -627,32 +637,54 @@ async function runStagePerform(scene, main, stageWin) {
   // ── Replay ──────────────────────────────────────────────────────────────
   const firstMs = Math.min(...take.events.map((e) => e.tMs));
   const seekMs = Math.max(0, Math.round(firstMs - STAGE_REPLAY_LEAD_MS));
-  const poll = await main.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+  // One seek, as a person makes it in Spotify, and the first poll after it.
+  const sentAt = Date.now();
+  const polled = main.webContents.executeJavaScript(`new Promise((resolve, reject) => {
     const f = window.fetch;
-    const seek = () => f('https://api.spotify.com/v1/me/player/seek?position_ms=${seekMs}', { method: 'PUT' });
-    let hold = 0;
-    const done = (v, err) => { clearInterval(hold); window.fetch = f; err ? reject(err) : resolve(v); };
+    const done = (v, err) => { window.fetch = f; err ? reject(err) : resolve(v); };
     const giveUp = setTimeout(() => done(null, new Error('no playback poll in ${STAGE_POLL_WAIT_MS} ms')), ${STAGE_POLL_WAIT_MS});
+    let seekAt = 0;
     window.fetch = async (input, init) => {
       const res = await f(input, init);
       const url = new URL(typeof input === 'string' ? input : input.url);
-      if (((init && init.method) || 'GET').toUpperCase() === 'GET' && url.pathname === '/v1/me/player') {
+      if (seekAt && ((init && init.method) || 'GET').toUpperCase() === 'GET' && url.pathname === '/v1/me/player') {
         clearTimeout(giveUp);
         const at = Date.now();
-        res.clone().json().then((j) => done({ at, progressMs: j.progress_ms, trackId: j.item && j.item.id }), (e) => done(null, e));
+        res.clone().json().then((j) => done({ seekAt, at, progressMs: j.progress_ms, trackId: j.item && j.item.id }), (e) => done(null, e));
       }
       return res;
     };
-    void seek();
-    hold = setInterval(seek, ${STAGE_SEEK_HOLD_EVERY_MS});
+    seekAt = Date.now();
+    f('https://api.spotify.com/v1/me/player/seek?position_ms=${seekMs}', { method: 'PUT' }).catch((e) => done(null, e));
   })`);
+  // Read on the Stage: its song clock showing the seek is what a person sees.
+  const clockAt = async () => {
+    const t = await js("(() => { const e = document.querySelector('#htime'); return e ? e.textContent : null; })()");
+    const m = /^(\d+):(\d\d) \//.exec(t || '');
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  };
+  let reachedAt = null, lastClockS = null;
+  while (Date.now() - sentAt <= STAGE_POLL_WAIT_MS) {
+    lastClockS = await clockAt();
+    const w = Date.now();
+    if (lastClockS !== null && Math.abs(lastClockS - (seekMs + (w - sentAt)) / 1000) <= STAGE_CLOCK_TOLERANCE_S) {
+      reachedAt = w;
+      break;
+    }
+    await sleep(STAGE_SAMPLE_MS);
+  }
+  const poll = await polled;
   if (poll.trackId !== trackId) throw new Error(`the poll after the seek read track ${q(poll.trackId)}, not ${q(trackId)}`);
-  if (!(Math.abs(poll.progressMs - seekMs) <= STAGE_SEEK_READ_TOLERANCE_MS)) {
-    throw new Error(`the poll after the seek read ${poll.progressMs} ms, not ${seekMs} ± ${STAGE_SEEK_READ_TOLERANCE_MS}: it raced the seek`);
+  const readAt = seekMs + (poll.at - poll.seekAt);
+  if (!(Math.abs(poll.progressMs - readAt) <= STAGE_SEEK_READ_TOLERANCE_MS)) {
+    throw new Error(`the poll after the seek read ${poll.progressMs} ms, not ${readAt} ± ${STAGE_SEEK_READ_TOLERANCE_MS}: it raced the seek`);
   }
   /** The fixture's position at a harness wall-clock time: it plays on from the poll. */
   const songAt = (w) => poll.progressMs + (w - poll.at);
-  say(`[capture] ${scene.name}: seek to ${seekMs} ms (first event ${Math.round(firstMs)}) read by the app's poll at ${poll.progressMs} ms`);
+  const reachMs = reachedAt === null ? null : reachedAt - poll.seekAt;
+  say(`[capture] ${scene.name}: one seek to ${seekMs} ms (first event ${Math.round(firstMs)}); the main window's poll read it ${poll.at - poll.seekAt} ms later at ${poll.progressMs} ms; the Stage's clock showed it ${reachMs === null ? 'never' : `${reachMs} ms`} after the seek (bound ${STAGE_SEEK_REACH_MS})`);
+  if (reachMs === null) throw new Error(`the Stage's clock never showed the seek to ${seekMs} ms in ${STAGE_POLL_WAIT_MS} ms (last read ${lastClockS} s)`);
+  if (reachMs > STAGE_SEEK_REACH_MS) throw new Error(`the seek reached the Stage ${reachMs} ms after it was made, over ${STAGE_SEEK_REACH_MS}: the hidden main window is polling at its hidden rate`);
 
   const padSel = `[data-pad=${q(headsOn.cue.padId)}]`;
   const endMs = headsOff.tMs + STAGE_REPLAY_AFTER_MS + STAGE_TICK_SLACK_MS;
