@@ -10,6 +10,8 @@ export interface BoundaryReset {
   keys: readonly string[];
   label: string;
   note: string;
+  /** Copy each key to `<key>.bak` before clearing it: for what someone built by hand, which a reset would otherwise destroy. */
+  backup?: boolean;
 }
 
 const APPEARANCE_RESET: BoundaryReset = {
@@ -83,7 +85,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; reset?: Boun
           </button>
           <button
             type="button"
-            onClick={() => resetAndReload(reset.keys)}
+            onClick={() => resetAndReload(reset.keys, reset.backup === true)}
             style={{
               padding: '10px 18px',
               background: 'transparent',
@@ -125,9 +127,16 @@ export class ErrorBoundary extends Component<{ children: ReactNode; reset?: Boun
  * cost a re-authentication — and this runs at the exact moment someone is
  * least able to judge the trade.
  */
-function resetAndReload(keys: readonly string[]): void {
+function resetAndReload(keys: readonly string[], backup: boolean): void {
   for (const key of keys) {
     try {
+      if (backup) {
+        // An absent key is skipped, so a second reset never replaces the
+        // first one's copy with nothing. A copy that cannot be written throws
+        // before the removal, leaving the original in place rather than lost.
+        const value = localStorage.getItem(key);
+        if (value !== null) localStorage.setItem(`${key}.bak`, value);
+      }
       localStorage.removeItem(key);
     } catch {
       // Private mode or a disk error. Nothing useful to do here — the reload

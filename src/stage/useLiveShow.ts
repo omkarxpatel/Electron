@@ -6,13 +6,16 @@ import {
   capFlash, createDirector, createFlashCap, createFlashGate, FIRE_WINDOW_S, LANES, resetDirector, resolveLanes, stepDirector,
 } from './director';
 import { computeFixtures, type FixtureInput } from './fixtures';
-import { createMixer, handbackBeat, resetMixer, stepMixer, type MixerInput } from './mixer';
-import { liveCues, pruneLive } from './perform';
+import { createMixer, handbackBeat, resetMixer, resolveTarget, SHOT_BEATS, stepMixer, type MixerInput } from './mixer';
+import { createLive, liveCues, pruneLive } from './perform';
 import { pickPalette } from './palette';
+import { recorderJump, stepReplay, type ReplayConfig } from './replay';
 import type { StageScene } from './scene';
-import type { ShowRuntime } from './showRuntime';
-import { noteTrackPosition, trackTimeAt, type TrackJump, type TrackTime } from './trackClock';
-import type { Features, FeedMessage, FixtureFrame, SectionId, ShowOutput, Stage, Toggles } from './types';
+import { stopRecording, type ShowRuntime } from './showRuntime';
+import { activeTake, SHOT_WINDOW_MS, takeMatches } from './songs';
+import type { SongsApi } from './songStore';
+import { noteTrackPosition, SEEK_THRESHOLD_MS, trackTimeAt, type TrackJump, type TrackTime } from './trackClock';
+import type { ActiveCue, Features, FeedMessage, FixtureFrame, SectionId, ShowOutput, SongDoc, Stage, Toggles } from './types';
 
 // ── Constants ─────────
 const MAX_FPS = 60;
@@ -30,6 +33,8 @@ const QUIET_LEVEL = 0.02;
 const HUD_INTERVAL_MS = 250;
 const ZERO_FEATURES: Features = { kick: 0, bass: 0, hats: 0, vocals: 0, level: 0 };
 const NO_SPECTRUM: number[] = [];
+/** The numbers replay.ts cannot import: it is import-free so check:stage can run it. */
+const REPLAY_CFG: ReplayConfig = { seekThresholdMs: SEEK_THRESHOLD_MS, shotWindowMs: SHOT_WINDOW_MS };
 
 export interface LiveShowState {
   section: SectionId | 'idle';
@@ -46,15 +51,28 @@ export interface LiveShowState {
   padsLive: readonly string[];
   /** Where the song is, refreshed with the 4 Hz HUD tick. Null until the feed has sent a position. */
   time: TrackTime | null;
+  /** A take is armed. */
+  recording: boolean;
+  /** The pads the song's take is playing now, from a span's start to its hand back. */
+  padsReplay: readonly string[];
+  /** The take replaying for this song, or null with none. */
+  take: { name: string } | null;
+  /** Why the song's active take is not playing: it was recorded against another length of the track. */
+  takeBlocked: 'version' | null;
+  /** The armed take has 4000 events and refuses more. */
+  takeFull: boolean;
 }
 
 const NO_PADS: readonly string[] = [];
-const START: LiveShowState = { section: 'idle', bpm: null, locked: false, track: null, waiting: true, padsLive: NO_PADS, time: null };
+const START: LiveShowState = {
+  section: 'idle', bpm: null, locked: false, track: null, waiting: true, padsLive: NO_PADS, time: null,
+  recording: false, padsReplay: NO_PADS, take: null, takeBlocked: null, takeFull: false,
+};
 
-/** The pad ids `rt` has lit at `beat`, for the HUD tick: 4 Hz, so the array is not a per-frame cost. */
-function padsLit(rt: ShowRuntime, beat: number): readonly string[] {
+/** The pad ids `cues` light at `beat`, for the HUD tick: 4 Hz, so the array is not a per-frame cost. */
+function padsLit(cues: readonly ActiveCue[], beat: number): readonly string[] {
   let out: string[] | null = null;
-  for (const c of liveCues(rt.live)) {
+  for (const c of cues) {
     if (c.padId === null || c.startBeat > beat || beat >= handbackBeat(c.endBeat)) continue;
     if (out === null) out = [];
     if (!out.includes(c.padId)) out.push(c.padId);
@@ -77,6 +95,7 @@ export function useLiveShow(
   toggles: Toggles,
   outputs: readonly ShowOutput[],
   rt: ShowRuntime,
+  songs: SongsApi,
 ): LiveShowState {
   // Read by the loop through refs so a slider drag or a toggle never restarts it.
   const stageRef = useRef(stage);
@@ -87,6 +106,8 @@ export function useLiveShow(
   outputsRef.current = outputs;
   const rtRef = useRef(rt);
   rtRef.current = rt;
+  const songsRef = useRef(songs);
+  songsRef.current = songs;
 
   const [hud, setHud] = useState<LiveShowState>(START);
   const hudRef = useRef<LiveShowState>(START);
@@ -121,6 +142,10 @@ export function useLiveShow(
     let trackId: string | null | undefined;
     let key: string | null = null;
     let album: string[] | null = null;
+    /** The last track message's id, title and artist: the position message carries only the id. */
+    let msgTrackId: string | null = null;
+    let msgTitle = '';
+    let msgArtist = '';
     let paletteDirty = true;
     let paletteStage: Stage | null = null;
     let palette = pickPalette({ key: null, album: null, stagePal: stageRef.current.pal });
@@ -176,6 +201,9 @@ export function useLiveShow(
       key = m.key;
       album = m.palette;
       paletteDirty = true;
+      msgTrackId = m.id;
+      msgTitle = m.title;
+      msgArtist = m.artist;
       scene.setTrackText(m.title, m.artist);
       live.current.title = m.title;
       live.current.artist = m.artist;
@@ -183,6 +211,31 @@ export function useLiveShow(
     };
     // The one consumer of the port in this window: a second would overwrite its onmessage.
     const offFeed = connectFeed(onMessage);
+
+    // ── Take state ─────────
+    /** The take's cues, apart from the pads' so the grid can tell played from replayed; pruned with the HUD tick. */
+    const takeLive = createLive();
+    /** Replayed spans still running, by span id, for their `end` to close. Shots never wait for one. */
+    const takeOpen = new Map<string, ActiveCue>();
+    /** Pads and take, refilled every frame for the mixer: one array, no allocation. */
+    const mixCues: ActiveCue[] = [];
+    // What `rt.take` was worked out from; it is worked out again only when one changes.
+    let takeDoc: SongDoc | null | undefined;
+    let takeDurMs = -1;
+    let takeHidden = false;
+    let takeBlocked: 'version' | null = null;
+
+    /** The playing track's meta, replaced only when the feed says something new about it, so no frame allocates one. */
+    const syncMeta = (R: ShowRuntime): void => {
+      const tr = R.track, id = tr.heard ? tr.trackId : null, m = R.meta;
+      if (id === null) {
+        R.meta = null;
+        return;
+      }
+      const title = msgTrackId === id ? msgTitle : '', artist = msgTrackId === id ? msgArtist : '';
+      if (m && m.trackId === id && m.durationMs === tr.durationMs && m.title === title && m.artist === artist) return;
+      R.meta = { trackId: id, title, artist, durationMs: tr.durationMs };
+    };
 
     // ── Frame ─────────
     let raf = 0;
@@ -241,12 +294,72 @@ export function useLiveShow(
         mixStageId = stg.id;
         resetMixer(mixer);
       }
+
+      // ── Record and replay ─────────
+      const songsApi = songsRef.current;
+      let newTrack = false;
+      for (let i = 0; i < frameJumps.length; i++) {
+        const j = frameJumps[i];
+        if (j.kind === 'seek') recorderJump(R.recorder, j);
+        else if (j.kind === 'track') {
+          // Before `meta` moves on: the take belongs to the track it was
+          // played over, and ends where that track was last seen.
+          stopRecording(R, songsApi, R.lastPositionMs);
+          newTrack = true;
+        }
+      }
+      syncMeta(R);
+      if (newTrack && R.meta) songsApi.touch(R.meta);
+      const pos = R.track.heard ? trackTimeAt(R.track, Date.now()) : null;
+      // Worked out before stepping, so a take saved by the jump above (repeat-one
+      // while recording) is passed on the same step as the jump that brought it.
+      const doc = R.meta ? songsApi.doc(R.meta.trackId) : null;
+      const durMs = pos?.durationMs ?? 0;
+      const hidden = R.recording && R.recorder.run.kind === 'armed' && R.recorder.run.mode === 'replace';
+      if (doc !== takeDoc || durMs !== takeDurMs || hidden !== takeHidden) {
+        takeDoc = doc;
+        takeDurMs = durMs;
+        takeHidden = hidden;
+        const active = doc ? activeTake(doc) : null;
+        // A take recorded against another length would replay out of time: a relinked id or a remaster.
+        takeBlocked = active && doc && !takeMatches(doc, durMs) ? 'version' : null;
+        R.take = active && !takeBlocked && !hidden ? active : null;
+      }
+      if (pos) {
+        const step = stepReplay(R.replay, R.take, pos, frameJumps, REPLAY_CFG);
+        // Ends first: a span ended and started again in one step (repeat-one) keeps running.
+        for (let i = 0; i < step.ends.length; i++) {
+          const c = takeOpen.get(step.ends[i]);
+          if (c === undefined) continue;
+          c.endBeat = clk.beat;
+          takeOpen.delete(step.ends[i]);
+        }
+        for (let i = 0; i < step.starts.length; i++) {
+          const x = step.starts[i];
+          // At the beat the span began, which a seek can put well behind now.
+          const startBeat = clk.beat - (pos.positionMs - x.startMs) * clk.bpm / 60000;
+          const c: ActiveCue = {
+            key: x.span, source: 'take', padId: x.cue.padId, lane: x.cue.target.lane,
+            itemIds: resolveTarget(stg, x.cue.target, LANES), look: x.cue.look, shot: x.shot, startBeat,
+            // A shot has no `off`: without its own end, one on a state lane would win Mix forever.
+            endBeat: x.shot ? startBeat + SHOT_BEATS : Infinity,
+          };
+          takeLive.cues.push(c);
+          if (!x.shot) takeOpen.set(x.span, c);
+        }
+        R.lastPositionMs = pos.positionMs;
+      }
+
       mIn.tS = tS;
       mIn.beat = clk.beat;
       mIn.bpm = clk.bpm;
       mIn.ai = ai;
-      // Read every frame: pruneLive replaces the array the last frame saw.
-      mIn.cues = liveCues(R.live);
+      // Read every frame: pruneLive replaces the arrays the last frame saw.
+      const lc = liveCues(R.live), tc = takeLive.cues;
+      mixCues.length = 0;
+      for (let i = 0; i < lc.length; i++) mixCues.push(lc[i]);
+      for (let i = 0; i < tc.length; i++) mixCues.push(tc[i]);
+      mIn.cues = mixCues;
       mIn.modes = R.modes;
       mIn.fullStrobe = T.fullStrobe;
       const mixed = stepMixer(mixer, mIn);
@@ -293,18 +406,27 @@ export function useLiveShow(
       // Here rather than in the frame: pruning builds a new array, and 4 Hz
       // keeps the list short enough without allocating sixty times a second.
       pruneLive(R.live, R.now.beat);
-      const padsLive = padsLit(R, R.now.beat);
+      pruneLive(takeLive, R.now.beat);
+      const padsLive = padsLit(liveCues(R.live), R.now.beat);
+      const padsReplay = padsLit(takeLive.cues, R.now.beat);
       const bpm = L.bpm === null ? null : Math.round(L.bpm);
       const track = L.hasTrack ? { title: L.title, artist: L.artist } : null;
       const time = trackTimeAt(R.track, Date.now());
+      const takeName = R.take?.name ?? null;
+      const takeFull = R.recording && R.recFull;
       // The HUD shows whole seconds, so only a change of second (or of play state) is a new state.
       if (
         prev.time?.trackId === time?.trackId && Math.floor((prev.time?.positionMs ?? -1) / 1000) === Math.floor((time?.positionMs ?? -1) / 1000) &&
         prev.time?.isPlaying === time?.isPlaying && prev.time?.durationMs === time?.durationMs &&
         prev.section === L.section && prev.bpm === bpm && prev.locked === L.locked && prev.waiting === L.waiting &&
-        prev.track?.title === track?.title && prev.track?.artist === track?.artist && samePads(prev.padsLive, padsLive)
+        prev.track?.title === track?.title && prev.track?.artist === track?.artist && samePads(prev.padsLive, padsLive) &&
+        prev.recording === R.recording && samePads(prev.padsReplay, padsReplay) && (prev.take?.name ?? null) === takeName &&
+        prev.takeBlocked === takeBlocked && prev.takeFull === takeFull
       ) return;
-      const next: LiveShowState = { section: L.section, bpm, locked: L.locked, track, waiting: L.waiting, padsLive, time };
+      const next: LiveShowState = {
+        section: L.section, bpm, locked: L.locked, track, waiting: L.waiting, padsLive, time,
+        recording: R.recording, padsReplay, take: takeName === null ? null : { name: takeName }, takeBlocked, takeFull,
+      };
       hudRef.current = next;
       setHud(next);
     }, HUD_INTERVAL_MS);

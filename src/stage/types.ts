@@ -249,6 +249,12 @@ export interface Take {
   createdAt: number;
 }
 
+/** A song's beat grid: `songs.trackBeat(tMs, bpm, beatPhaseMs)` is its beat at `tMs`. */
+export interface SongGrid {
+  bpm: number;
+  beatPhaseMs: number;
+}
+
 /** What the feed says about the playing track. */
 export interface SongMeta {
   trackId: string;

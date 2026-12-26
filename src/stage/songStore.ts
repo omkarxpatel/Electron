@@ -1,0 +1,207 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LANES } from './director';
+import { MAX_TAKES_PER_SONG, sanitizeSongs, SONGS_KEY, takeSource, touchSong } from './songs';
+import type { SongDoc, SongGrid, SongMeta, SongsStore, Take, TakeEvent } from './types';
+
+// ── Constants ─────────
+const SAVE_DEBOUNCE_MS = 500;
+const LANE_IDS = LANES.map((l) => l.id);
+const SAVE_FAILED = "Couldn't save: storage is full";
+/** Mirrors songs.ts's sanitize limit, so a rename is never cut shorter on the next load than it looks now. */
+const TAKE_NAME_MAX_CHARS = 40;
+
+// ── Types ─────────
+/**
+ * A load notice says the saved shows were cleared or cut, and must outlive
+ * the store being written back: every new track touches its song, so clearing
+ * it on any save would show it for half a second. Only a save of something
+ * the person did clears it. A save notice goes when a save works.
+ */
+type Notice = { kind: 'load' | 'save'; text: string };
+
+export interface SongsApi {
+  store: SongsStore;
+  notice: string | null;
+  /** Read from the latest store, not the last render: the frame loop asks right after saving a take. */
+  doc(trackId: string): SongDoc | null;
+  /** Creates the song's doc when missing, so a song with nothing recorded has somewhere to live, and marks it played. */
+  touch(meta: SongMeta): void;
+  /** The saved take becomes active; the song's grid is set if still null; past 10 takes the oldest inactive one goes. */
+  saveTake(meta: SongMeta, take: Take, grid: SongGrid): void;
+  /** Null is "None": the AI and the pads only. */
+  setActiveTake(trackId: string, takeId: string | null): void;
+  renameTake(trackId: string, takeId: string, name: string): void;
+  deleteTake(trackId: string, takeId: string): void;
+  /** Recomputes the take's source, so an edited AI take stops claiming to be the AI's. */
+  setEvents(trackId: string, takeId: string, events: TakeEvent[]): void;
+  forget(trackId: string): void;
+  /**
+   * Writes now. The recorder holds a take in memory until it stops, so a
+   * pagehide must stop it and save it BEFORE the write, whichever listener
+   * the browser happens to call first.
+   */
+  flush(): void;
+}
+
+// ── Helpers ─────────
+/** Whatever is stored, cleaned. Never throws: garbage reads as corrupt and gives an empty store, with a notice. */
+function load(): { store: SongsStore; notice: string | null } {
+  let text: string | null = null;
+  try {
+    text = localStorage.getItem(SONGS_KEY);
+  } catch {
+    /* no storage at all: an empty store, and the first save will say so */
+  }
+  let raw: unknown = null;
+  if (text !== null) {
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      // Unparseable text is handed on as a string, which sanitize reports as corrupt.
+      raw = text;
+    }
+  }
+  return sanitizeSongs(raw, LANE_IDS);
+}
+
+/** `fn` applied to one song, or the same store when the song is missing or `fn` changes nothing. */
+function withDoc(s: SongsStore, trackId: string, fn: (d: SongDoc) => SongDoc): SongsStore {
+  const old = Object.prototype.hasOwnProperty.call(s.songs, trackId) ? s.songs[trackId] : undefined;
+  if (!old) return s;
+  const doc = fn(old);
+  return doc === old ? s : { v: 1, songs: { ...s.songs, [trackId]: doc } };
+}
+
+/** The oldest takes that are not playing go first, as sanitize does on load. */
+function capTakes(takes: Take[], activeId: string | null): Take[] {
+  const out = [...takes];
+  while (out.length > MAX_TAKES_PER_SONG) {
+    let oldest = -1;
+    out.forEach((t, i) => {
+      if (t.id !== activeId && (oldest < 0 || t.createdAt < out[oldest].createdAt)) oldest = i;
+    });
+    out.splice(oldest, 1);
+  }
+  return out;
+}
+
+// ── Hook ─────────
+/** The songs store, one per Stage window: StageApp calls it once and hands it to the loop and the panels. */
+export function useSongs(): SongsApi {
+  const loaded = useRef<{ store: SongsStore; notice: string | null } | null>(null);
+  if (loaded.current === null) loaded.current = load();
+  const [store, setStore] = useState<SongsStore>(loaded.current.store);
+  const [notice, setNotice] = useState<Notice | null>(
+    loaded.current.notice ? { kind: 'load', text: loaded.current.notice } : null,
+  );
+  // Ahead of `store`: written the moment something changes, so `doc` and a
+  // flush on pagehide see a take saved in this same tick.
+  const storeRef = useRef<SongsStore>(loaded.current.store);
+
+  // ── Saving ─────────
+  const timer = useRef(0);
+  const dirty = useRef(false);
+  const byPerson = useRef(false);
+  const write = useCallback(() => {
+    timer.current = 0;
+    if (!dirty.current) return;
+    try {
+      localStorage.setItem(SONGS_KEY, JSON.stringify(storeRef.current));
+      dirty.current = false;
+      const clearLoad = byPerson.current;
+      byPerson.current = false;
+      setNotice((n) => (n?.kind === 'save' || (clearLoad && n?.kind === 'load') ? null : n));
+    } catch {
+      // Quota or a disabled store: the takes last until the window closes,
+      // and the person is told so. Still dirty, so pagehide tries once more.
+      setNotice({ kind: 'save', text: SAVE_FAILED });
+    }
+  }, []);
+  const flush = useCallback(() => {
+    if (timer.current) window.clearTimeout(timer.current);
+    write();
+  }, [write]);
+
+  useEffect(() => {
+    // A reload inside the debounce window must not lose the last take.
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, [flush]);
+
+  /** `byPersonEdit` is false only for touch, which every track change does by itself. */
+  const commit = useCallback((fn: (s: SongsStore) => SongsStore, byPersonEdit: boolean) => {
+    const next = fn(storeRef.current);
+    if (next === storeRef.current) return;
+    storeRef.current = next;
+    setStore(next);
+    dirty.current = true;
+    if (byPersonEdit) byPerson.current = true;
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(write, SAVE_DEBOUNCE_MS);
+  }, [write]);
+
+  // ── Songs ─────────
+  const doc = useCallback((trackId: string): SongDoc | null => {
+    const s = storeRef.current.songs;
+    return Object.prototype.hasOwnProperty.call(s, trackId) ? s[trackId] : null;
+  }, []);
+
+  const touch = useCallback((meta: SongMeta) => commit((s) => touchSong(s, meta, Date.now()), false), [commit]);
+
+  const saveTake = useCallback((meta: SongMeta, take: Take, grid: SongGrid) => {
+    commit((s) => withDoc(touchSong(s, meta, Date.now()), meta.trackId, (d) => ({
+      ...d,
+      bpm: d.bpm ?? grid.bpm,
+      beatPhaseMs: d.beatPhaseMs ?? grid.beatPhaseMs,
+      takes: capTakes([...d.takes, take], take.id),
+      activeTakeId: take.id,
+    })), true);
+  }, [commit]);
+
+  const setActiveTake = useCallback((trackId: string, takeId: string | null) => {
+    commit((s) => withDoc(s, trackId, (d) => (
+      d.activeTakeId === takeId || (takeId !== null && !d.takes.some((t) => t.id === takeId)) ? d : { ...d, activeTakeId: takeId }
+    )), true);
+  }, [commit]);
+
+  const renameTake = useCallback((trackId: string, takeId: string, name: string) => {
+    const n = name.slice(0, TAKE_NAME_MAX_CHARS);
+    commit((s) => withDoc(s, trackId, (d) => (
+      d.takes.some((t) => t.id === takeId && t.name !== n)
+        ? { ...d, takes: d.takes.map((t) => (t.id === takeId ? { ...t, name: n } : t)) } : d
+    )), true);
+  }, [commit]);
+
+  const deleteTake = useCallback((trackId: string, takeId: string) => {
+    commit((s) => withDoc(s, trackId, (d) => {
+      if (!d.takes.some((t) => t.id === takeId)) return d;
+      // Deleting the take that plays leaves None, not the next one: an older
+      // take starting by itself the next time the song comes back would be a surprise.
+      return { ...d, takes: d.takes.filter((t) => t.id !== takeId), activeTakeId: d.activeTakeId === takeId ? null : d.activeTakeId };
+    }), true);
+  }, [commit]);
+
+  const setEvents = useCallback((trackId: string, takeId: string, events: TakeEvent[]) => {
+    commit((s) => withDoc(s, trackId, (d) => (
+      d.takes.some((t) => t.id === takeId)
+        ? { ...d, takes: d.takes.map((t) => (t.id === takeId ? { ...t, events, source: takeSource(events) } : t)) } : d
+    )), true);
+  }, [commit]);
+
+  const forget = useCallback((trackId: string) => {
+    commit((s) => {
+      if (!Object.prototype.hasOwnProperty.call(s.songs, trackId)) return s;
+      const songs = { ...s.songs };
+      delete songs[trackId];
+      return { v: 1, songs };
+    }, true);
+  }, [commit]);
+
+  return {
+    store, notice: notice?.text ?? null,
+    doc, touch, saveTake, setActiveTake, renameTake, deleteTake, setEvents, forget, flush,
+  };
+}

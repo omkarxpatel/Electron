@@ -88,7 +88,8 @@ const withPads = (s: PerformStore, bank: number, fn: (pads: PadCue[]) => PadCue[
 const bankOf = (s: PerformStore, id: string): number => s.banks.findIndex((b) => b.pads.some((p) => p.id === id));
 
 // ── Hook ─────────
-export function usePerform(rt: ShowRuntime, stage: Stage): PerformApi {
+/** `onRecord` is what R does: start or stop a take. */
+export function usePerform(rt: ShowRuntime, stage: Stage, onRecord: () => void): PerformApi {
   const loaded = useRef<{ store: PerformStore; notice: string | null } | null>(null);
   if (loaded.current === null) loaded.current = load();
   const [store, setStore] = useState<PerformStore>(loaded.current.store);
@@ -107,6 +108,8 @@ export function usePerform(rt: ShowRuntime, stage: Stage): PerformApi {
   stageRef.current = stage;
   const bindingRef = useRef(bindingPadId);
   bindingRef.current = bindingPadId;
+  const onRecordRef = useRef(onRecord);
+  onRecordRef.current = onRecord;
 
   // The loop reads modes from the runtime, so a mode change needs no render of the show.
   useEffect(() => {
@@ -282,7 +285,13 @@ export function usePerform(rt: ShowRuntime, stage: Stage): PerformApi {
         return;
       }
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (blocksPadKeys(document.activeElement as HTMLElement | null) || isReservedKey(e.code)) return;
+      if (blocksPadKeys(document.activeElement as HTMLElement | null)) return;
+      // Ahead of the reserved filter, which R is in so no pad can take it from Record.
+      if (e.code === 'KeyR') {
+        onRecordRef.current();
+        return;
+      }
+      if (isReservedKey(e.code)) return;
       const pad = padsRef.current.find((p) => p.key === e.code);
       if (!pad) return;
       held.set(e.code, pad);

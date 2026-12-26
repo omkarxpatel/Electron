@@ -11,7 +11,9 @@ import './stage.css';
 const STAGE_RESET: BoundaryReset = {
   keys: [STORAGE_KEY],
   label: 'Reset stages & reload',
-  note: "Reset clears the stages you built and the saved view, and opens the built-in Festival stage. The main window's settings are left alone.",
+  note: "Reset clears the stages you built and the saved view, and opens the built-in Festival stage. A copy of your stages is kept. The main window's settings, your pads and your takes are left alone.",
+  // Stages are hours of someone's building; the copy lets them be recovered by hand.
+  backup: true,
 };
 
 // Same boundary as the main window and the notch: unwrapped, a throw anywhere

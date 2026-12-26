@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createStageScene, type StageScene } from './scene';
 import { audienceZones } from './fixtures';
-import { useLiveShow } from './useLiveShow';
+import { useLiveShow, type LiveShowState } from './useLiveShow';
 import type { ShowRuntime } from './showRuntime';
+import type { SongsApi } from './songStore';
 import type { SectionId, ShowOutput, Stage, Toggles, ViewId } from './types';
 
 // ── Constants ─────────
@@ -31,11 +32,19 @@ export interface StageViewProps {
   onView: (id: ViewId) => void;
   /**
    * The side panel. It is dropped in Output mode, which keeps only the canvas.
-   * `padsLive` is the HUD's list of lit pads, so the grid follows the show at 4 Hz.
+   * `show` is the HUD's state, so the pads and the record bar follow the show at 4 Hz.
    */
-  side?: (output: boolean, padsLive: readonly string[]) => ReactNode;
+  side?: (output: boolean, show: LiveShowState) => ReactNode;
   /** The window's one show runtime: the loop writes the beat into it, the pads read it. */
   rt: ShowRuntime;
+  /** The window's one songs store: the loop replays its takes and saves the one a track change stops. */
+  songs: SongsApi;
+}
+
+/** 83000 -> "1:23". Whole seconds, floored, as a player shows them. */
+function fmtClock(ms: number): string {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 /**
@@ -44,12 +53,6 @@ export interface StageViewProps {
  * it, typing a name with a B, X or F in the builder fired the blinder, blacked
  * out the rig or threw the window into Output mode.
  */
-/** 83000 -> "1:23". Whole seconds, floored, as a player shows them. */
-function fmtClock(ms: number): string {
-  const s = Math.floor(Math.max(0, ms) / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
-
 function isTextEntry(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -65,12 +68,12 @@ function zoneLine(stage: Stage, scene: StageScene): { text: string; ok: boolean 
   return { text: `All ${total} laser beams stay above 3 m over the crowd`, ok: true };
 }
 
-export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side, rt }: StageViewProps) {
+export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, onView, side, rt, songs }: StageViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = useState<StageScene | null>(null);
   const [output, setOutput] = useState(false);
   const [zone, setZone] = useState<{ text: string; ok: boolean } | null>(null);
-  const show = useLiveShow(scene, stage, toggles, NO_OUTPUTS, rt);
+  const show = useLiveShow(scene, stage, toggles, NO_OUTPUTS, rt, songs);
 
   // ── Scene ─────────
   useEffect(() => {
@@ -220,6 +223,8 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
                   {show.time && <span id="htime">{fmtClock(show.time.positionMs)} / {fmtClock(show.time.durationMs)}{show.time.isPlaying ? '' : ' · paused'}</span>}
                 </>
               )}
+              {/* Outside the waiting branch: a take stays armed through a quiet passage, and must still say so. */}
+              {show.recording && <b id="hrec">● Recording</b>}
             </div>
           )}
           {!output && zone && <div className={zone.ok ? 'hud z ok' : 'hud z'} id="hzone">{zone.text}</div>}
@@ -244,7 +249,7 @@ export function StageView({ stage, toggles, onToggles, onHaze, onHazeEnd, view, 
           <p className="hint">Drag the view to look around; double-click to reset it. Strobes are held to three flashes a second unless you turn on full speed. Hold B for the blinder, X for blackout, F for output. Pads fire from their keys unless you're typing in a field.</p>
         </div>
       </div>
-      {side?.(output, show.padsLive)}
+      {side?.(output, show)}
     </div>
   );
 }

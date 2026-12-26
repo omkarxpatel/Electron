@@ -509,3 +509,38 @@ h3.sub {
   margin: 2px 0 0;
   font-size: 13px;
 }
+
+/* ── Record and replay ───────── */
+#hrec {
+  color: #ff8a98;
+}
+
+.rec-bar {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rec-bar #rec {
+  min-width: 96px;
+  justify-content: center;
+}
+
+.rec-bar .hint {
+  margin-top: 6px;
+}
+
+.rec-bar .take-row {
+  margin-top: 12px;
+}
+
+/* The whole row: beside the Delete button, "None: the AI and your pads only" was cut off. */
+.rec-bar .take-row select {
+  flex-basis: 100%;
+}
+
+/* A ring in the pad's own colour, apart from the fill a live press gets, so a
+   pad the take is playing never reads as one your hands are holding. */
+.pad.rep {
+  box-shadow: 0 0 0 2px var(--pad);
+}

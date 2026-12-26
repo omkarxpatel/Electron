@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { keyLabel, PADS_PER_BANK } from '../perform';
 import type { PadCue, PadTrigger, Stage } from '../types';
 import { PadEditor } from './PadEditor';
@@ -12,9 +12,13 @@ export interface PerformPanelProps {
   stage: Stage;
   /** Pad ids lit right now, from the show's 4 Hz HUD tick. */
   padsLive: readonly string[];
+  /** Pad ids the song's take is playing now, from the same tick. */
+  padsReplay: readonly string[];
+  /** The record bar, above the banks: arm a take, then play. */
+  record?: ReactNode;
 }
 
-export function PerformPanel({ api, stage, padsLive }: PerformPanelProps) {
+export function PerformPanel({ api, stage, padsLive, padsReplay, record }: PerformPanelProps) {
   const { store, pads } = api;
   const [editing, setEditing] = useState(false);
   const [selId, setSelId] = useState<string | null>(null);
@@ -75,6 +79,7 @@ export function PerformPanel({ api, stage, padsLive }: PerformPanelProps) {
 
   return (
     <div id="pane-perform">
+      {record}
       <div className="seg banks" role="group" aria-label="Banks">
         {store.banks.map((b, i) => (
           <button key={i} className="btn" id={`bank-${i}`} aria-pressed={store.bank === i} aria-label={b.name} onClick={() => api.setBank(i)}>
@@ -89,7 +94,7 @@ export function PerformPanel({ api, stage, padsLive }: PerformPanelProps) {
           {pads.map((p) => (
             <button
               key={p.id}
-              className={editing && p.id === selId ? 'pad sel' : 'pad'}
+              className={'pad' + (editing && p.id === selId ? ' sel' : '') + (padsReplay.includes(p.id) ? ' rep' : '')}
               data-pad={p.id}
               aria-pressed={padsLive.includes(p.id)}
               style={{ '--pad': p.color } as React.CSSProperties}

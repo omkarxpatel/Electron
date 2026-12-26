@@ -1,11 +1,16 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BuildPanel } from './builder/BuildPanel';
 import { PerformPanel } from './perform/PerformPanel';
+import { RecordBar } from './perform/RecordBar';
 import { usePerform } from './perform/usePerform';
-import { createShowRuntime } from './showRuntime';
+import type { RecorderMode } from './replay';
+import { createShowRuntime, recordPadEdges, startRecording, stopRecording } from './showRuntime';
+import { useSongs } from './songStore';
 import { StageView } from './StageView';
 import { useStageStore } from './store';
+import { trackTimeAt } from './trackClock';
 import type { Toggles } from './types';
+import type { LiveShowState } from './useLiveShow';
 
 // Full-speed strobes lives here and nowhere else: it is never persisted, so a
 // reload is always back inside the 3-flashes-a-second cap (spec D8). Only the
@@ -21,15 +26,48 @@ export function StageApp() {
   // One per window, for its whole life: the loop and the pads share it, and a
   // second one would leave a held pad's cue where the loop no longer looks.
   const [rt] = useState(createShowRuntime);
+  // One per window too: the loop replays from it and the panels edit it, and
+  // two copies would each save over the other's takes.
+  const songs = useSongs();
+  const songsRef = useRef(songs);
+  songsRef.current = songs;
+  const [recMode, setRecMode] = useState<RecorderMode>('replace');
+  const recModeRef = useRef(recMode);
+  recModeRef.current = recMode;
+
+  // ── Recording ─────────
+  const toggleRecord = useCallback(() => {
+    const now = Date.now();
+    if (rt.recording) stopRecording(rt, songsRef.current, trackTimeAt(rt.track, now)?.positionMs ?? rt.lastPositionMs);
+    else startRecording(rt, songsRef.current, recModeRef.current, now);
+  }, [rt]);
+  useEffect(() => {
+    rt.onEdges = (edges) => recordPadEdges(rt, edges, Date.now());
+    // Closing or reloading mid-take keeps what was played: the take is stopped
+    // where the song is and saved, then written before the page goes.
+    const onHide = (): void => {
+      if (!rt.recording) return;
+      stopRecording(rt, songsRef.current, trackTimeAt(rt.track, Date.now())?.positionMs ?? rt.lastPositionMs);
+      songsRef.current.flush();
+    };
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      rt.onEdges = null;
+      window.removeEventListener('pagehide', onHide);
+    };
+  }, [rt]);
+
   // Up here, not in the Perform tab: pad keys play whichever tab is open, and in Output mode.
-  const perform = usePerform(rt, stage);
+  const perform = usePerform(rt, stage, toggleRecord);
   const [toggles, setToggles] = useState<Toggles>(INITIAL_TOGGLES);
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<Tab>('build');
   const onToggles = useCallback((patch: Partial<Toggles>) => setToggles((t) => ({ ...t, ...patch })), []);
   // Haze is the stage's own, so it is an ordinary stage edit (undoable, saved with your own stages).
   const onHaze = useCallback((haze: number) => edit((s) => (s.haze === haze ? s : { ...s, haze }), true), [edit]);
-  const side = (output: boolean, padsLive: readonly string[]) =>
+  // Both stores can fail to save at once; one line saying so is enough.
+  const notices = [...new Set([perform.notice, songs.notice].filter((n): n is string => n !== null))];
+  const side = (output: boolean, show: LiveShowState) =>
     output ? null : open ? (
       <aside className="side" aria-label="Build and perform">
         <div className="side-head">
@@ -40,11 +78,16 @@ export function StageApp() {
           </div>
           <button className="btn" aria-expanded onClick={() => setOpen(false)}>Hide</button>
         </div>
-        {perform.notice && <p className="notice" role="status">{perform.notice}</p>}
+        {notices.map((n) => <p key={n} className="notice" role="status">{n}</p>)}
         <div className="in" role="tabpanel" aria-labelledby={'tab-' + tab}>
           {tab === 'build'
             ? <BuildPanel api={api} view={api.store.view} />
-            : <PerformPanel api={perform} stage={stage} padsLive={padsLive} />}
+            : (
+              <PerformPanel
+                api={perform} stage={stage} padsLive={show.padsLive} padsReplay={show.padsReplay}
+                record={<RecordBar show={show} songs={songs} mode={recMode} onMode={setRecMode} onRecord={toggleRecord} />}
+              />
+            )}
         </div>
       </aside>
     ) : (
@@ -53,7 +96,7 @@ export function StageApp() {
   return (
     <StageView
       stage={stage} toggles={toggles} onToggles={onToggles} onHaze={onHaze} onHazeEnd={api.endEdit}
-      view={api.store.view} onView={api.setView} side={side} rt={rt}
+      view={api.store.view} onView={api.setView} side={side} rt={rt} songs={songs}
     />
   );
 }
