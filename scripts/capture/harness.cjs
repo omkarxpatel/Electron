@@ -480,8 +480,12 @@ async function runThrottleControl(scene) {
 
 const STAGE_SONGS_KEY = 'av.stage.songs.v1';
 // Saves are debounced 500 ms (D16). Read sooner and the store is the old one,
-// which reads as a take that was never saved.
+// which reads as a take that was never saved. This is only the floor: every
+// store change restarts the debounce, and the song map saves on its own while
+// a song plays, so a take can land later. Read once at 700 ms, a run reported
+// "0 takes" for a take that was there. After the floor the store is polled.
 const STAGE_SAVE_WAIT_MS = 700;
+const STAGE_SAVE_POLL_MS = 3000;
 const STAGE_HOLD_MS = 1000;
 // Between presses, so each edge lands at its own song time, as a person's do.
 const STAGE_KEY_GAP_MS = 150;
@@ -506,6 +510,10 @@ const STAGE_SAMPLE_MS = 50;
 // poll reads it, which is a seek made just before that poll.
 const STAGE_SEEK_HOLD_EVERY_MS = 50;
 const STAGE_POLL_WAIT_MS = 15000;
+// Held every 50 ms, the poll read 14-53 ms past the target. A poll that raced
+// the first seek reads the old position, about 8 s ahead, and would otherwise
+// fail much later as a pad that never lit.
+const STAGE_SEEK_READ_TOLERANCE_MS = 1000;
 const STAGE_EDIT_SHIFT_MS = 2000;
 const STAGE_EDIT_TOLERANCE_MS = 1;
 // Past the take's last event before the lane modes are measured: in Hands on
@@ -563,6 +571,24 @@ async function runStagePerform(scene, main, stageWin) {
     return doc.takes[0];
   };
   const brief = (evs) => evs.map((e) => `${laneOf(e)}:${e.kind}@${Math.round(e.tMs)}`).join(' ');
+  /** `check` run on the stored songs until it stops throwing; past the poll, its last reason is the error. */
+  let settledMs = 0;
+  const settled = async (check) => {
+    await sleep(STAGE_SAVE_WAIT_MS);
+    const t0 = Date.now();
+    for (;;) {
+      let why;
+      try {
+        const v = check(await readSongs());
+        settledMs = STAGE_SAVE_WAIT_MS + Date.now() - t0;
+        return v;
+      } catch (e) {
+        why = e.message;
+      }
+      if (Date.now() - t0 > STAGE_SAVE_POLL_MS) throw new Error(`${why} (still, ${STAGE_SAVE_WAIT_MS + STAGE_SAVE_POLL_MS} ms on)`);
+      await sleep(STAGE_SAMPLE_MS);
+    }
+  };
 
   // ── Record ──────────────────────────────────────────────────────────────
   // The fixture, read the way the app reads it: the id a take must be kept under.
@@ -581,11 +607,13 @@ async function runStagePerform(scene, main, stageWin) {
   await sleep(STAGE_KEY_GAP_MS);
   await press('KeyR', 'r');
   await waitFor('#hrec gone after the second R', async () => !(await shown('#hrec')()), STAGE_HUD_WAIT_MS);
-  await sleep(STAGE_SAVE_WAIT_MS);
-  const take = onlyTake(await readSongs(), trackId);
-  say(`[capture] ${scene.name}: recorded ${take.events.length} events on ${trackId}: ${brief(take.events)}`);
-  // A tap (on, off), a 1 s hold (on, off) and a shot.
-  if (take.events.length !== 5) throw new Error(`the take has ${take.events.length} events, not 5: ${brief(take.events)}`);
+  const take = await settled((store) => {
+    const t = onlyTake(store, trackId);
+    // A tap (on, off), a 1 s hold (on, off) and a shot.
+    if (t.events.length !== 5) throw new Error(`the take has ${t.events.length} events, not 5: ${brief(t.events)}`);
+    return t;
+  });
+  say(`[capture] ${scene.name}: recorded ${take.events.length} events on ${trackId}, stored within ${settledMs} ms: ${brief(take.events)}`);
   const find = (evs, lane, kind) => {
     const e = evs.find((x) => laneOf(x) === lane && x.kind === kind);
     if (!e) throw new Error(`no ${lane} ${kind} in the take: ${brief(evs)}`);
@@ -619,6 +647,9 @@ async function runStagePerform(scene, main, stageWin) {
     hold = setInterval(seek, ${STAGE_SEEK_HOLD_EVERY_MS});
   })`);
   if (poll.trackId !== trackId) throw new Error(`the poll after the seek read track ${q(poll.trackId)}, not ${q(trackId)}`);
+  if (!(Math.abs(poll.progressMs - seekMs) <= STAGE_SEEK_READ_TOLERANCE_MS)) {
+    throw new Error(`the poll after the seek read ${poll.progressMs} ms, not ${seekMs} ± ${STAGE_SEEK_READ_TOLERANCE_MS}: it raced the seek`);
+  }
   /** The fixture's position at a harness wall-clock time: it plays on from the poll. */
   const songAt = (w) => poll.progressMs + (w - poll.at);
   say(`[capture] ${scene.name}: seek to ${seekMs} ms (first event ${Math.round(firstMs)}) read by the app's poll at ${poll.progressMs} ms`);
@@ -686,17 +717,23 @@ async function runStagePerform(scene, main, stageWin) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${q(typed)});
     i.dispatchEvent(new Event('input', { bubbles: true }));
     i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
-    i.blur();
   })()`);
-  await sleep(STAGE_SAVE_WAIT_MS);
-  const edited = onlyTake(await readSongs(), trackId);
-  const movedOn = edited.events.find((e) => e.span === laserOn.span && e.kind === 'on');
-  if (!movedOn) throw new Error(`the lasers on is gone after the edit: ${brief(edited.events)}`);
-  const movedMs = movedOn.tMs - laserOn.tMs;
-  say(`[capture] ${scene.name}: #ev-start ${was} -> ${typed}; stored lasers on ${Math.round(laserOn.tMs)} -> ${Math.round(movedOn.tMs)} (moved ${movedMs.toFixed(1)} ms)`);
-  if (!(Math.abs(movedMs - STAGE_EDIT_SHIFT_MS) <= STAGE_EDIT_TOLERANCE_MS)) {
-    throw new Error(`the stored lasers on moved ${movedMs} ms, not ${STAGE_EDIT_SHIFT_MS} ± ${STAGE_EDIT_TOLERANCE_MS}`);
-  }
+  // Still focused: the field's blur commits a draft too (TimeField's onBlur),
+  // so blurring before the store moved would pass with Enter broken, and
+  // Enter is the contract ("Press Enter to move it").
+  const { edited, movedOn } = await settled((store) => {
+    const t = onlyTake(store, trackId);
+    const on = t.events.find((e) => e.span === laserOn.span && e.kind === 'on');
+    if (!on) throw new Error(`the lasers on is gone after the edit: ${brief(t.events)}`);
+    const moved = on.tMs - laserOn.tMs;
+    if (!(Math.abs(moved - STAGE_EDIT_SHIFT_MS) <= STAGE_EDIT_TOLERANCE_MS)) {
+      throw new Error(`the stored lasers on moved ${moved} ms after Enter, not ${STAGE_EDIT_SHIFT_MS} ± ${STAGE_EDIT_TOLERANCE_MS}`);
+    }
+    return { edited: t, movedOn: on };
+  });
+  say(`[capture] ${scene.name}: #ev-start ${was} -> ${typed}, Enter; stored lasers on ${Math.round(laserOn.tMs)} -> ${Math.round(movedOn.tMs)} (moved ${(movedOn.tMs - laserOn.tMs).toFixed(1)} ms, stored within ${settledMs} ms)`);
+  // Out of the field now, or T (which a focused text field keeps) cannot close the dock.
+  await js("document.querySelector('#ev-start').blur()");
   const dockShot = await shoot(stageWin, `${scene.name}-dock`, scene.scale);
 
   // ── Lane modes ──────────────────────────────────────────────────────────
