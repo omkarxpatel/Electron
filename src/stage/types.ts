@@ -131,7 +131,6 @@ export interface Toggles {
   blinder: boolean;
   blackout: boolean;
   safety: boolean;
-  haze: number;
   fullStrobe: boolean;
 }
 

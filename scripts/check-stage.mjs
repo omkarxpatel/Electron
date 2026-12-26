@@ -628,7 +628,7 @@ console.log('Fixture frame');
 const { computeFixtures, beamWorld, rayLength, beamInZone, audienceZones, PIXELS_PER_TUBE } = fixtures;
 const { CUE_DEFAULTS } = director;
 const NEON = palette.PALS.neon.c;
-const TOGGLES = { freeze: false, blinder: false, blackout: false, safety: false, haze: 0.7, fullStrobe: false };
+const TOGGLES = { freeze: false, blinder: false, blackout: false, safety: false, fullStrobe: false };
 const FEAT = { kick: 0.8, bass: 0.6, hats: 0.4, vocals: 0.3, level: 0.7 };
 const FIXTURE_KINDS = new Set(['laser', 'heads', 'tubes', 'strobe', 'blinder', 'screen', 'co2', 'flame', 'spark']);
 

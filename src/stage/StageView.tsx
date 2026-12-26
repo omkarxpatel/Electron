@@ -1,0 +1,192 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createStageScene, type StageScene } from './scene';
+import { audienceZones } from './fixtures';
+import { useLiveShow } from './useLiveShow';
+import type { SectionId, ShowOutput, Stage, Toggles, ViewId } from './types';
+
+// ── Constants ─────────
+/** Phase 1 draws only. A hardware output is one more entry here (spec D10). */
+const NO_OUTPUTS: readonly ShowOutput[] = [];
+const ZONE_INTERVAL_MS = 250;
+const ARROW_LOOK_PX = 12;
+const WAITING_COPY = 'Waiting for music. Play something in Audio Visualizer.';
+/** The mockup's section names (SECT, L441). */
+const SECTION_NAMES: Record<SectionId | 'idle', string> = {
+  idle: 'Idle', intro: 'Intro', groove: 'Groove', build: 'Build', drop: 'Drop', break: 'Breakdown',
+};
+
+export interface StageViewProps {
+  stage: Stage;
+  toggles: Toggles;
+  onToggles: (patch: Partial<Toggles>) => void;
+  onHaze: (haze: number) => void;
+}
+
+function zoneLine(stage: Stage, scene: StageScene): { text: string; ok: boolean } {
+  const { inZone, total } = scene.safety();
+  if (audienceZones(stage).length === 0) return { text: 'This stage has no crowd area to protect', ok: true };
+  if (total === 0) return { text: 'No lasers are on right now', ok: true };
+  if (inZone > 0) return { text: `${inZone} of ${total} laser beams dip below 3 m over the crowd`, ok: false };
+  return { text: `All ${total} laser beams stay above 3 m over the crowd`, ok: true };
+}
+
+export function StageView({ stage, toggles, onToggles, onHaze }: StageViewProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [scene, setScene] = useState<StageScene | null>(null);
+  const [view, setViewId] = useState<ViewId>('floor');
+  const [output, setOutput] = useState(false);
+  const [zone, setZone] = useState<{ text: string; ok: boolean } | null>(null);
+  const show = useLiveShow(scene, stage, toggles, NO_OUTPUTS);
+
+  // ── Scene ─────────
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const s = createStageScene(canvas);
+    setScene(s);
+    const fit = (): void => s.resize(canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio);
+    const ro = new ResizeObserver(fit);
+    ro.observe(canvas);
+    return () => {
+      ro.disconnect();
+      setScene(null);
+      s.dispose();
+    };
+  }, []);
+
+  const setView = useCallback((id: ViewId) => {
+    setViewId(id);
+    scene?.setView(id);
+  }, [scene]);
+
+  // ── Output mode ─────────
+  const toggleOutput = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void document.documentElement.requestFullscreen().catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    // The mode is whatever the browser says, so Esc (which it handles) and the button cannot disagree.
+    const sync = (): void => setOutput(document.fullscreenElement !== null);
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+
+  // ── Held keys ─────────
+  // Blinder and Blackout are held, as a light desk's flash buttons are: a latched
+  // Blackout left on by accident reads as a crashed show.
+  useEffect(() => {
+    const onKey = (down: boolean) => (e: KeyboardEvent): void => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      const k = e.key.toLowerCase();
+      if (k === 'b') onToggles({ blinder: down });
+      else if (k === 'x') onToggles({ blackout: down });
+      else if (k === 'f' && down) toggleOutput();
+    };
+    const kd = onKey(true), ku = onKey(false);
+    // A key released while the window was not focused never sends its keyup.
+    const release = (): void => onToggles({ blinder: false, blackout: false });
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('keydown', kd);
+      window.removeEventListener('keyup', ku);
+      window.removeEventListener('blur', release);
+    };
+  }, [onToggles, toggleOutput]);
+
+  // ── Safety zone line ─────────
+  useEffect(() => {
+    if (!scene || !toggles.safety) {
+      setZone(null);
+      return;
+    }
+    const tick = (): void => {
+      const z = zoneLine(stage, scene);
+      setZone((p) => (p && p.text === z.text && p.ok === z.ok ? p : z));
+    };
+    tick();
+    const t = window.setInterval(tick, ZONE_INTERVAL_MS);
+    return () => window.clearInterval(t);
+  }, [scene, stage, toggles.safety]);
+
+  // ── Looking around ─────────
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>): void => {
+    drag.current = { x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>): void => {
+    const d = drag.current;
+    if (!d || !scene) return;
+    scene.look(e.clientX - d.x, e.clientY - d.y);
+    d.x = e.clientX;
+    d.y = e.clientY;
+  };
+  const onCanvasKey = (e: React.KeyboardEvent<HTMLCanvasElement>): void => {
+    const d: Record<string, [number, number]> = {
+      ArrowLeft: [-ARROW_LOOK_PX, 0], ArrowRight: [ARROW_LOOK_PX, 0], ArrowUp: [0, -ARROW_LOOK_PX], ArrowDown: [0, ARROW_LOOK_PX],
+    };
+    const v = d[e.key];
+    if (!v || !scene) return;
+    e.preventDefault();
+    scene.look(v[0], v[1]);
+  };
+
+  const held = (key: 'blinder' | 'blackout') => ({
+    onPointerDown: () => onToggles({ [key]: true }),
+    onPointerUp: () => onToggles({ [key]: false }),
+    onPointerLeave: () => onToggles({ [key]: false }),
+    onPointerCancel: () => onToggles({ [key]: false }),
+  });
+
+  return (
+    <div className={output ? 'stage-app output' : 'stage-app'}>
+      <div className="stage-view">
+        <canvas
+          ref={canvasRef}
+          tabIndex={0}
+          aria-label="3D view of the stage. Drag, or use the arrow keys, to look around."
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={() => { drag.current = null; }}
+          onPointerCancel={() => { drag.current = null; }}
+          onDoubleClick={() => scene?.resetLook()}
+          onKeyDown={onCanvasKey}
+        />
+        {!output && (
+          <div className="hud" id="hud">
+            {show.waiting ? (
+              <b>{WAITING_COPY}</b>
+            ) : (
+              <>
+                <b>{SECTION_NAMES[show.section]}</b>
+                <span>{show.track ? `${show.track.title} · ` : ''}{show.bpm} BPM</span>
+              </>
+            )}
+          </div>
+        )}
+        {!output && zone && <div className={zone.ok ? 'hud z ok' : 'hud z'} id="hzone">{zone.text}</div>}
+      </div>
+      <div className="chrome">
+        <div className="bar">
+          <div className="seg" role="group" aria-label="Where you watch from">
+            {(scene?.views() ?? []).map((v) => (
+              <button key={v.id} className="btn" aria-pressed={v.id === view} onClick={() => setView(v.id)}>{v.name}</button>
+            ))}
+          </div>
+          <button className="btn out" onClick={toggleOutput}>Output</button>
+        </div>
+        <div className="bar toggles">
+          <button className="btn" aria-pressed={toggles.freeze} onClick={() => onToggles({ freeze: !toggles.freeze })}>Freeze movement</button>
+          <button className="btn" aria-pressed={toggles.blinder} {...held('blinder')}>Blinder</button>
+          <button className="btn" aria-pressed={toggles.blackout} {...held('blackout')}>Blackout (hold)</button>
+          <button className="btn w" aria-pressed={toggles.safety} onClick={() => onToggles({ safety: !toggles.safety })}>Safety zone</button>
+          <label className="rng">Haze <input type="range" min="0" max="1" step="0.01" value={stage.haze} onChange={(e) => onHaze(+e.target.value)} /></label>
+          <label className="chk"><input type="checkbox" checked={toggles.fullStrobe} onChange={(e) => onToggles({ fullStrobe: e.target.checked })} /> Full-speed strobes</label>
+        </div>
+        <p className="hint">Drag the view to look around; double-click to reset it. Strobes are held to three flashes a second unless you turn on full speed. Hold B for the blinder, X for blackout, F for output.</p>
+      </div>
+    </div>
+  );
+}

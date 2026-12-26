@@ -22,6 +22,7 @@ import type { LiveMeasurement } from './components/DjPanel';
 import { useTrackMemory } from './state/trackMemory';
 import { useOvernightLearner } from './dj/useOvernightLearner';
 import { useAudioEngine } from './audio/useAudioEngine';
+import { useStageFeed } from './stage/useStageFeed';
 import {
   STEMS_CLOSED,
   isStemsOpen,
@@ -630,6 +631,22 @@ function AppContent() {
     basePalette,
   );
   const effectivePalette = albumPalette ?? basePalette;
+  const heardItem = heard.playback?.item ?? null;
+  useStageFeed({
+    visualAnalyserL,
+    visualAnalyserR,
+    onsetTapRef,
+    aiStatusRef,
+    track: heard.playback
+      ? {
+          id: heardItem?.id ?? null,
+          title: heardItem?.name ?? '',
+          artist: heardItem?.artists.map((a) => a.name).join(', ') ?? '',
+          isPlaying: heard.playback.is_playing,
+        }
+      : null,
+    albumPalette,
+  });
   const { accent, themeStyle } = useMemo(() => {
     const accentColor = effectivePalette.glowColor;
     const accentBright = effectivePalette.stops[0]?.color ?? accentColor;

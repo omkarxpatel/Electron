@@ -1,5 +1,13 @@
 :root {
   color-scheme: dark;
+  --bg: #0a0c10;
+  --p2: #181d26;
+  --line: #262d39;
+  --ink: #e9eef4;
+  --mute: #9ba7b7;
+  --acc: #67d4e4;
+  --accInk: #05232a;
+  --warn: #ff5a6e;
 }
 
 html,
@@ -7,30 +15,158 @@ body,
 #root {
   margin: 0;
   height: 100%;
-  background: #05070b;
-  color: #e5e7eb;
-  font-family: -apple-system, BlinkMacSystemFont, 'Inter', system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
 
 .stage-app {
   height: 100%;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
 }
 
-.stage-app h1 {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+.stage-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #000;
 }
 
-.stage-app p {
-  margin: 0;
+.stage-view canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.stage-view canvas:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--acc);
+}
+
+.hud {
+  position: absolute;
+  left: 10px;
+  top: 10px;
   font-size: 13px;
-  opacity: 0.6;
-  font-variant-numeric: tabular-nums;
+  color: #e4ebf2;
+  background: rgba(4, 6, 9, 0.66);
+  padding: 6px 10px;
+  border-radius: 8px;
+  pointer-events: none;
+  display: flex;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  max-width: calc(100% - 20px);
+}
+
+.hud.z {
+  left: auto;
+  right: 10px;
+  top: auto;
+  bottom: 10px;
+  color: #ffd3d9;
+  background: rgba(70, 8, 20, 0.78);
+}
+
+.hud.z.ok {
+  color: #cdf6fb;
+  background: rgba(6, 40, 46, 0.8);
+}
+
+.chrome {
+  padding: 0 12px 10px;
+}
+
+/* Output mode keeps the canvas and nothing else. */
+.output .chrome {
+  display: none;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  align-items: center;
+}
+
+.seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.out {
+  margin-left: auto;
+}
+
+.btn {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--p2);
+  color: var(--ink);
+  font: 500 15px/1.1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  user-select: none;
+}
+
+.btn:hover {
+  border-color: #3b4555;
+}
+
+.btn[aria-pressed='true'] {
+  background: var(--acc);
+  color: var(--accInk);
+  border-color: var(--acc);
+}
+
+.btn.w[aria-pressed='true'] {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #2a0007;
+}
+
+.btn:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+.rng {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--mute);
+  font-size: 15px;
+}
+
+.chk {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 15px;
+}
+
+.chk input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--acc);
+  margin: 0;
+}
+
+.hint {
+  color: var(--mute);
+  font-size: 14px;
+  margin: 10px 0 0;
 }

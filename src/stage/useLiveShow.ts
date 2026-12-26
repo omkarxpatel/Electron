@@ -1,0 +1,234 @@
+import { useEffect, useRef, useState } from 'react';
+import { connectFeed } from './feedClient';
+import { createBeatClock, stepBeatClock } from './beatClock';
+import { createSectionState, resetSections, stepSections } from './sections';
+import { createDirector, resetDirector, stepDirector } from './director';
+import { computeFixtures, type FixtureInput } from './fixtures';
+import { pickPalette } from './palette';
+import type { StageScene } from './scene';
+import type { Features, FeedMessage, FixtureFrame, SectionId, ShowOutput, Stage, Toggles } from './types';
+
+// ── Constants ─────────
+const MAX_FPS = 60;
+/**
+ * A 120 Hz display calls rAF twice per 60 Hz frame. The threshold sits under
+ * one frame so a 60 Hz display's jitter never costs it a frame, and over
+ * half of a 120 Hz one so it is halved.
+ */
+const MIN_FRAME_MS = 1000 / MAX_FPS - 2;
+/** A frame after a stall (a hidden window) must not move the show by the whole stall. */
+const MAX_DT_S = 0.1;
+const NO_FRAME_IDLE_MS = 1000;
+const QUIET_IDLE_MS = 2000;
+const QUIET_LEVEL = 0.02;
+const HUD_INTERVAL_MS = 250;
+const ZERO_FEATURES: Features = { kick: 0, bass: 0, hats: 0, vocals: 0, level: 0 };
+const NO_SPECTRUM: number[] = [];
+
+export interface LiveShowState {
+  section: SectionId | 'idle';
+  bpm: number;
+  locked: boolean;
+  track: { title: string; artist: string } | null;
+  waiting: boolean;
+}
+
+const START: LiveShowState = { section: 'idle', bpm: 0, locked: false, track: null, waiting: true };
+
+/**
+ * Runs the show: the feed in, the pure show modules in the middle, the scene
+ * and every output on the way out. The `outputs` loop at the end of each frame
+ * is the seam a DMX or laser output plugs into (spec D10); each gets the same
+ * frame the preview just drew.
+ */
+export function useLiveShow(
+  scene: StageScene | null,
+  stage: Stage,
+  toggles: Toggles,
+  outputs: readonly ShowOutput[],
+): LiveShowState {
+  // Read by the loop through refs so a slider drag or a toggle never restarts it.
+  const stageRef = useRef(stage);
+  stageRef.current = stage;
+  const togglesRef = useRef(toggles);
+  togglesRef.current = toggles;
+  const outputsRef = useRef(outputs);
+  outputsRef.current = outputs;
+
+  const [hud, setHud] = useState<LiveShowState>(START);
+  const hudRef = useRef<LiveShowState>(START);
+  const live = useRef({
+    section: 'idle' as SectionId | 'idle',
+    bpm: 0,
+    locked: false,
+    title: '',
+    artist: '',
+    hasTrack: false,
+    waiting: true,
+  });
+
+  // The scene's structure follows the stage, but not its haze: the slider
+  // edits `stage.haze` by making a new stage object with the same items, and
+  // rebuilding the rig 60 times a second while it drags would be the cost.
+  useEffect(() => {
+    scene?.setStage(stage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene, stage.id, stage.items, stage.room]);
+
+  useEffect(() => {
+    if (!scene) return;
+    // ── Feed state ─────────
+    let features: Features = ZERO_FEATURES;
+    let spectrum: number[] = NO_SPECTRUM;
+    let feedBpm: number | null = null;
+    let lastAudioMs = -Infinity;
+    let quietSinceMs = -1;
+    let trackId: string | null | undefined;
+    let key: string | null = null;
+    let album: string[] | null = null;
+    let paletteDirty = true;
+    let paletteStage: Stage | null = null;
+    let palette = pickPalette({ key: null, album: null, stagePal: stageRef.current.pal });
+
+    // ── Show state ─────────
+    const clock = createBeatClock();
+    const sections = createSectionState();
+    const director = createDirector();
+    const dIn = { beat: 0, bpm: 120, section: 'idle' as SectionId | 'idle', startBeat: 0, dropIndex: 0, fullStrobe: false };
+    // One frame, refilled every time: Freeze reads its own previous beat from it.
+    let frame: FixtureFrame | undefined;
+    const fIn: FixtureInput = {
+      tS: 0, beat: 0, bpm: 120, features: ZERO_FEATURES,
+      lanes: null as unknown as FixtureInput['lanes'], palette, toggles: togglesRef.current,
+    };
+    const view = { features: ZERO_FEATURES, spectrum: NO_SPECTRUM, palette, toggles: togglesRef.current };
+
+    const onMessage = (m: FeedMessage): void => {
+      const now = performance.now();
+      if (m.kind === 'audio') {
+        features = m.features;
+        spectrum = m.spectrum;
+        feedBpm = m.bpm;
+        lastAudioMs = now;
+        if (m.features.level < QUIET_LEVEL) {
+          if (quietSinceMs < 0) quietSinceMs = now;
+        } else quietSinceMs = -1;
+        return;
+      }
+      if (trackId !== m.id) {
+        // Old cues and the CO2 cooldown are in the old track's beats; kept,
+        // they would outrank the new section's cues and block its first drop.
+        resetSections(sections);
+        resetDirector(director);
+        trackId = m.id;
+      }
+      key = m.key;
+      album = m.palette;
+      paletteDirty = true;
+      scene.setTrackText(m.title, m.artist);
+      live.current.title = m.title;
+      live.current.artist = m.artist;
+      live.current.hasTrack = m.title !== '' || m.artist !== '';
+    };
+    // The one consumer of the port in this window: a second would overwrite its onmessage.
+    const offFeed = connectFeed(onMessage);
+
+    // ── Frame ─────────
+    let raf = 0;
+    let lastFrameMs = -Infinity;
+    let prevMs = 0;
+    const frameFn = (nowMs: number): void => {
+      raf = 0;
+      // A hidden page throttles rAF to nothing; the visibility listener restarts the loop.
+      if (document.visibilityState !== 'visible') return;
+      raf = requestAnimationFrame(frameFn);
+      if (nowMs - lastFrameMs < MIN_FRAME_MS) return;
+      const dtS = lastFrameMs === -Infinity ? 0 : Math.min(MAX_DT_S, (nowMs - prevMs) / 1000);
+      lastFrameMs = prevMs = nowMs;
+
+      const stg = stageRef.current;
+      const T = togglesRef.current;
+      const tS = nowMs / 1000;
+      const sinceAudio = performance.now() - lastAudioMs;
+      const idle = sinceAudio > NO_FRAME_IDLE_MS || (quietSinceMs >= 0 && performance.now() - quietSinceMs > QUIET_IDLE_MS);
+
+      if (paletteDirty || paletteStage !== stg) {
+        paletteDirty = false;
+        paletteStage = stg;
+        palette = pickPalette({ key, album, stagePal: stg.pal });
+      }
+      const F = idle ? ZERO_FEATURES : features;
+      const clk = stepBeatClock(clock, tS, F.kick, idle ? null : feedBpm);
+      let section: SectionId | 'idle' = 'idle';
+      dIn.startBeat = 0;
+      dIn.dropIndex = 0;
+      if (!idle) {
+        const sec = stepSections(sections, tS, clk.beat, F);
+        section = sec.section;
+        dIn.startBeat = sec.startBeat;
+        dIn.dropIndex = sec.dropIndex;
+      }
+      dIn.beat = clk.beat;
+      dIn.bpm = clk.bpm;
+      dIn.section = section;
+      dIn.fullStrobe = T.fullStrobe;
+      const lanes = stepDirector(director, dIn);
+
+      fIn.tS = tS;
+      fIn.beat = clk.beat;
+      fIn.bpm = clk.bpm;
+      fIn.features = F;
+      fIn.lanes = lanes;
+      fIn.palette = palette;
+      fIn.toggles = T;
+      frame = computeFixtures(stg, fIn, frame);
+
+      view.features = F;
+      view.spectrum = idle ? NO_SPECTRUM : spectrum;
+      view.palette = palette;
+      view.toggles = T;
+      scene.render(frame, view, dtS);
+      const outs = outputsRef.current;
+      for (let i = 0; i < outs.length; i++) outs[i].send(frame, stg);
+
+      const L = live.current;
+      L.section = section;
+      L.bpm = clk.bpm;
+      L.locked = clk.locked;
+      L.waiting = idle;
+    };
+    const start = (): void => {
+      if (raf === 0 && document.visibilityState === 'visible') {
+        lastFrameMs = -Infinity;
+        raf = requestAnimationFrame(frameFn);
+      }
+    };
+    document.addEventListener('visibilitychange', start);
+    start();
+
+    // The HUD state is published at 4 Hz: a number that changes 60 times a
+    // second is unreadable, and re-rendering React that often costs frames.
+    const hudTimer = window.setInterval(() => {
+      const L = live.current;
+      const prev = hudRef.current;
+      const bpm = Math.round(L.bpm);
+      const track = L.hasTrack ? { title: L.title, artist: L.artist } : null;
+      if (
+        prev.section === L.section && prev.bpm === bpm && prev.locked === L.locked && prev.waiting === L.waiting &&
+        prev.track?.title === track?.title && prev.track?.artist === track?.artist
+      ) return;
+      const next: LiveShowState = { section: L.section, bpm, locked: L.locked, track, waiting: L.waiting };
+      hudRef.current = next;
+      setHud(next);
+    }, HUD_INTERVAL_MS);
+
+    return () => {
+      offFeed();
+      document.removeEventListener('visibilitychange', start);
+      if (raf !== 0) cancelAnimationFrame(raf);
+      window.clearInterval(hudTimer);
+    };
+  }, [scene]);
+
+  return hud;
+}
