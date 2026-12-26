@@ -471,6 +471,292 @@ async function runThrottleControl(scene) {
   }
 }
 
+// ── Perform, record, replay and edit, end to end ──────────────────────────
+// The pure modules each have check:stage cases; this is the one place the
+// whole path runs in the real two-window setup: keys into the Stage, a take
+// into localStorage, the song clock carrying a seek from the main window's
+// Spotify poll back into replay, and an edit in the timeline landing in the
+// stored take. Each joint between them has failed silently somewhere before.
+
+const STAGE_SONGS_KEY = 'av.stage.songs.v1';
+// Saves are debounced 500 ms (D16). Read sooner and the store is the old one,
+// which reads as a take that was never saved.
+const STAGE_SAVE_WAIT_MS = 700;
+const STAGE_HOLD_MS = 1000;
+// Between presses, so each edge lands at its own song time, as a person's do.
+const STAGE_KEY_GAP_MS = 150;
+// #hrec follows the show's 4 Hz HUD tick, so it can trail R by 250 ms.
+const STAGE_HUD_WAIT_MS = 1500;
+const STAGE_REPLAY_LEAD_MS = 3000;
+const STAGE_REPLAY_WITHIN_MS = 6000;
+const STAGE_REPLAY_AFTER_MS = 1000;
+// padsReplay comes from the same 4 Hz tick, so `rep` can trail the song by
+// up to 250 ms, plus a read's round trip.
+const STAGE_TICK_SLACK_MS = 350;
+// A pad reads as playing until its cue hands the lane back, on the next whole
+// beat after its off (useLiveShow's padsLit, handbackBeat). Measured: rep held
+// 580 ms past a hold's off at 100 BPM. The slowest tempo the HUD check passes
+// sets the longest beat, and with the tick it still ends inside the brief's 1 s.
+const STAGE_BEAT_MAX_MS = 60000 / (STAGE_EXPECT_BPM - STAGE_BPM_TOLERANCE);
+const STAGE_SAMPLE_MS = 50;
+// A HIDDEN main window polls Spotify every 10 s (POLL_INTERVAL_HIDDEN in
+// src/spotify/useSpotify.ts), and the song clock moves only when a poll lands.
+// One seek and a wait would land anywhere in those 10 s, with the take's span
+// already behind it. So the fixture is held at the seek target until the next
+// poll reads it, which is a seek made just before that poll.
+const STAGE_SEEK_HOLD_EVERY_MS = 50;
+const STAGE_POLL_WAIT_MS = 15000;
+const STAGE_EDIT_SHIFT_MS = 2000;
+const STAGE_EDIT_TOLERANCE_MS = 1;
+// Past the take's last event before the lane modes are measured: in Hands on
+// a take still lights its lanes, and a lit laser is not the darkness tested.
+const STAGE_PAST_TAKE_MS = 500;
+const STAGE_PAST_TAKE_WAIT_MS = 15000;
+// Ruling R62: the deck lip is set dressing, not a lane, so it stays
+// audio-reactive in Hands on and only Blackout darkens it. Hands on is held
+// to Blackout's luminance plus this, not to a flat 0.02.
+const STAGE_HANDSON_OVER_BLACKOUT = 0.005;
+const STAGE_FADE_MS = 1500;
+const STAGE_LUM_SAMPLES = 5;
+const STAGE_LUM_EVERY_MS = 150;
+
+const pad2 = (n, w) => String(n).padStart(w, '0');
+/** src/stage/takeEdit.ts's formatClock: what #ev-start shows and reads back. */
+const fmtTakeClock = (ms) => {
+  const t = Math.max(0, Math.round(ms));
+  return `${pad2(Math.floor(t / 60000), 2)}:${pad2(Math.floor(t / 1000) % 60, 2)}.${pad2(t % 1000, 3)}`;
+};
+const laneOf = (e) => (e.cue && e.cue.target ? e.cue.target.lane : null);
+
+async function runStagePerform(scene, main, stageWin) {
+  const js = (code) => stageWin.webContents.executeJavaScript(code);
+  const q = JSON.stringify;
+  // The windows are unfocusable, so OS input is not an option; these are the
+  // events the page's own listeners read.
+  const key = (type, code, k) => js(`window.dispatchEvent(new KeyboardEvent(${q(type)}, { code: ${q(code)}, key: ${q(k)} }))`);
+  const press = async (code, k) => { await key('keydown', code, k); await key('keyup', code, k); };
+  const click = async (sel) => {
+    const ok = await js(`(() => { const e = document.querySelector(${q(sel)}); if (!e) return false; e.click(); return true; })()`);
+    if (!ok) throw new Error(`${sel} not found in the stage window`);
+  };
+  const waitFor = async (what, read, timeoutMs) => {
+    const t0 = Date.now();
+    for (;;) {
+      const v = await read();
+      if (v) return v;
+      if (Date.now() - t0 > timeoutMs) throw new Error(`${what} not seen within ${timeoutMs} ms`);
+      await sleep(STAGE_SAMPLE_MS);
+    }
+  };
+  const shown = (sel) => () => js(`!!document.querySelector(${q(sel)})`);
+  const readSongs = async () => {
+    const t = await js(`localStorage.getItem(${q(STAGE_SONGS_KEY)})`);
+    return t === null ? null : JSON.parse(t);
+  };
+  /** The only take of the only song, or a reason it is not that. */
+  const onlyTake = (store, trackId) => {
+    const ids = store && store.songs ? Object.keys(store.songs) : [];
+    if (ids.length !== 1) throw new Error(`${STAGE_SONGS_KEY} holds ${ids.length} songs, not 1: ${q(ids)}`);
+    if (ids[0] !== trackId) throw new Error(`the song is keyed ${q(ids[0])}, not the playing track ${q(trackId)}`);
+    const doc = store.songs[trackId];
+    if (doc.takes.length !== 1) throw new Error(`the song has ${doc.takes.length} takes, not 1`);
+    return doc.takes[0];
+  };
+  const brief = (evs) => evs.map((e) => `${laneOf(e)}:${e.kind}@${Math.round(e.tMs)}`).join(' ');
+
+  // ── Record ──────────────────────────────────────────────────────────────
+  // The fixture, read the way the app reads it: the id a take must be kept under.
+  const trackId = await main.webContents.executeJavaScript(
+    "fetch('https://api.spotify.com/v1/me/player').then((r) => r.json()).then((j) => j.item.id)");
+  await click('#tab-perform');
+  await press('KeyR', 'r');
+  await waitFor('#hrec after R', shown('#hrec'), STAGE_HUD_WAIT_MS);
+  await press('Digit1', '1');
+  await sleep(STAGE_KEY_GAP_MS);
+  await key('keydown', 'KeyQ', 'q');
+  await sleep(STAGE_HOLD_MS);
+  await key('keyup', 'KeyQ', 'q');
+  await sleep(STAGE_KEY_GAP_MS);
+  await press('KeyA', 'a');
+  await sleep(STAGE_KEY_GAP_MS);
+  await press('KeyR', 'r');
+  await waitFor('#hrec gone after the second R', async () => !(await shown('#hrec')()), STAGE_HUD_WAIT_MS);
+  await sleep(STAGE_SAVE_WAIT_MS);
+  const take = onlyTake(await readSongs(), trackId);
+  say(`[capture] ${scene.name}: recorded ${take.events.length} events on ${trackId}: ${brief(take.events)}`);
+  // A tap (on, off), a 1 s hold (on, off) and a shot.
+  if (take.events.length !== 5) throw new Error(`the take has ${take.events.length} events, not 5: ${brief(take.events)}`);
+  const find = (evs, lane, kind) => {
+    const e = evs.find((x) => laneOf(x) === lane && x.kind === kind);
+    if (!e) throw new Error(`no ${lane} ${kind} in the take: ${brief(evs)}`);
+    return e;
+  };
+  const headsOn = find(take.events, 'beams', 'on'), headsOff = find(take.events, 'beams', 'off');
+  find(take.events, 'strobes', 'shot');
+  const laserOn = find(take.events, 'lasers', 'on'), laserOff = find(take.events, 'lasers', 'off');
+  if (headsOn.span !== headsOff.span || laserOn.span !== laserOff.span) throw new Error('an on and its off do not share a span');
+
+  // ── Replay ──────────────────────────────────────────────────────────────
+  const firstMs = Math.min(...take.events.map((e) => e.tMs));
+  const seekMs = Math.max(0, Math.round(firstMs - STAGE_REPLAY_LEAD_MS));
+  const poll = await main.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+    const f = window.fetch;
+    const seek = () => f('https://api.spotify.com/v1/me/player/seek?position_ms=${seekMs}', { method: 'PUT' });
+    let hold = 0;
+    const done = (v, err) => { clearInterval(hold); window.fetch = f; err ? reject(err) : resolve(v); };
+    const giveUp = setTimeout(() => done(null, new Error('no playback poll in ${STAGE_POLL_WAIT_MS} ms')), ${STAGE_POLL_WAIT_MS});
+    window.fetch = async (input, init) => {
+      const res = await f(input, init);
+      const url = new URL(typeof input === 'string' ? input : input.url);
+      if (((init && init.method) || 'GET').toUpperCase() === 'GET' && url.pathname === '/v1/me/player') {
+        clearTimeout(giveUp);
+        const at = Date.now();
+        res.clone().json().then((j) => done({ at, progressMs: j.progress_ms, trackId: j.item && j.item.id }), (e) => done(null, e));
+      }
+      return res;
+    };
+    void seek();
+    hold = setInterval(seek, ${STAGE_SEEK_HOLD_EVERY_MS});
+  })`);
+  if (poll.trackId !== trackId) throw new Error(`the poll after the seek read track ${q(poll.trackId)}, not ${q(trackId)}`);
+  /** The fixture's position at a harness wall-clock time: it plays on from the poll. */
+  const songAt = (w) => poll.progressMs + (w - poll.at);
+  say(`[capture] ${scene.name}: seek to ${seekMs} ms (first event ${Math.round(firstMs)}) read by the app's poll at ${poll.progressMs} ms`);
+
+  const padSel = `[data-pad=${q(headsOn.cue.padId)}]`;
+  const endMs = headsOff.tMs + STAGE_REPLAY_AFTER_MS + STAGE_TICK_SLACK_MS;
+  const samples = [];
+  for (;;) {
+    const rep = await js(`(() => { const p = document.querySelector(${q(padSel)}); return p ? p.classList.contains('rep') : null; })()`);
+    const w = Date.now();
+    if (rep === null) throw new Error(`${padSel} (Heads ballyhoo) is not in the Perform tab`);
+    samples.push({ ms: songAt(w), afterMs: w - poll.at, rep });
+    if (songAt(w) > endMs || w - poll.at > STAGE_POLL_WAIT_MS) break;
+    await sleep(STAGE_SAMPLE_MS);
+  }
+  const lit = samples.filter((s) => s.rep);
+  const span = `${Math.round(headsOn.tMs)}-${Math.round(headsOff.tMs)} ms`;
+  say(`[capture] ${scene.name}: Heads ballyhoo span ${span}; rep seen ${lit.length ? `${Math.round(lit[0].ms)}-${Math.round(lit[lit.length - 1].ms)} ms, first ${(lit[0].afterMs / 1000).toFixed(2)} s after the seek landed` : 'never'}`);
+  if (!lit.length) throw new Error(`Heads ballyhoo never showed rep during its replayed span ${span}`);
+  if (lit[0].afterMs > STAGE_REPLAY_WITHIN_MS) throw new Error(`rep first showed ${lit[0].afterMs} ms after the seek, over ${STAGE_REPLAY_WITHIN_MS}`);
+  // In time, not just at some point: a replay running a beat early or late
+  // still lights the pad, and only the song time it lit at tells them apart.
+  const outside = lit.filter((s) => s.ms < headsOn.tMs - STAGE_SAMPLE_MS
+    || s.ms > headsOff.tMs + STAGE_BEAT_MAX_MS + STAGE_TICK_SLACK_MS);
+  if (outside.length) throw new Error(`rep shown outside the span ${span} at ${outside.map((s) => Math.round(s.ms)).join(', ')} ms`);
+  const after = samples.filter((s) => s.ms >= headsOff.tMs + STAGE_REPLAY_AFTER_MS);
+  if (!after.length) throw new Error('no sample 1 s after the span: the loop stopped early');
+  if (after.some((s) => s.rep)) throw new Error(`rep still shown ${STAGE_REPLAY_AFTER_MS} ms after the span ${span}`);
+
+  // ── Edit ────────────────────────────────────────────────────────────────
+  await press('KeyT', 't');
+  await waitFor('the timeline dock after T', () => js(
+    "(() => { const c = document.querySelector('#tl'); return !!c && Number(c.dataset.pxPerMs) > 0; })()"), STAGE_HUD_WAIT_MS);
+  // One task: the playhead pages the view on its own frames, so the view the
+  // click is aimed with must be the view it lands on.
+  const aim = await js(`(() => {
+    const c = document.querySelector('#tl');
+    const li = [...document.querySelectorAll('[data-lane-mode]')].map((e) => e.dataset.laneMode).indexOf('lasers');
+    // Scrolled to the block: the dock opens on the playhead, which is past it.
+    c.dispatchEvent(new WheelEvent('wheel', {
+      deltaX: (${laserOn.tMs - 1000} - Number(c.dataset.ms0)) * Number(c.dataset.pxPerMs), bubbles: true, cancelable: true,
+    }));
+    const d = c.dataset, ms0 = Number(d.ms0), ppm = Number(d.pxPerMs), labelW = Number(d.labelW);
+    const x = labelW + (${(laserOn.tMs + laserOff.tMs) / 2} - ms0) * ppm;
+    const y = Number(d.lanesY) + li * Number(d.rowH) + Number(d.rowH) / 2;
+    const r = c.getBoundingClientRect();
+    if (li < 0 || x < labelW || x > r.width) return { li, x, y, ok: false };
+    // pointerId 1 is the mouse, which Chromium always counts as active, so the
+    // dock's setPointerCapture accepts it.
+    const o = { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: r.left + x, clientY: r.top + y };
+    c.dispatchEvent(new PointerEvent('pointerdown', { ...o, buttons: 1 }));
+    c.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0 }));
+    return { li, x, y, ok: true };
+  })()`);
+  if (!aim.ok) throw new Error(`the lasers block is not on the timeline: ${q(aim)}`);
+  await waitFor('#ev-start after clicking the lasers block', shown('#ev-start'), STAGE_HUD_WAIT_MS);
+  const was = await js("document.querySelector('#ev-start').value");
+  if (was !== fmtTakeClock(laserOn.tMs)) throw new Error(`#ev-start reads ${q(was)}, not the lasers block's ${fmtTakeClock(laserOn.tMs)}`);
+  const typed = fmtTakeClock(laserOn.tMs + STAGE_EDIT_SHIFT_MS);
+  // The native setter: React skips an input event whose value it set itself,
+  // so assigning .value would leave the field's draft untouched.
+  await js(`(() => {
+    const i = document.querySelector('#ev-start');
+    i.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${q(typed)});
+    i.dispatchEvent(new Event('input', { bubbles: true }));
+    i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+    i.blur();
+  })()`);
+  await sleep(STAGE_SAVE_WAIT_MS);
+  const edited = onlyTake(await readSongs(), trackId);
+  const movedOn = edited.events.find((e) => e.span === laserOn.span && e.kind === 'on');
+  if (!movedOn) throw new Error(`the lasers on is gone after the edit: ${brief(edited.events)}`);
+  const movedMs = movedOn.tMs - laserOn.tMs;
+  say(`[capture] ${scene.name}: #ev-start ${was} -> ${typed}; stored lasers on ${Math.round(laserOn.tMs)} -> ${Math.round(movedOn.tMs)} (moved ${movedMs.toFixed(1)} ms)`);
+  if (!(Math.abs(movedMs - STAGE_EDIT_SHIFT_MS) <= STAGE_EDIT_TOLERANCE_MS)) {
+    throw new Error(`the stored lasers on moved ${movedMs} ms, not ${STAGE_EDIT_SHIFT_MS} ± ${STAGE_EDIT_TOLERANCE_MS}`);
+  }
+  const dockShot = await shoot(stageWin, `${scene.name}-dock`, scene.scale);
+
+  // ── Lane modes ──────────────────────────────────────────────────────────
+  // The dock closed again first: open, it leaves the 3D view a strip under 40
+  // px tall at 1280x800 (see the -dock photo), and a mean over that strip is
+  // the truss's dark top, not the stage.
+  await press('KeyT', 't');
+  await waitFor('the timeline dock to close after T', async () => !(await shown('#timeline')()), STAGE_HUD_WAIT_MS);
+  const lastMs = Math.max(...edited.events.map((e) => e.tMs));
+  await waitFor('the song to pass the take', async () => songAt(Date.now()) > lastMs + STAGE_PAST_TAKE_MS, STAGE_PAST_TAKE_WAIT_MS);
+  const busy = await js(`document.querySelectorAll('.pad.rep, .pad.rep-lane, .pad[aria-pressed="true"]').length`);
+  if (busy) throw new Error(`${busy} pads still lit or replaying past the take's last event`);
+  /** The 3D canvas only: the HUD over it is text, not the show, so it is hidden while sampled. */
+  let lumRect = null;
+  const lum = async () => {
+    let sum = 0;
+    for (let n = 0; n < STAGE_LUM_SAMPLES; n++) {
+      const r = await js(`(() => { const b = document.querySelector('.stage-view canvas').getBoundingClientRect();
+        return { x: Math.round(b.left), y: Math.round(b.top), width: Math.round(b.width), height: Math.round(b.height) }; })()`);
+      lumRect = r;
+      const px = (await stageWin.webContents.capturePage(r)).toBitmap();
+      // BGRA: Skia's native order on macOS. The weights are the scratchpad
+      // harness's __lum, so the numbers compare with Task 2b's.
+      let s = 0;
+      for (let i = 0; i < px.length; i += 4) s += 0.0722 * px[i] + 0.7152 * px[i + 1] + 0.2126 * px[i + 2];
+      sum += s / 255 / (px.length / 4);
+      await sleep(STAGE_LUM_EVERY_MS);
+    }
+    return sum / STAGE_LUM_SAMPLES;
+  };
+  const pressed = (sel) => js(`(() => { const e = document.querySelector(${q(sel)}); return e ? e.getAttribute('aria-pressed') : null; })()`);
+  await click('#mode-handson');
+  if ((await pressed('#mode-handson')) !== 'true') throw new Error('#mode-handson is not pressed after clicking it');
+  await js("(() => { const s = document.createElement('style'); s.id = 'cap-no-hud'; s.textContent = '.stage-view .hud { visibility: hidden !important; }'; document.head.append(s); })()");
+  await sleep(STAGE_FADE_MS);
+  const handsOn = await lum();
+  // Blackout in the same conditions, held as a person holds X.
+  await key('keydown', 'KeyX', 'x');
+  await sleep(STAGE_FADE_MS);
+  const blackout = await lum();
+  await key('keyup', 'KeyX', 'x');
+  await click('#mode-mix');
+  if ((await pressed('#mode-mix')) !== 'true') throw new Error('#mode-mix is not pressed after clicking it');
+  await sleep(STAGE_FADE_MS);
+  const mix = await lum();
+  await js("document.querySelector('#cap-no-hud').remove()");
+  say(`[capture] ${scene.name}: canvas ${lumRect.width}x${lumRect.height} luminance, Hands on ${handsOn.toFixed(5)}, Blackout ${blackout.toFixed(5)}, Mix ${mix.toFixed(5)} (bound: Hands on <= Blackout + ${STAGE_HANDSON_OVER_BLACKOUT})`);
+  if (!(handsOn <= blackout + STAGE_HANDSON_OVER_BLACKOUT)) {
+    throw new Error(`Hands on reads ${handsOn.toFixed(5)}, over Blackout ${blackout.toFixed(5)} + ${STAGE_HANDSON_OVER_BLACKOUT}: an AI lane is still lit`);
+  }
+  // A capture that never saw the lights (a blank or uncomposited canvas) reads
+  // Hands on and Blackout alike and passes the bound above. The AI lighting
+  // the stage again in Mix is what makes that pass mean something. Measured
+  // 0.114 in a Breakdown, against 0.019 for Blackout.
+  if (!(mix > blackout + STAGE_HANDSON_OVER_BLACKOUT)) {
+    throw new Error(`Mix reads ${mix.toFixed(5)}, no brighter than Blackout ${blackout.toFixed(5)}: the capture cannot see the lights, so the dark check proves nothing`);
+  }
+  return dockShot;
+}
+
 async function runStageScene(scene) {
   await runThrottleControl(scene);
   // Throttling left ON in makeWindow, so the hold below is what is tested.
@@ -585,7 +871,8 @@ async function runStageScene(scene) {
     if (!(rate > STAGE_WIRED_RATE_PER_S)) {
       throw new Error(`hidden-window feed ${rate.toFixed(1)} msg/s, needs > ${STAGE_WIRED_RATE_PER_S}`);
     }
-    return shot;
+
+    return [shot, await runStagePerform(scene, main, stageWin)];
   } finally {
     // The ports die with the windows anyway; closing them first keeps the
     // pair from outliving the scene if a later scene ever shares the process.
@@ -605,7 +892,7 @@ app.whenReady().then(async () => {
    let win = null;
    try {
     if (scene.stage) {
-      results.push(await runStageScene(scene));
+      results.push(...(await runStageScene(scene)));
       say(`[capture] ${scene.name}: ok`);
       await sleep(120);
       continue;
