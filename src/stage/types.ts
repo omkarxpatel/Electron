@@ -194,7 +194,17 @@ export interface FixtureFrame {
   fixtures: FixtureState[];
 }
 
-/** The seam a hardware output implements: it is handed every frame the preview draws. */
+/**
+ * The seam a hardware output implements: it is handed every frame the preview draws.
+ *
+ * - The frame and everything in it is ONE object, reused and refilled in place
+ *   every frame, so the live loop allocates nothing. Copy what you keep; a
+ *   reference held past `send` changes under you.
+ * - `send` runs after `scene.render`, inside the Stage window's rAF, so it
+ *   runs only while that window is visible: hidden or minimised, no frames
+ *   arrive. Fine for a preview; before any hardware (Phase 5) the show clock
+ *   has to move off rAF, or minimising the window freezes the rig.
+ */
 export interface ShowOutput {
   send(frame: FixtureFrame, stage: Stage): void;
   dispose(): void;
