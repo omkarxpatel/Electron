@@ -92,7 +92,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  scene failed — the two things a capture run exists to tell you. */
 const say = (msg) => process.stderr.write(`${msg}\n`);
 
-function makeWindow(width, height, visible = false, offscreen = false, pageScale = 1, throttled = false) {
+function makeWindow(width, height, visible = false, offscreen = false, pageScale = 1, throttled = false, neverPainted = false) {
   // Video renders at 1x, and the only lever that works is zoom. Offscreen
   // frames come at the display's scale (2x on Retina: 37 MB a frame at
   // 1920x1200, which no copy loop keeps up with), and
@@ -113,6 +113,8 @@ function makeWindow(width, height, visible = false, offscreen = false, pageScale
     // over whatever the user was doing. Composited but unseen is opacity 0,
     // unfocusable, click-through and shown inactive.
     show: false,
+    // Windows that must be genuinely hidden to Chromium (see runStageScene).
+    ...(neverPainted ? { paintWhenInitiallyHidden: false } : {}),
     // macOS clamps a window to the display unless told otherwise, and a
     // 1920x1200 scene on a 1512-wide laptop panel silently became 1512x950.
     enableLargerThanScreen: true,
@@ -402,6 +404,15 @@ const STAGE_RATE_WINDOW_MS = 3000;
 // Spec D3: the feed sends ~60 messages/s; anything under this while the main
 // window is hidden means Chromium throttled its timers back to ~1 Hz.
 const STAGE_MIN_RATE_PER_S = 45;
+// Chromium gives a page that has just gone to the background a grace period
+// before it throttles its timers.
+const STAGE_THROTTLE_GRACE_MS = 12000;
+// Under this with no hold means Chromium really throttled the window (~1/s).
+const STAGE_COLLAPSED_RATE_PER_S = 10;
+const STAGE_PROBE_JS = `new Promise((r) => {
+  let n = 0; const t = setInterval(() => n++, 16);
+  setTimeout(() => { clearInterval(t); r(n / 2); }, 2000);
+})`;
 
 // Counts every message the stage's port delivers without touching production
 // code: a listener added beside the app's own, on each port as it arrives.
@@ -413,14 +424,59 @@ const STAGE_COUNTER_JS = `(() => {
   });
 })()`;
 
+// Proves the hold is what keeps a hidden main window's timers at full rate, so
+// the rate assertion above cannot pass on a harness that never throttles.
+//
+// It needs its own, SILENT window. Measured: Chromium does not throttle a page
+// whose audio graph is live (a plain setInterval(16) in the hidden demo page
+// ticked at 62.5/s with the hold removed), and the exemption outlives
+// switching Live off, closing every AudioContext and stopping the stream. The
+// same page loaded with Live off from the start throttles to 1.5/s. Hence:
+// with music playing the real main window is not throttled anyway, and the
+// hold matters for the quiet stretches (paused, between tracks), where it
+// keeps the stage's feed and its idle detection honest.
+async function runThrottleControl(scene) {
+  const win = makeWindow(scene.width, scene.height, false, false, 1, true, true);
+  try {
+    const capture = { ...scene.capture, storage: { ...(scene.capture || {}).storage, 'av.eq.playthrough': 'false' } };
+    await win.webContents.session.clearStorageData({ storages: ['localstorage'] });
+    await win.loadFile(path.join(stageDir, 'index.html'), {
+      query: { cap: Buffer.from(JSON.stringify(capture)).toString('base64') },
+    });
+    if (!(await waitForApp(win))) throw new Error('control: app never became ready');
+    const vis = await win.webContents.executeJavaScript('document.visibilityState');
+    if (vis !== 'hidden') throw new Error(`control: page is ${vis}, not hidden`);
+    await sleep(STAGE_THROTTLE_GRACE_MS);
+    const noHold = await win.webContents.executeJavaScript(STAGE_PROBE_JS);
+    say(`[capture] ${scene.name}: control, silent hidden window, NO hold: ${noHold.toFixed(1)} timer ticks/s`);
+    if (!(noHold < STAGE_COLLAPSED_RATE_PER_S)) {
+      throw new Error(`control failed: ${noHold.toFixed(1)}/s with no hold; this window is not throttled, so the hold assertion would be vacuous`);
+    }
+    // throttleHolds.ts: the same call the main process makes while the Stage is open.
+    win.webContents.setBackgroundThrottling(false);
+    await sleep(1000);
+    const held = await win.webContents.executeJavaScript(STAGE_PROBE_JS);
+    say(`[capture] ${scene.name}: control, silent hidden window, hold on: ${held.toFixed(1)} timer ticks/s`);
+    if (!(held > STAGE_MIN_RATE_PER_S)) throw new Error(`control: ${held.toFixed(1)}/s with the hold, needs > ${STAGE_MIN_RATE_PER_S}`);
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
 async function runStageScene(scene) {
+  await runThrottleControl(scene);
   // Throttling left ON in makeWindow, so the hold below is what is tested.
-  const main = makeWindow(scene.width, scene.height, true, false, 1, true);
+  // Never shown and never painted: that is the only way short of minimize()
+  // to get document.visibilityState 'hidden' here. Measured on a bare window,
+  // 12 s after the call: hide() and app.hide() both leave it 'visible' with
+  // timers at 62.7/s; minimize() and paintWhenInitiallyHidden:false give
+  // 'hidden' at 1.3-1.7/s. minimize() would put a Dock tile on the user's screen.
+  const main = makeWindow(scene.width, scene.height, false, false, 1, true, true);
   const stageWin = makeWindow(1280, 800, true);
+  let pair = null;
   try {
     // Same as stageWindow.ts: a fresh pair on EVERY load of either window,
     // because a MessagePort dies with the page that holds it.
-    let pair = null;
     const link = () => {
       if (main.isDestroyed() || stageWin.isDestroyed()) return;
       if (pair) { pair.port1.close(); pair.port2.close(); }
@@ -440,10 +496,9 @@ async function runStageScene(scene) {
     });
     stageWin.webContents.on('did-finish-load', () => { void counterReady.then(link); });
     // throttleHolds.ts: the feed's timers must not slow to 1 Hz when the main
-    // window is covered by the Stage it feeds. Without this line the rate
-    // assertion below would be measuring the harness, not the app.
+    // window is covered by the Stage it feeds. On from the moment the stage
+    // opens, as in the app.
     main.webContents.setBackgroundThrottling(false);
-
     await main.webContents.session.clearStorageData({ storages: ['localstorage'] });
     const cap = Buffer.from(JSON.stringify(scene.capture || {})).toString('base64');
     await main.loadFile(path.join(stageDir, 'index.html'), { query: { cap } });
@@ -465,7 +520,13 @@ async function runStageScene(scene) {
     say(`[capture] ${scene.name}: HUD ${JSON.stringify(hud.text.replace(/\s+/g, ' '))} (section ${hud.b}, ${bpm[1]} BPM)`);
 
     const shot = await shoot(stageWin, scene.name, scene.scale);
-    const count = () => stageWin.webContents.executeJavaScript('window.__capStageMsgs');
+    const count = async () => {
+      const n = await stageWin.webContents.executeJavaScript('window.__capStageMsgs');
+      // Undefined means the injected counter is not in the page (a reload
+      // that skipped dom-ready); NaN in a rate message would hide that.
+      if (typeof n !== 'number') throw new Error('stage page counter window.__capStageMsgs is undefined: injection missed');
+      return n;
+    };
     // A counter that never moved while visible means the counter is broken,
     // not the throttle; say so before the hidden measurement blames the app.
     const visible0 = await count();
@@ -474,21 +535,25 @@ async function runStageScene(scene) {
     say(`[capture] ${scene.name}: visible-window feed ${visibleRate} msg/s`);
     if (!(visibleRate > STAGE_MIN_RATE_PER_S)) throw new Error(`visible feed only ${visibleRate} msg/s: counter or link broken`);
 
-    // Hidden, not minimised: the same Chromium background throttling without
-    // flashing the Dock or landing a window on screen.
-    main.hide();
-    if (main.isVisible()) throw new Error('index window did not hide');
-    await sleep(1000);
+    // ── The feed while the main window is hidden ──────────────────────────
+    // With music playing: the page is hidden to Chromium (never painted, the
+    // hold on, as when the stage is open) and the stage must still receive
+    // the feed at full rate (spec D3).
+    const vis = await main.webContents.executeJavaScript('document.visibilityState');
+    if (vis !== 'hidden') throw new Error(`index page is ${vis}, not hidden`);
+    await sleep(STAGE_THROTTLE_GRACE_MS);
     const c0 = await count();
     await sleep(STAGE_RATE_WINDOW_MS);
-    const c1 = await count();
-    const rate = (c1 - c0) / (STAGE_RATE_WINDOW_MS / 1000);
-    say(`[capture] ${scene.name}: hidden-window feed ${rate.toFixed(1)} msg/s (${c1 - c0} in ${STAGE_RATE_WINDOW_MS} ms)`);
+    const rate = ((await count()) - c0) / (STAGE_RATE_WINDOW_MS / 1000);
+    say(`[capture] ${scene.name}: hidden window, music playing, hold on: ${rate.toFixed(1)} msg/s`);
     if (!(rate > STAGE_MIN_RATE_PER_S)) {
       throw new Error(`hidden-window feed ${rate.toFixed(1)} msg/s, needs > ${STAGE_MIN_RATE_PER_S}`);
     }
     return shot;
   } finally {
+    // The ports die with the windows anyway; closing them first keeps the
+    // pair from outliving the scene if a later scene ever shares the process.
+    if (pair) { pair.port1.close(); pair.port2.close(); }
     for (const w of [main, stageWin]) if (!w.isDestroyed()) w.destroy();
   }
 }
