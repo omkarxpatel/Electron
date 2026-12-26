@@ -58,6 +58,7 @@ async function loadModules() {
       'src/stage/trackClock.ts',
       'src/stage/songs.ts',
       'src/stage/replay.ts',
+      'src/stage/takeEdit.ts',
       '--outDir', out,
       // Pinned so the output tree is predictable; see check-enhancer.mjs.
       '--rootDir', 'src',
@@ -79,7 +80,8 @@ async function loadModules() {
   const trackClock = await import(pathToFileURL(join(out, 'stage/trackClock.js')).href);
   const songs = await import(pathToFileURL(join(out, 'stage/songs.js')).href);
   const replay = await import(pathToFileURL(join(out, 'stage/replay.js')).href);
-  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, cleanup: () => rmSync(out, { recursive: true, force: true }) };
+  const takeEdit = await import(pathToFileURL(join(out, 'stage/takeEdit.js')).href);
+  return { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, cleanup: () => rmSync(out, { recursive: true, force: true }) };
 }
 
 let mods;
@@ -89,7 +91,7 @@ try {
   console.log(`  FAIL  compile src/stage/*.ts\n${e.stderr ? e.stderr.toString() : e}`);
   process.exit(1);
 }
-const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, cleanup } = mods;
+const { model, palette, features, beatClock, sections, director, fixtures, mixer, perform, trackClock, songs, replay, takeEdit, cleanup } = mods;
 const { BUILT_IN, BUILT_IN_INFO, FIELDS, DEF, sanitizeStage, sanitizeStore, fixtureCount, mirrorItem, newItem, duplicateItem, ROOM_LIMITS } = model;
 
 // ── Built-in stages ─────────
@@ -2397,6 +2399,119 @@ console.log('Takes, songs and replay');
       check('songs: activeTake', S.activeTake(withTakes).id === 'k2' && S.activeTake({ ...withTakes, activeTakeId: null }) === null
         && S.activeTake({ ...withTakes, activeTakeId: 'gone' }) === null);
     }
+  }
+}
+
+// ── Take editing ─────────
+// The timeline's every edit goes through takeEdit. The failures are silent: a
+// drag that snaps to the wrong beat, a resize that leaves a hold shorter than
+// a frame, an AI block that stays "AI" after a person moved it, a grid copy
+// that has drifted from songs.trackBeat.
+console.log('Take editing');
+{
+  const T = takeEdit;
+  const G = { bpm: 120, beatPhaseMs: 0 };
+  const cue = (lane) => ({ padId: null, name: lane, color: '#ffffff', target: { kind: 'lane', lane },
+    look: { pat: 'fixture', pal: 'song', lvl: 1, content: 'fixture', speed: 1 } });
+  const ev = (span, tMs, kind, lane, by = 'human') => ({ span, tMs, beat: tMs / 500, kind, by, cue: cue(lane) });
+  const hold = (span, startMs, endMs, by = 'human') => ({ span, lane: 'lasers', startMs, endMs, shot: false, by, cue: cue('lasers') });
+  const shot = (span, t, by = 'human') => ({ span, lane: 'co2', startMs: t, endMs: t, shot: true, by, cue: cue('co2') });
+  const DUR = 10000;
+  const ids = ['screens', 'lasers', 'beams', 'tubes', 'strobes', 'co2', 'flame', 'spark'];
+  const only = (bs, span) => bs.find((b) => b.span === span);
+
+  check('takeEdit: constants', T.TIMELINE_UNDO_LIMIT === 50 && T.MIN_BLOCK_MS === 50);
+  check('takeEdit: clock text',
+    T.formatClock(83456) === '01:23.456' && T.formatClock(0) === '00:00.000'
+    && T.parseClock('01:23.456') === 83456 && T.parseClock('1:23.4') === 83400
+    && T.parseClock('x') === null && T.parseClock('1:75.000') === null
+    && T.parseClock('1:23') === 83000 && T.parseClock('1:23.45') === 83450 && T.parseClock('1:23.4567') === null && T.parseClock('') === null,
+    `${T.formatClock(83456)} ${T.parseClock('1:23.4')}`);
+  {
+    const g = { bpm: 120, beatPhaseMs: 250 };
+    check('takeEdit: bar.beat at 120 BPM',
+      T.formatBarBeat(0, G) === '1.1' && T.formatBarBeat(500, G) === '1.2' && T.formatBarBeat(2000, G) === '2.1'
+      && T.parseBarBeat('2.1', G) === 2000 && T.formatBarBeat(250, g) === '1.1'
+      && T.parseBarBeat('1.5', G) === null && T.parseBarBeat('0.1', G) === null && T.parseBarBeat('x', G) === null,
+      `${T.formatBarBeat(500, G)} ${T.formatBarBeat(2000, G)} ${T.parseBarBeat('2.1', G)}`);
+  }
+  check('takeEdit: snap at 120 BPM, phase 0',
+    T.snapMs(740, 'beat', G) === 500 && T.snapMs(760, 'beat', G) === 1000
+    && T.snapMs(2900, 'bar', G) === 2000 && T.snapMs(3100, 'bar', G) === 4000
+    && T.snapMs(740, 'off', G) === 740 && T.snapMs(740, 'beat', null) === 740);
+  {
+    const m = T.moveBlock([hold('a', 1000, 3000)], 'a', 740, 'beat', G, DUR)[0];
+    const past = T.moveBlock([hold('a', 1000, 3000)], 'a', 99999, 'off', null, DUR)[0];
+    const before = T.moveBlock([hold('a', 1000, 3000)], 'a', -99999, 'off', null, DUR)[0];
+    const s = T.moveBlock([shot('s', 9900)], 's', 500, 'off', null, DUR)[0];
+    check('takeEdit: move', m.startMs === 1500 && m.endMs === 3500
+      && past.startMs === 8000 && past.endMs === DUR && before.startMs === 0 && before.endMs === 2000
+      && s.startMs === DUR && s.endMs === DUR, `${m.startMs},${m.endMs} ${past.startMs},${past.endMs}`);
+  }
+  {
+    const base = [hold('a', 1000, 3000)];
+    const e = T.resizeBlock(base, 'a', 'end', 2240, 'beat', G, DUR)[0];
+    const back = T.resizeBlock(base, 'a', 'end', 200, 'off', null, DUR)[0];
+    const s0 = T.resizeBlock(base, 'a', 'start', 5000, 'off', null, DUR)[0];
+    const long = T.resizeBlock(base, 'a', 'end', 99999, 'off', null, DUR)[0];
+    const sh = [shot('s', 500)];
+    const rs = T.resizeBlock(sh, 's', 'end', 900, 'off', null, DUR);
+    check('takeEdit: resize', e.endMs === 2000 && e.startMs === 1000
+      && back.endMs === 1000 + T.MIN_BLOCK_MS && s0.startMs === 3000 - T.MIN_BLOCK_MS && s0.endMs === 3000
+      && long.endMs === DUR && rs[0] === sh[0] && rs !== sh, `${e.endMs} ${back.endMs} ${s0.startMs}`);
+  }
+  {
+    const norm = songs.normalizeEvents([
+      ev('t', 1000, 'on', 'lasers'), ev('t', 3000, 'off', 'lasers'), ev('s', 2000, 'shot', 'co2', 'ai'),
+      ev('u', 2500, 'on', 'beams'), ev('u', 6000, 'off', 'beams'),
+    ], DUR, ids);
+    const bs = T.takeBlocks(norm);
+    check('takeEdit: blocks round-trip', isDeepStrictEqual(T.blocksToEvents(bs, null), norm)
+      && bs.map((b) => b.span).join() === 't,s,u' && bs[1].shot && bs[1].endMs === bs[1].startMs && bs[1].by === 'ai' && bs[2].lane === 'beams',
+      bs.map((b) => b.span).join());
+    const g = { bpm: 120, beatPhaseMs: 250 };
+    const withGrid = T.blocksToEvents(bs, g);
+    check('takeEdit: blocksToEvents takes the beat from the grid', withGrid.every((e) => e.beat === (e.tMs - 250) * 120 / 60000));
+  }
+  {
+    const bs = [hold('a', 1000, 3000, 'ai'), hold('b', 4000, 5000, 'ai'), shot('s', 6000, 'ai'), hold('c', 7000, 8000, 'ai')];
+    const moved = T.moveBlock(bs, 'a', 100, 'off', null, DUR);
+    const sized = T.resizeBlock(bs, 'b', 'end', 5500, 'off', null, DUR);
+    const timed = T.setBlockTime(bs, 's', 6500, null, DUR);
+    check('takeEdit: editing an AI block makes it yours',
+      only(moved, 'a').by === 'human' && only(sized, 'b').by === 'human' && only(timed, 's').by === 'human'
+      && only(moved, 'b').by === 'ai' && bs[0].by === 'ai' && only(moved, 'a') !== bs[0] && moved !== bs);
+  }
+  {
+    const bs = [hold('a', 1000, 3000)];
+    const keep = T.setBlockTime(bs, 'a', 2000, null, DUR)[0];
+    const len = T.setBlockTime(bs, 'a', 2000, 500, DUR)[0];
+    const out = T.setBlockTime(bs, 'a', 99999, null, DUR)[0];
+    const neg = T.setBlockTime(bs, 'a', -5, 500, DUR)[0];
+    const sh = T.setBlockTime([shot('s', 100)], 's', 700, 400, DUR)[0];
+    const added = T.addBlock(bs, hold('z', 500, 800));
+    const del = T.deleteBlock(added, 'a');
+    check('takeEdit: setBlockTime, addBlock, deleteBlock',
+      keep.startMs === 2000 && keep.endMs === 4000 && len.endMs === 2500 && out.endMs === DUR && out.startMs === DUR - 2000
+      && neg.startMs === 0 && neg.endMs === 500 && sh.startMs === 700 && sh.endMs === 700
+      && added.map((b) => b.span).join() === 'z,a' && bs.length === 1 && del.map((b) => b.span).join() === 'z');
+  }
+  {
+    let st = [];
+    for (let i = 0; i < 60; i++) st = T.pushUndo(st, i);
+    const before = [1, 2];
+    const after = T.pushUndo(before, 3);
+    check('takeEdit: undo keeps 50', st.length === 50 && st[0] === 10 && st[49] === 59 && after !== before && before.length === 2, `${st.length} ${st[0]}`);
+  }
+  {
+    // Copy rule: the grid formula is written in takeEdit as well as songs.
+    const g = { bpm: 120, beatPhaseMs: 250 };
+    const n = Math.floor(songs.trackBeat(12345, 120, 250));
+    const want = `${Math.floor(n / 4) + 1}.${(n % 4) + 1}`;
+    const bpmCases = [[0, 100, 0], [12345, 120, 250], [987654, 173.2, 431.7], [5000, 128.5, 12.25]];
+    check('takeEdit: its grid agrees with songs.trackBeat', T.formatBarBeat(12345, g) === want
+      && bpmCases.every(([t, bpm, ph]) => T.blocksToEvents([shot('s', t)], { bpm, beatPhaseMs: ph })[0].beat === songs.trackBeat(t, bpm, ph)),
+      `${T.formatBarBeat(12345, g)} vs ${want}`);
   }
 }
 
