@@ -71,7 +71,7 @@ section here.
 - The EQ bands in the DJ view are drawn as thin stems with a dot at the tip, blue for a boost and coral for a cut, so the AI's changes stand out from the music behind them.
 
 - The DJ has a face: a small robot that blinks while it waits, looks around while it listens, and talks while the DJ's voice plays.
-- The expanded DJ view fits on one screen with no scrolling; the list of other contenders scrolls inside its own box. The player controls in it are tidied into one line under a full-width progress bar, with the like button beside the song title.
+- On the DJ screen, the player controls are tidied into one line under a full-width progress bar, with the like button beside the song title.
 
 - On the DJ screen the player bar is gone, and its controls (play, skip, shuffle, repeat, like, the scrubber and volume) sit in the Now playing card.
 - The DJ view no longer says the next transition is a straight cut while it is still choosing a song, or that nothing has been heard yet while it listens before picking.
