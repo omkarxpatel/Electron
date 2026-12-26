@@ -129,14 +129,18 @@ export class ErrorBoundary extends Component<{ children: ReactNode; reset?: Boun
  */
 function resetAndReload(keys: readonly string[], backup: boolean): void {
   for (const key of keys) {
-    try {
-      if (backup) {
-        // An absent key is skipped, so a second reset never replaces the
-        // first one's copy with nothing. A copy that cannot be written throws
-        // before the removal, leaving the original in place rather than lost.
+    if (backup) {
+      // An absent key is skipped, so a second reset never replaces the first
+      // one's copy with nothing. A copy that fails (storage full, the likeliest
+      // time to be here) must not stop the reset: this button is the way out.
+      try {
         const value = localStorage.getItem(key);
         if (value !== null) localStorage.setItem(`${key}.bak`, value);
+      } catch {
+        /* no copy; the reset still goes ahead */
       }
+    }
+    try {
       localStorage.removeItem(key);
     } catch {
       // Private mode or a disk error. Nothing useful to do here — the reload

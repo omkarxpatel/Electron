@@ -247,6 +247,13 @@ export interface Take {
   source: 'human' | 'ai' | 'mix';
   events: TakeEvent[];
   createdAt: number;
+  /**
+   * The track length this take was recorded against. Absent on takes saved
+   * before it existed, which go by their song's `durationMs`. Without it, a
+   * take recorded on a new version of a song was matched against the old
+   * one and never played (`songs.takeMatches`).
+   */
+  durationMs?: number;
 }
 
 /** A song's beat grid: `songs.trackBeat(tMs, bpm, beatPhaseMs)` is its beat at `tMs`. */

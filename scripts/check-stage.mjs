@@ -2349,6 +2349,18 @@ console.log('Takes, songs and replay');
         && !S.takeMatches(d, DUR + 2001) && !S.takeMatches(d, DUR - 2001));
     }
     {
+      // R65: the song keeps the length of its first takes; a take recorded on a 185 s version carries its own.
+      const takes = [mkTake([], 'old'), { ...mkTake([], 'new'), durationMs: 185000 }];
+      const onNew = doc('a', { durationMs: 180000, takes, activeTakeId: 'new' });
+      const onOld = { ...onNew, activeTakeId: 'old' };
+      const kept = san({ v: 1, songs: { a: onNew } }).store.songs.a.takes;
+      const bad = san({ v: 1, songs: { a: doc('a', { takes: [-5, 0, NaN, '185000'].map((x, i) => ({ ...mkTake([], `b${i}`), durationMs: x })) }) } }).store.songs.a.takes;
+      check('songs: a take recorded on another version plays on that version',
+        S.takeMatches(onNew, 185000) === true && S.takeMatches(onOld, 185000) === false && S.takeMatches(onOld, 180000) === true
+        && kept[1].durationMs === 185000 && !('durationMs' in kept[0]) && bad.every((t) => !('durationMs' in t)),
+        `${S.takeMatches(onNew, 185000)} ${S.takeMatches(onOld, 185000)} ${S.takeMatches(onOld, 180000)} ${kept[1].durationMs} ${bad.map((t) => t.durationMs).join()}`);
+    }
+    {
       const cases = [[0, 120, 0], [12345, 120, 250], [987654.321, 173.2, 431.7], [-200, 90, 300], [61000, 128.5, 12.25]];
       check('songs: trackBeat and beatMs round-trip within 1e-6',
         cases.every(([t, bpm, ph]) => Math.abs(S.beatMs(S.trackBeat(t, bpm, ph), bpm, ph) - t) < 1e-6)

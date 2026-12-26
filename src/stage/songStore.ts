@@ -26,7 +26,11 @@ export interface SongsApi {
   doc(trackId: string): SongDoc | null;
   /** Creates the song's doc when missing, so a song with nothing recorded has somewhere to live, and marks it played. */
   touch(meta: SongMeta): void;
-  /** The saved take becomes active; the song's grid is set if still null; past 10 takes the oldest inactive one goes. */
+  /**
+   * The saved take becomes active and keeps `meta.durationMs`, the length it
+   * was recorded and normalized against; the song's grid is set if still
+   * null; past 10 takes the oldest inactive one goes.
+   */
   saveTake(meta: SongMeta, take: Take, grid: SongGrid): void;
   /** Null is "None": the AI and the pads only. */
   setActiveTake(trackId: string, takeId: string | null): void;
@@ -152,12 +156,15 @@ export function useSongs(): SongsApi {
   const touch = useCallback((meta: SongMeta) => commit((s) => touchSong(s, meta, Date.now()), false), [commit]);
 
   const saveTake = useCallback((meta: SongMeta, take: Take, grid: SongGrid) => {
+    // Its own length, not the song's: touchSong never moves the song's, so a
+    // take recorded on a new version was matched against the old one and never played.
+    const own: Take = { ...take, durationMs: meta.durationMs };
     commit((s) => withDoc(touchSong(s, meta, Date.now()), meta.trackId, (d) => ({
       ...d,
       bpm: d.bpm ?? grid.bpm,
       beatPhaseMs: d.beatPhaseMs ?? grid.beatPhaseMs,
-      takes: capTakes([...d.takes, take], take.id),
-      activeTakeId: take.id,
+      takes: capTakes([...d.takes, own], own.id),
+      activeTakeId: own.id,
     })), true);
   }, [commit]);
 

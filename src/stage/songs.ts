@@ -36,9 +36,16 @@ export const trackBeat = (tMs: number, bpm: number, beatPhaseMs: number): number
 export const beatMs = (beat: number, bpm: number, beatPhaseMs: number): number => beat * 60000 / bpm + beatPhaseMs;
 
 // ── Small rules ─────────
-export const takeMatches = (doc: SongDoc, durationMs: number): boolean => Math.abs(durationMs - doc.durationMs) <= DURATION_MATCH_MS;
-
 export const activeTake = (doc: SongDoc): Take | null => doc.takes.find((t) => t.id === doc.activeTakeId) ?? null;
+
+/**
+ * Whether the active take may play on a track of `durationMs`. It is checked
+ * against the take's own length when it has one: the song's is the length
+ * its first takes were recorded on, so a take recorded on a new version was
+ * refused on the very version it was played over.
+ */
+export const takeMatches = (doc: SongDoc, durationMs: number): boolean =>
+  Math.abs(durationMs - (activeTake(doc)?.durationMs ?? doc.durationMs)) <= DURATION_MATCH_MS;
 
 /** 'mix' once a person has changed any of an AI take, so an edited take stops claiming to be the AI's. */
 export function takeSource(events: readonly TakeEvent[]): Take['source'] {
@@ -212,11 +219,14 @@ export const normalizeEvents = (events: readonly unknown[], durationMs: number, 
 
 interface Dropped { songs: number; takes: number; cues: number; sections: number }
 
-function sanitizeTake(v: unknown, durationMs: number, laneIds: readonly LaneId[], fallbackId: string, d: Dropped): Take | null {
+function sanitizeTake(v: unknown, songMs: number, laneIds: readonly LaneId[], fallbackId: string, d: Dropped): Take | null {
   if (!isObj(v)) return null;
-  const n = normalize(Array.isArray(v.events) ? v.events : [], durationMs, laneIds);
+  // A take's own length, when it has a usable one, is what its events were
+  // recorded against: clamped to the song's, a take from a longer version would lose its end.
+  const own = finite(v.durationMs) && v.durationMs > 0 ? v.durationMs : null;
+  const n = normalize(Array.isArray(v.events) ? v.events : [], own ?? songMs, laneIds);
   d.cues += n.dropped;
-  return {
+  const take: Take = {
     id: typeof v.id === 'string' && v.id ? v.id : fallbackId,
     name: text(v.name, NAME_MAX_CHARS, 'Take'),
     // Derived, never trusted: an AI take a person edited must read as theirs.
@@ -224,6 +234,8 @@ function sanitizeTake(v: unknown, durationMs: number, laneIds: readonly LaneId[]
     events: n.events,
     createdAt: finite(v.createdAt) ? v.createdAt : 0,
   };
+  if (own !== null) take.durationMs = own;
+  return take;
 }
 
 function sanitizeDoc(trackId: string, v: unknown, laneIds: readonly LaneId[], d: Dropped): SongDoc | null {
