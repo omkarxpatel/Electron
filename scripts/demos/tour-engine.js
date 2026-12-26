@@ -129,6 +129,10 @@
       case 'hover': {
         const el = find(a.target);
         if (!el) return `no element for ${describe(a.target)}`;
+        // A zero-sized box would send the drawn pointer to the corner of the
+        // window and click nothing the viewer can see.
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height) return `${describe(a.target)} has no size`;
         await moveTo(el, a.ms);
         if (a.do === 'hover') {
           el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
@@ -141,6 +145,17 @@
           else el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
         }
         return true;
+      }
+      case 'focus': {
+        // The drawn pointer is an overlay, so the page never sees a real
+        // :hover. Controls that appear on hover or focus-within (the strip's
+        // Tune and Expand) are revealed through focus instead, which is the
+        // path a keyboard user takes. focusVisible:false keeps the ring off
+        // the video where Chromium honours it.
+        const el = find(a.target);
+        if (!el) return `no element for ${describe(a.target)}`;
+        el.focus({ focusVisible: false });
+        return document.activeElement === el ? true : `${describe(a.target)} did not take focus`;
       }
       case 'key':
         document.dispatchEvent(new KeyboardEvent('keydown', { key: a.key, bubbles: true }));

@@ -202,6 +202,15 @@
       }
       return false;
     },
+    /** Poll for an element, without clicking it. */
+    async waitFor(sel, timeoutMs = 8000) {
+      const t0 = Date.now();
+      while (Date.now() - t0 < timeoutMs) {
+        if (document.querySelector(sel)) return true;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return false;
+    },
     failNextCapture() {
       failNext = true;
       return true;

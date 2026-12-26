@@ -17,6 +17,85 @@ section here.
 - Tools you don't use can be hidden in Settings, Launcher. Listen and Visuals only always stay.
 - Stems no longer has an Exit stems button: press Esc, or choose Listen in Tools.
 
+- On the Stems screen, turning your Mac's volume down is now heard straight away, and the lanes, meters, spectrum and stage hold still when you change it. Before, every change was heard 3 to 4 seconds late, the same delay as the Stems sound, and then the screen jumped the opposite way. Turning it up still takes those few seconds, so the music already on its way can never come out louder than you set it.
+
+- A stage beside the Stems spectrum shows each part as a cloud of dots, labelled with its name: across by stereo position, Left to Right, and up from low sounds at the bottom to high at the top. Mono parts are narrow columns; wide ones spread out. Muting a part or soloing another takes it off the stage.
+- On a song without synced lyrics, the Stems screen no longer keeps empty room at the bottom for the lyric line. The panel takes that space. Room is still kept while lyrics are loading.
+- The meters beside each part's name now use the same scale as its lane, so a quiet part no longer looks empty. A white tick holds the recent peak for a second, then falls back.
+- The Stems meters, lanes and spectrum now look the same whatever the Mac's volume is set to. Before, they shrank as the volume went down: at half volume, everything read far lower than the music actually is. The new stage was built to ignore the Mac's volume setting from the start.
+
+- The lyric line in full-screen visuals and on the Stems screen now moves with the song. Each word lights up as it is sung, the word being sung lifts a little, and the line grows when the music gets louder. To turn it off, go to Settings, Display, Kinetic lyrics.
+- Word timing is a best guess from when each line starts, unless the lyrics come with their own word timing. While Stems is open, it follows the singer's voice instead.
+- Lyrics that come with word timing no longer show the timing codes as text.
+
+- New Stems screen. Open it from the Stems button and the song splits live into drums, bass, vocals and the rest, each with its own slider, a lane that scrolls with the music and a layered spectrum. Esc or Exit stems brings the normal sound straight back.
+- The first time you open it, the app downloads the separation model: 287 MB, once. After that it needs about 850 MB of disk in all, the compiled model plus the cache your Mac builds the first time it loads it. Nothing is sent anywhere; the music is separated on your Mac.
+- Stems needs a Mac with Apple Silicon and macOS 15 or later. The button is hidden on anything else.
+- Separating takes a moment, so the sound is delayed by a few seconds while Stems is open. Lyrics, the progress bar, the artwork and the title now follow what you hear rather than what Spotify reports.
+- Auto DJ, Mix now and Learn playlists are unavailable while Stems is open, and the Stems button waits for a mix already under way to finish.
+
+- The DJ view now has controls you can play along with: Mix now, Echo, Filter, and Low, Mid and High kills. Mix now starts the change to the next song straight away, in the style shown. Echo and Filter work while you hold them and let go when you do. A kill takes that part of the sound out until you press it again, and hands it back when the next song comes in, so nothing is left missing.
+- If you don't press anything, Auto DJ hands over at the end of the song as it always has, and you can watch it work the same buttons while it does. Taking hold of one mid-handover makes that one yours; Auto DJ keeps the rest.
+- Between Now playing and Up next, a timeline shows what is about to happen to the sound at the changeover: the fade, the filter sweep or the echo, and when the next song comes in. It is drawn from the same numbers the sound is played from, so what you see is what you hear.
+- A Camelot key wheel beside "Also in the running" shows where the playing song, the pick and the runners-up sit by key, and why the pick fits. Click a song on the wheel to choose it.
+- Up next always names the song that will actually play next, including one Auto DJ or the DJ view already queued, and Mix now never queues a song a second time.
+- The DJ view stops drawing and polling while its panel is closed.
+
+- AI Enhance no longer turns every band up a little on most music. Spotify's streams carry almost nothing above 16 kHz, and that empty top end threw off the enhancer's comparison, so a song that already sounded right was raised about 1.5 dB everywhere else. It now changes only the balance, so it turns a boomy song's bass down as readily as it lifts a thin one.
+
+- Add to queue puts the song straight into Spotify's queue again, so skipping always lands on it. Holding songs in Electron's Up Next until the last 30 seconds is now a choice, in Settings under Spotify: Add to queue, Last 30 s. That keeps the list draggable, and the skip handling described below applies to it. With songs going straight to Spotify, Auto DJ waits until the ones you queued have played before it picks again.
+- The Add to queue setting under Spotify no longer runs into the Reconnect and Sign out buttons, and its description no longer claims Spotify can't reorder or remove queued songs. The Spotify app can; it is Electron that can't.
+
+- The Limit meter in the Effects bar now moves with the music. A faint fill shows how close the loudest moments come to the limiter, full when they touch it, and it sits lower with your Mac's volume turned down. The solid fill and the number still show how much the limiter is actually turning them down, which on most music is nothing.
+
+- In visuals-only mode the Settings and Exit visuals buttons now fade out with the pointer, once it has sat still over the visuals for three seconds, and fade back the moment you move. Nothing is left on screen over a full-window visual.
+
+- Skipping with your Mac's media keys, in Spotify or on AirPods now keeps to your queue when you skip twice in a row. The second skip usually played the playlist's next song instead of the next one you queued, because the app judged it against what Spotify had said before the first skip finished. It now checks again until Spotify describes the song that is actually playing. It also waits until your song is first in line before skipping onto it: a song you queued from the playlist you were playing could be skipped onto before Spotify had it, and turn up a song late.
+
+- The pointer now waits three seconds before hiding over the visuals, instead of vanishing the moment it arrives, and any movement brings it straight back.
+- Fixed the pointer staying invisible after you swiped away to another window while it sat over the visuals. It stayed hidden over whatever you landed on until you came back and moved it off. It is now restored whenever the window loses focus or the pointer leaves it.
+
+- The mouse pointer now disappears while it is over the visuals, and comes back as soon as you move off them. It works the same in visuals-only mode, where the visuals fill the window, and in the normal layout, where they are the strip above the player.
+
+- Skipping with your Mac's media keys, in Spotify or on AirPods now lands on the song you queued. Spotify sometimes carried out the app's skip before it had taken your song, so the playlist's next song played and yours turned up one song later. The app now waits until Spotify has your song before skipping onto it. While you have a song waiting it also notices a skip within a couple of seconds with the window hidden, instead of up to ten.
+
+- System Audio can now capture your Mac's sound without the screen-share prompt. On macOS 14.2 or later it listens to the system's audio directly, so there is no screen to pick and no screen-recording indicator. macOS asks once for permission to record system audio; if you say no, or your Mac is older, System Audio falls back to the screen-share method it used before. It is off for now, so nothing changes until you ask: open Settings, find System audio capture under Audio, and choose Auto. It takes effect the next time System Audio starts. If audio ever stops, choose Screen share to go back.
+
+- Auto effects now works below full Mac volume. The bass exciter sat at 0% for most people, because AI Enhance measured the music after the volume slider had turned it down, and at normal listening levels the bass never looked strong enough to need it. AI Enhance now hears the song at the same level whatever the slider is set to, so its EQ also behaves the same at any volume, and quiet songs are remembered at normal volume rather than only near full.
+- You can now see when Auto effects changes something: the Width or Exciter knob it just moved pulses and its value lights up, the same way the EQ bars do, and the Effects label below glows so you can tell even with the panel closed.
+
+- Skipping a song now keeps to your queue. Electron hands its next song to Spotify only in the last half minute of the one playing, so a skip before that played the playlist's next song and passed over what you had lined up in Up Next, or the song Auto DJ had picked. The skip button in the app now sends your song first. A skip made in Spotify, with the media keys or on AirPods is noticed once the song changes: the app queues your song and skips once more, so you may hear a second or two of the other song first. Going back a song, or picking one yourself, is left alone.
+
+- The AI DJ has its own card beside the songs, with its face, what it is saying, and what Auto DJ is doing next. It now moves with the music: it nods on the beat, sways side to side, and its hands pump along. It stands still when nothing is playing.
+- Swap now sits right under the suggested song.
+- The EQ bands in the DJ view are drawn as thin stems with a dot at the tip, blue for a boost and coral for a cut, so the AI's changes stand out from the music behind them.
+
+- The DJ has a face: a small robot that blinks while it waits, looks around while it listens, and talks while the DJ's voice plays.
+- The expanded DJ view fits on one screen with no scrolling; the list of other contenders scrolls inside its own box. The player controls in it are tidied into one line under a full-width progress bar, with the like button beside the song title.
+
+- With the DJ view expanded, the player bar is gone and its controls (play, skip, shuffle, repeat, like, the scrubber and volume) sit in the Now playing card. The top bar hides too; move the pointer to the top of the window and it slides back.
+- The DJ view no longer says the next transition is a straight cut while it is still choosing a song, or that nothing has been heard yet while it listens before picking.
+
+- The DJ view can now fill the whole window: press Expand in its top bar. The visualizer stays along the bottom, and Esc brings it back to its usual size.
+- "What the AI is doing" is now a live picture instead of a row of numbers: the music's spectrum moving, AI Enhance's EQ bands moving over it, and during a filter changeover a wall sweeping up from the bass as the low end drains out. Under it, the stereo width opening up, the exciter, each echo repeat pulsing on the beat as it fades, and the song's level dipping under the DJ's voice.
+
+- The DJ view now shows what the AI is doing to the sound, live, in a strip under the two songs: the EQ AI Enhance is applying, the stereo width and bass exciter it sets when Auto effects is on, and during a changeover the filter, echo, song level and how far the music dips under the DJ's voice. Each part lights up while it's actually doing something. Before, the EQ was hidden behind the DJ view and the transitions had no readout at all.
+
+- The menu bar HUD now goes away when nothing is playing, and comes back the moment something does. It used to sit over whatever you were working in showing a song that had already stopped. It waits about four seconds before going, so the gap between two tracks doesn't blink it out — and switching it on still shows it briefly even with the music paused, so you can see the switch did something.
+
+- The DJ's voice now follows your Mac's volume. The music reaches the app already turned down by the volume slider, but the voice was made inside the app at full level, so at anything below full volume it came out far louder than the song: about 30 dB louder at 60%. It now sits just above the music at any volume, and the slider turns both down together.
+- Auto DJ no longer says a pick "plays after the songs already in your queue" when it is the next song to play. That message was wrong whenever the pick also appeared further down the playlist you were playing, which is nearly always, and it also stopped the DJ naming the song at the changeover.
+- A brief Spotify hiccup while the DJ reads a playlist no longer leaves it stuck on "Couldn't read that source" for the rest of the session. It tries again, waiting a little longer each time.
+
+- Queueing a song from the app now puts it in Electron's own Up Next, which you can reorder by dragging and take songs out of. Each one is handed to Spotify about half a minute before it plays. This is the only way it can work: Spotify's queue can be added to and read, and nothing else — there is no way to reorder it or take anything back out — so a song that has reached Spotify can only be skipped when it plays. The queue page now shows both lists, with Spotify's marked as fixed and the reason on screen. With Auto DJ on, the songs you queued yourself play first and the DJ picks again after them.
+
+- The app's name in the top left is now a switch. Click Electron and the EQ, the enhancer and the effects all drop out of circuit at once, so you hear your audio exactly as it arrives, with a RAW marker beside the name while they are out. Click it again and they all come back. Doing this by hand meant three controls in three places. If Live was off it switches on, because your Mac's sound goes out through the app — an app that isn't playing is silent, not unprocessed — and it goes back off when you switch RAW off again. The logo next to the name is still the reload button.
+
+- Auto DJ. Switch it on in the DJ view and the DJ picks and queues every next song by itself, from the playlist you're playing or one you choose. About 20 seconds into each song it shows what it will play next and why; half a minute before the end it hands that song to Spotify. Until then you can swap the pick or choose another. Once a song is queued it can't be taken back, because Spotify gives no way to remove from the queue, so the only undo is skipping it when it plays. It never repeats a song in the same session.
+- The DJ now mixes from one song into the next instead of cutting. Turn crossfade off in Spotify first, since the DJ does its own. It picks the transition to suit the pair: an echo of the last bar, timed to the beat, carrying on under the next song; a filter sweep that drains the bass out first when the keys would clash; or a fade. You can choose one yourself, or a straight cut.
+- The DJ's voice now speaks at the changeover, over the end of the song that's finishing, and names the next song: "Next, Fade by Alex Lustig: same key, seven BPM down." It no longer talks over the middle of a song.
+- The DJ view is redesigned: what's playing and what's next side by side, a score for how well they fit, the reasons broken into key, tempo and energy, and the other contenders beside them. It fills the panel and takes its colours from what's playing, like the rest of the app. With Auto DJ on, the panel stays open when you move the mouse away; the close button and Esc still close it.
+
 ## 1.6.5 (prompt)
 
 - On the Stems screen, turning your Mac's volume down is now heard straight away, and the lanes, meters, spectrum and stage hold still when you change it. Before, every change was heard 3 to 4 seconds late, the same delay as the Stems sound, and then the screen jumped the opposite way. Turning it up still takes those few seconds, so the music already on its way can never come out louder than you set it.

@@ -63,7 +63,7 @@ The manual tools are all still there:
 
 <img alt="The expanded DJ view: Rendezvous playing with three by Cult Member up next and a fit score of 64, the AI DJ speaking its line, a live plot of the AI's EQ over the music, and the reasons for the pick on the right" src="docs/media/dj-stage.jpg" />
 
-Open **Tools** in the top bar (or press `Cmd+2`), choose **DJ**, and turn on **Auto DJ**. Point it at a playlist or a folder, and:
+Open **Tools** in the top bar (or press `Cmd+2` by default), choose **DJ**, and turn on **Auto DJ**. Point it at a playlist or a folder, and:
 
 - **It picks.** About 20 seconds into each song it ranks what could play next against what's playing: key counts 40%, tempo 40% and energy 20%. It shows its pick with the reasons in plain words: *"Not a clean match, but 11A, same key, and a big step, 18 BPM up."*
 - **It waits for you.** Half a minute before the end it hands the song to Spotify. Until then you can swap it or pick one of the runners-up. It never repeats a song in a session.
@@ -112,12 +112,12 @@ Move the pointer to your MacBook's notch and a panel drops down with the artwork
 
 ### Stems
 
-Open **Tools** and choose **Stems** (or press `Cmd+3`) and the song splits into drums, bass, vocals and everything else as it plays. Each part gets a level slider, solo and mute, a lane that scrolls with the music and its own layer in one spectrum. Beside the spectrum, one stage shows all the parts together as clouds of dots, placed across by stereo position and up from low sounds at the bottom to high at the top, and spread as wide as each part sounds. **Esc**, or **Tools → Listen**, brings the normal sound straight back.
+Open **Tools** and choose **Stems** (or press `Cmd+3` by default) and the song splits into drums, bass, vocals and everything else as it plays. Each part gets a level slider, solo and mute, a lane that scrolls with the music and its own layer in one spectrum. Beside the spectrum, one stage shows all the parts together as clouds of dots, placed across by stereo position and up from low sounds at the bottom to high at the top, and spread as wide as each part sounds. **Esc**, or **Tools → Listen**, brings the normal sound straight back.
 
 - **It runs on your Mac.** The separation is HT-Demucs, Meta's open-source model, run through Core ML. The first time you open Stems, the app downloads the model: 287 MB, once. After that it needs about 850 MB of disk, the model plus the cache macOS builds the first time it loads it. Nothing about the music leaves your Mac.
 - **The sound runs a few seconds late.** Separating needs a few seconds of music in hand, so while Stems is open you hear everything that far behind Spotify. Lyrics, the progress bar, the artwork and the title follow what you hear. Play, pause and skip still reach Spotify straight away; you hear them a few seconds later.
-- **It needs Apple Silicon and macOS 15 or later.** The button is hidden on anything else.
-- **Auto DJ, Mix now and Learn playlists** are unavailable while Stems is open, and the Stems button waits for a mix already under way to finish.
+- **It needs Apple Silicon and macOS 15 or later.** Its card in Tools is hidden on anything else.
+- **Auto DJ, Mix now and Learn playlists** are unavailable while Stems is open, and the Stems card in Tools waits for a mix already under way to finish.
 
 ### The rest of a music player
 

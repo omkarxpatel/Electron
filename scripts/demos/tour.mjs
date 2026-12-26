@@ -78,9 +78,12 @@ export const TOUR = [
   {
     caption: 'Full-screen visuals, with the lyrics',
     actions: [
-      // Tune and Expand are on the strip and show only while the pointer is in it.
-      { do: 'move', target: '.viz-banner', ms: 700 },
-      { do: 'wait', ms: 400 },
+      // Tune and Expand fade in on :hover or :focus-within of the strip. The
+      // drawn pointer is an overlay and never triggers :hover, so the pointer
+      // travels to Expand and focus reveals the pair, then the click lands.
+      { do: 'move', target: '[aria-label="Visuals only"]', ms: 900 },
+      { do: 'focus', target: '[aria-label="Visuals only"]' },
+      { do: 'wait', ms: 500 },
       { do: 'click', target: '[aria-label="Visuals only"]' },
       { do: 'park', x: 0.8, y: 0.85 },
       { do: 'wait', ms: 4200 },

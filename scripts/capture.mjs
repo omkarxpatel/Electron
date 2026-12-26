@@ -262,17 +262,22 @@ const SCENES = [
   },
   {
     // The capture error has to read on the pill face without opening its
-    // popover. The failure is armed in the shim, then System Audio is asked
-    // for from inside the popover, which is closed again afterwards.
+    // popover. The popover is opened to reach System Audio and closed again.
+    // The failure is armed right before the click that starts capture, so no
+    // earlier getUserMedia call (the app's own device pick at boot) can spend
+    // it, and each step waits for its element rather than a fixed delay.
     name: 'check-pill-error',
     width: 1440, height: 900,
     capture: demo(),
-    prepare: `window.__cap.failNextCapture(),
-              window.__cap.click('.rp-pill'),
-              new Promise((r) => setTimeout(() => {
-                window.__cap.click('.audio-source-selector .source-btn.primary');
-                setTimeout(() => r(window.__cap.click('.rp-pill')), 900);
-              }, 500))`,
+    prepare: `(async () => {
+      const cap = window.__cap;
+      if (!(await cap.clickWhenReady('.rp-pill'))) return false;
+      if (!(await cap.waitFor('.rp-popover:not([hidden]) .audio-source-selector .source-btn.primary'))) return false;
+      cap.failNextCapture();
+      cap.click('.audio-source-selector .source-btn.primary');
+      if (!(await cap.waitFor('.rp-note[data-kind="error"]'))) return false;
+      return cap.click('.rp-pill');
+    })()`,
     settleMs: 2000,
   },
   {
