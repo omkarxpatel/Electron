@@ -388,7 +388,16 @@ async function shoot(win, name, scale) {
 // load-bearing lines are repeated below. Keep them in step with it.
 
 const STAGE_SECTIONS = ['Intro', 'Groove', 'Build', 'Drop', 'Breakdown'];
-const STAGE_SOAK_MS = 12000;
+// The onset tap returns no envelope until its 14 s history has filled
+// (ONSET_HISTORY_SECONDS), so no tempo exists before then: measured, the first
+// estimate lands at 14.5-15.2 s and the clock locks to 100.4 on the next feed
+// message. At 12 s the HUD showed the beat clock's default 120 and every other
+// assertion still passed, which read as a tempo that never arrived.
+const STAGE_SOAK_MS = 20000;
+// The demo mix is 100 BPM (scripts/demos/preset.mjs). Measured 100.4; no
+// half/double reading appeared in 40 s, so the bound is not widened to octaves.
+const STAGE_EXPECT_BPM = 100;
+const STAGE_BPM_TOLERANCE = 2;
 const STAGE_RATE_WINDOW_MS = 3000;
 // Spec D3: the feed sends ~60 messages/s; anything under this while the main
 // window is hidden means Chromium throttled its timers back to ~1 Hz.
@@ -449,7 +458,9 @@ async function runStageScene(scene) {
     if (!hud || hud.text === null) throw new Error('stage HUD not found');
     if (/^Waiting for music/.test(hud.b || '')) throw new Error(`HUD still waiting: ${JSON.stringify(hud.text)}`);
     const bpm = /(\d+) BPM/.exec(hud.text);
-    if (!bpm || !(Number(bpm[1]) > 0)) throw new Error(`BPM is not a number: ${JSON.stringify(hud.text)}`);
+    if (!bpm || !(Math.abs(Number(bpm[1]) - STAGE_EXPECT_BPM) <= STAGE_BPM_TOLERANCE)) {
+      throw new Error(`BPM ${bpm ? bpm[1] : 'missing'} is not within ${STAGE_BPM_TOLERANCE} of ${STAGE_EXPECT_BPM}: ${JSON.stringify(hud.text)}`);
+    }
     if (!STAGE_SECTIONS.includes(hud.b)) throw new Error(`section "${hud.b}" is not one of ${STAGE_SECTIONS.join(', ')}`);
     say(`[capture] ${scene.name}: HUD ${JSON.stringify(hud.text.replace(/\s+/g, ' '))} (section ${hud.b}, ${bpm[1]} BPM)`);
 
